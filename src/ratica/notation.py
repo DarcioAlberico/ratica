@@ -37,12 +37,19 @@ _MOVE = (r"(?:[" + PIECES + r"]?[a-h][1-8]\s?[-–—x:×]\s?[a-h](?:[18]" + _PR
          r"|[" + PIECES + r"][a-h]?[1-8]?" + _CAPTURE + r"?[a-h][1-8]"
          r"|[a-h]" + _CAPTURE + r"?[a-h]?(?:[18]" + _PROMOTION + r"|[1-8]" + _EN_PASSANT + r"?)"
          r"|[Oo0][-–][Oo0](?:[-–][Oo0])?)" + _CHECK)
+# Descriptive notation, English ("P-K4", "Kt-KB3", "B-Kt5", "QxP ch", "R-Q1 dis ch") and Spanish/Italian
+# ("P4R", "CxA"). Old English books write the knight Kt, also in squares ("B-Kt5", "KtxKt"); check is "ch",
+# often apart from the move. A man is named by its file too ("KRP", "QxNP"). Scanned books read by OCR
+# lose the hyphen or turn it into a dot, an "l" or a space ("PQR3", "K.N4", "PlB3", "P KN5"), and space
+# out captures ("R x R ch", "RPx P"); such a move is kept as it was read, so it comes out as it went in.
+_FILE = r"(?:[KQ](?:Kt|[RBN])?|Kt|[RBN])"
+_MAN = r"(?:[KQ]?(?:Kt|[RBN])P?|[KQP])"  # "P", "Kt", "KR", "QKt", "RP", "KRP"
 _DESCRIPTIVE = (
     r"(?<![A-Za-z0-9])(?:"
-    r"(?:[KQ][RBN]?)?(?:Kt|[KQRBNP])(?:/[KQ]?[RBN]?[1-8])?"
-    r"(?:-(?:[KQ][RBN]?|[RBN])[1-8]|x(?:[KQ][RBN]?)?(?:Kt|[KQRBNP])(?:[1-8])?)"
+    + _MAN + r"(?:/" + _FILE + r"?[1-8])?"
+    r"(?:(?:-|\.|l| )?" + _FILE + r"[1-8]|\s?x\s?" + _MAN + r"(?:/?" + _FILE + r"?[1-8])?)"
     r"|[RDTBCAP](?:[1-8](?:[TCBA][RD]?|[RD])|(?:[TCBA]?[RD])?x[RDTBCAP](?:[TCBA]?[RD])?)"
-    r")(?:ch|[+#])?(?![A-Za-z0-9])")
+    r")(?:\s?(?:dis\.?\s|dbl\.?\s)?ch\b\.?|[+#])?(?:[!?]{1,2})?(?![A-Za-z0-9])")
 
 TOKEN = re.compile(
     r"(?P<diagram>\(D\))"

@@ -29,6 +29,14 @@ def kept(text):
     # old notation: colon captures, descriptive moves, long algebraic
     ("1. Bc5+ K:a6 (if Kc6, then 2. a7 Kb7 3. Kc7 and Draw)", ["1. Bc5+ K:a6", "Kc6", "2. a7 Kb7 3. Kc7"]),
     ("P-K4 PxP N-KB3 is the old way", ["P-K4 PxP N-KB3"]),
+    # old English books: Kt for the knight, also in squares, and check as "ch", "dis ch"
+    ("3 B-Kt5 P-QR3 and 23 KtxKt is check", ["3 B-Kt5 P-QR3", "23 KtxKt"]),
+    ("if 13 BxKt ch QxB 14 R-Q1 the pawn falls", ["13 BxKt ch QxB 14 R-Q1"]),
+    ("Then 22 R-Q1 dis ch wins; 15 P-B4! is strong", ["22 R-Q1 dis ch", "15 P-B4!"]),
+    ("Kt-KB3 and Q/Kt3-Kt5", ["Kt-KB3", "Q/Kt3-Kt5"]),
+    ("33 KR-K1 QxNP 34 RP x P", ["33 KR-K1 QxNP 34 RP x P"]),
+    # as OCR reads a scanned book: the hyphen lost or read as a dot, an "l" or a space
+    ("22 PQR3 BB4 then 33 K.Q2 KlB4 and 49 B K5, N.K1 ch", ["22 PQR3 BB4", "33 K.Q2 KlB4", "49 B K5", "N.K1 ch"]),
     ("1. e2 – e4 e7-e5 2.Ng1-f3 Nb8—c6", ["1. e2 – e4 e7-e5 2.Ng1-f3 Nb8—c6"]),
     ("Nxe5 B:e5 B×e5", ["Nxe5 B:e5 B×e5"]),
     # evaluations on their own, check and novelty forms
@@ -52,6 +60,7 @@ def test_notation_spans(text, expected):
     "Version 2.0 of the g16 engine",
     "The index of items",
     "He won 2 games and drew 3 in 1985.",
+    "Pawn takes Kt in the end. Check (ch.) is rare, and so is a chance.",
 ])
 def test_prose_is_left_alone(text):
     assert kept(text) == []

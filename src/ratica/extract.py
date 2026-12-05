@@ -107,11 +107,16 @@ def _glyph_shape(buffer: bytes):
 
 
 def _stem_shape(pix):
-    """(serif, bold) of the "l" drawn in ``pix``: a foot wider than the stem is a serif, a thick stem bold."""
+    """(serif, bold) of the "l" drawn in ``pix``: a foot wider than the stem is a serif, a thick stem bold. Ink
+    is what is darker than halfway between the paper and the darkest pixel, so a gray running head counts."""
+    darkest, paper = min(pix.samples), max(pix.samples)
+    if paper - darkest < 64:
+        return None
+    cut = (darkest + paper) // 2
     widths = []
     for y in range(pix.height):
         row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
-        ink = [x for x, v in enumerate(row) if v < 128]
+        ink = [x for x, v in enumerate(row) if v < cut]
         widths.append(ink[-1] - ink[0] + 1 if ink else 0)
     rows = [y for y, w in enumerate(widths) if w]
     if len(rows) < 20:
@@ -160,6 +165,27 @@ def type3_shapes(doc, page_dicts) -> dict[str, tuple[bool, bool]]:
                             if shape:
                                 shapes[sp["font"]] = shape
                                 break
+    return _shapes_beside(page_dicts, shapes)
+
+
+def _shapes_beside(page_dicts, shapes: dict) -> dict:
+    """``shapes`` and a shape for each Type3 font with no "l" of its own. Such a font sets a few glyphs inside
+    another font's text: ligatures ("Th" of "Chapter Three", "fi") or piece letters. It takes the shape of the
+    font it sits beside most often."""
+    shapes = dict(shapes)
+    beside: dict[str, Counter] = {}
+    for d in page_dicts:
+        for b in d["blocks"]:
+            for l in b.get("lines", []):
+                spans = l["spans"]
+                for i, sp in enumerate(spans):
+                    if not sp["font"].startswith("Type3") or sp["font"] in shapes:
+                        continue
+                    for j in (i - 1, i + 1):
+                        if 0 <= j < len(spans) and spans[j]["font"] in shapes:
+                            beside.setdefault(sp["font"], Counter())[spans[j]["font"]] += len(spans[j]["text"])
+    for font, near in beside.items():
+        shapes[font] = shapes[near.most_common(1)[0][0]]
     return shapes
 
 

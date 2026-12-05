@@ -100,10 +100,21 @@ class Engine:
 GLOSSARY_DIR = Path(__file__).parent / "assets" / "glossary"
 
 
+def _glossary_file(source: str, target: str) -> Path | None:
+    """assets/glossary/<source>-<target>.csv; else the English one of the target (en-<target>.csv), whose
+    English terms name the meaning: the target's chess terms are the same whatever language the book is in."""
+    for pair in (f"{source}-{target}", f"en-{target}"):
+        path = GLOSSARY_DIR / f"{pair}.csv"
+        if path.exists():
+            return path
+    return None
+
+
 def glossary(source: str, target: str) -> list[tuple[str, str]]:
-    """The chess terms for this language pair (assets/glossary/<source>-<target>.csv), or none."""
-    path = GLOSSARY_DIR / f"{source}-{target}.csv"
-    if not path.exists():
+    """The chess terms for this language pair, or none: (term, its translation). For a pair without a list of
+    its own the term is English and names the meaning (see ``_glossary_file``)."""
+    path = _glossary_file(source, target)
+    if path is None:
         return []
     with open(path, encoding="utf-8", newline="") as f:
         return [(r["source"].strip(), r["target"].strip()) for r in csv.DictReader(f) if r.get("source")]
@@ -114,6 +125,9 @@ def system_prompt(source: str, target: str) -> str:
     chess = ("The book is about chess. Chess notation (moves such as 1.e4 e5 2.Nf3, ♘xd4+, O-O, and signs such "
              "as ± or !?) is always inside <keep> tags. Use the chess terms a chess player of the target language "
              "uses")
+    path = _glossary_file(source, target)
+    if terms and source != "en" and path is not None and path.stem.startswith("en-"):
+        chess += f" (each named here by its English term, whatever word the {language_name(source)} text uses)"
     chess += (": " + "; ".join(f"{a} = {b}" for a, b in terms) + ". ") if terms else ". "
     if terms:  # "de as brancas" → "das brancas": the glossary gives the article, the sentence joins it
         chess += "Join the articles of these terms with prepositions as the grammar of the target language requires. "
