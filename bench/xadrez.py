@@ -31,7 +31,7 @@ MOVE = (rf"(?:[O0][-–][O0](?:[-–][O0])?"
         rf"[+#†‡]?")
 NOTATION = re.compile(rf"(?<![\w-]){MOVE}(?![\w])")
 WORD = re.compile(r"[^\W\d_]{3,}")
-NOT_TRANSLATED = {"formula", "mark", "code", "figure"}
+NOT_TRANSLATED = {"formula", "mark", "code", "figure", "diagram"}
 PROSE_LOST_WORDS = 4  # a non-translated block with this many real words held prose
 
 
@@ -41,8 +41,8 @@ def notation(text: str) -> list[str]:
 
 def looks_like_board(text: str) -> bool:
     """Diagram fonts set a board as rows of 8 glyphs ("t+v+lV*T"): letters, but no prose."""
-    rows = [r for r in text.split("\n") if r.strip()]
-    return bool(rows) and sum(len(r.strip()) in (8, 9, 10) and " " not in r.strip() for r in rows) >= 0.6 * len(rows)
+    rows = text.split()
+    return bool(rows) and sum(len(r) in (8, 9, 10) for r in rows) >= 0.6 * len(rows)
 
 
 def prose_words(text: str) -> int:

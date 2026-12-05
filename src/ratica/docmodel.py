@@ -3,7 +3,8 @@ import hashlib
 from dataclasses import dataclass, field
 
 TRANSLATABLE = {"heading", "paragraph", "item", "header"}
-ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark"}  # running headers, figure text and page references
+ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram"}  # running headers, figure text, page references
+# and boards set in a chess diagram font (as text they are rows of glyphs)
 
 
 def text_hash(text: str) -> str:
@@ -32,7 +33,8 @@ class Part:
 @dataclass
 class Block:
     id: str
-    kind: str  # "heading" | "paragraph" | "item" | "header" | "code" | "formula" | "figure" | "mark" | "image"
+    kind: str  # "heading" | "paragraph" | "item" | "header" | "code" | "formula" | "diagram" | "figure" | "mark"
+    # | "image"
     text: str
     page: int  # 1-based page number in the source PDF
     level: int = 0  # heading level, 1 = largest
@@ -57,3 +59,4 @@ class Book:
     source: str
     title: str
     blocks: list[Block] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # things the reader should know before translating

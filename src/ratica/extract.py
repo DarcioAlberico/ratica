@@ -1,8 +1,10 @@
 """Read a text-based PDF into a Book: headings, paragraphs, list items, code, formulas and images,
 in reading order.
 
-Running headers, footers and page numbers are dropped. Monospaced text becomes a code block
-and text set in math/symbol fonts becomes a formula; neither is translated. Every block
+Running headers, footers and page numbers are dropped. Monospaced text becomes a code block,
+text set in math/symbol fonts becomes a formula and a board set in a chess diagram font becomes a
+diagram; none of them is translated. Figurines and evaluation signs of chess fonts are read as Unicode
+(see ``chessfonts``). Every block
 remembers where it sits on the page and how it looks, so the translation can be written back
 into the original layout.
 """
@@ -12,6 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
+from . import chessfonts
 from .docmodel import Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -30,6 +33,7 @@ SCRIPT_RATIO = 0.8  # a span this much smaller than its line, on a shifted basel
 FORMULA_SCRIPTS = 2  # short blocks with this many sub/superscripts are formulas
 FORMULA_MAX_CHARS = 300
 FRAGMENT_MAX_CHARS = 60  # short pieces right above/below a formula (numerators, denominators) belong to it
+DIAGRAM_SHARE = 0.5  # a block with this share of characters in chess diagram fonts is a diagram
 
 
 SANS_NAME = re.compile(r"sans|arial|helvet|avenir|frutiger|myriad|calibri|verdana|tahoma|segoe|roboto|lato|"
@@ -517,6 +521,13 @@ def _page_cells(content) -> list[dict]:
     return cells
 
 
+def _diagram_share(spans) -> float:
+    """The share of characters set in a chess diagram font."""
+    chars = sum(len(s["text"].strip()) for s in spans)
+    board = sum(len(s["text"].strip()) for s in spans if chessfonts.is_diagram_font(_font(s)))
+    return board / chars if chars else 0.0
+
+
 def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
@@ -527,21 +538,24 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                 x0, y0, x1, y1 = b["bbox"]
                 if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
                     yield {"image": b["image"], "ext": b["ext"], "width": x1 - x0, "page": pno, "in_margin": False,
-                           "mono": False, "formula": False, "figure": False, "mark": False, "text": "", "size": 0,
+                           "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
+                           "text": "", "size": 0,
                            "keep": [], "marker": "", "part": None}
                 continue
             if b["type"] != 0:
                 continue
             lines = []
             for l in b["lines"]:
-                line_spans = [_recognise(page, sp, symbolic) for sp in drop_accents(l["spans"])]
+                line_spans = [_recognise(page, chessfonts.decode_span(sp), symbolic) for sp in drop_accents(l["spans"])]
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
                               "spans": [s for s in line_spans if s["text"].strip()]})
             spans = [s for l in lines for s in l["spans"]]
             if not spans:
                 continue
             chars = sum(len(s["text"].strip()) for s in spans)
-            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised")]
+            # Diagram fonts are not mathematics: a board in the same block as prose is cut out below.
+            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised")
+                          and not chessfonts.is_diagram_font(_font(s))]
             math_chars = sum(len(s["text"].strip()) for s in math_spans)
             misencoded = any(MISENCODED_MATH.search(s["text"]) or UNMAPPED.search(s["text"]) for s in math_spans)
             if any(s.get("recognised") for s in spans) and sum(len(l["text"].split()) for l in lines) < PROSE_WORDS:
@@ -550,7 +564,16 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
             keep = [] if mono else [s["text"].strip() for s in spans if _is_mono(s)]
             y0, y1 = b["bbox"][1], b["bbox"][3]
             base = {"mono": mono, "page": pno, "in_margin": y1 < height * MARGIN or y0 > height * (1 - MARGIN),
-                    "figure": any(_is_vertical(l) for l in b["lines"])}
+                    "figure": any(_is_vertical(l) for l in b["lines"]), "diagram": False}
+            if _diagram_share(spans) >= DIAGRAM_SHARE or (
+                    math_chars >= FORMULA_SHARE * chars
+                    and chessfonts.looks_like_board(" ".join(l["text"] for l in lines))):
+                text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())
+                part = _style(spans, pno, b["bbox"], text, len(lines), shapes)
+                # A board is neither translated nor a formula: text next to it is a caption, not a numerator.
+                yield {**base, "diagram": True, "text": text, "keep": [], "marker": "", "mark": False,
+                       "formula": False, "size": part.size, "part": part}
+                continue
             scripted = _script_spans(lines) >= FORMULA_SCRIPTS and chars < FORMULA_MAX_CHARS
             rows = _rows(lines)
             fraction = len(rows) >= 3 and chars < FORMULA_MAX_CHARS and _has_fraction_bar(
@@ -577,6 +600,11 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                 for s in seg_spans[1:]:
                     rect |= _ink_rect(s)
                 part = _style(seg_spans, pno, rect, text, len(seg), shapes)
+                if _diagram_share(seg_spans) >= DIAGRAM_SHARE:  # a board set in the same block as the prose
+                    yield {**base, "diagram": True, "text": "\n".join(l["text"].rstrip() for l in seg),
+                           "keep": [], "marker": "", "mark": False, "formula": False, "size": part.size,
+                           "part": part}
+                    continue
                 part.indent = round(max(0.0, seg[0]["bbox"][0] - min(l["bbox"][0] for l in seg)), 2)
                 part.marker_in_box = not seg[0].get("own_marker")
                 part.boxes = [tuple(round(v, 2) for v in _line_box(l)) for l in seg if l["spans"]]
@@ -589,7 +617,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                 # A short text with sub- or superscripts ("Power" + "dynamic") is part of an equation.
                 seg_scripted = _script_spans(seg) > 0 and len(text.split()) < PROSE_WORDS
                 yield {**base, "text": text, "marker": marker, "keep": [k for k in keep if k in text],
-                       "formula": has_unmapped_chars(text) or seg_misencoded or seg_scripted, "mark": not marker and bool(NO_WORDS.match(text)),
+                       "formula": has_unmapped_chars(text) or seg_misencoded or seg_scripted, "mark": not marker and bool(NO_WORDS.match(text) or chessfonts.BOARD_AXIS.match(text)),
                        "size": part.size, "part": part}
 
 
@@ -657,8 +685,10 @@ def extract(path) -> Book:
     path = Path(path)
     doc = pymupdf.open(path)
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
-    symbolic = symbolic_fonts((s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
-                              for l in b.get("lines", []) for s in l["spans"])
+    all_spans = [(s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
+                 for l in b.get("lines", []) for s in l["spans"]]
+    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
+    symbolic = {f for f in symbolic_fonts(all_spans) if not chessfonts.is_figurine_font(f)}
     raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc)))
     furniture = _furniture_keys(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
@@ -685,6 +715,8 @@ def extract(path) -> Book:
             kind, level = "code", 0
         elif r["figure"]:
             kind, level = "figure", 0
+        elif r["diagram"]:
+            kind, level = "diagram", 0
         elif r["formula"]:
             kind, level = "formula", 0
         elif r["mark"]:
@@ -703,4 +735,11 @@ def extract(path) -> Book:
     blocks = _merge(blocks)
 
     title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
-    return Book(source=str(path), title=title, blocks=blocks)
+    book = Book(source=str(path), title=title, blocks=blocks)
+    meta = doc.metadata or {}
+    ocr = chessfonts.ocr_layer({_base_name(f) for f, _ in all_spans},
+                               " ".join(filter(None, (meta.get("producer"), meta.get("creator")))))
+    if ocr:
+        book.warnings.append(f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
+                             "often misread, and the translation keeps those errors")
+    return book

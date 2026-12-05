@@ -80,9 +80,12 @@ def translate_command(a) -> int:
         _err(f"error: {pdf} not found")
         return 2
     keep = [t.strip() for t in a.keep.split(",")] if a.keep else []
+    book = extract(pdf)
+    for warning in book.warnings:
+        _err(f"warning: {warning}")
     source = a.source
     if source == "auto":
-        sample = " ".join(b.text for b in extract(pdf).blocks if b.translatable)[:20000]
+        sample = " ".join(b.text for b in book.blocks if b.translatable)[:20000]
         source = detect_language(sample) or "en"
         _err(f"Source language: {language_name(source)} (detected; use --source to change it)")
 
@@ -94,7 +97,7 @@ def translate_command(a) -> int:
         settings = _ready_settings()
         if a.slots:
             settings.slots = a.slots
-        minutes = book_estimate(extract(pdf), settings) / 60
+        minutes = book_estimate(book, settings) / 60
         _err(f"Estimated time on this computer: about {max(1, round(minutes))} min")
 
     result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
