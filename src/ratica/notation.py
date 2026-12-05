@@ -20,6 +20,10 @@ PAWN_FIGURINES = "♙♟"
 # Piece letters of every notation language (English KQRBN; pt/es/it/fr/de/nl add C D T L S A F P).
 PIECES = "KQRBN" + "CDTLSAFP" + FIGURINES
 COLOUR_PREFIXES = "WBNPSZ"  # "W♔d1", "B♖h2": a colour letter glued to a figurine, in piece placements
+# Letters that open a move. Old German books print the knight (Springer) in a form OCR reads as a lowercase "s"
+# ("3. sc3 sf6"); no word is "s" and a square, so it is a piece only there, never a promotion. Polish (H W G),
+# Czech (V J) and Turkish (Ş V) letters open a move too.
+_LEADS = PIECES + "s" + "HWGVJŞ"
 
 # Move number: white "12.", black "12...", "12…", "12. ...", "12 ...", "12. . .", "12..". Never followed
 # by a digit ("2.5-1.5" is a score) nor glued to another number ("1985." is a year).
@@ -30,12 +34,16 @@ _SIGN = (r"\+/=|=/\+|\+/-|-/\+|[+][-–−—](?![-–−—+])|[-–−—][+]|
 _SUFFIX = r"(?:" + _SIGN + r"|oo(?![A-Za-z])|N(?![A-Za-z0-9]))?"  # glued sign; "N" after a move = novelty
 _CHECK = r"(?:\+(?=[-–−—]\+)|[+#†‡](?![-–−—/]))?"  # "Qe1+-+" is check then -+; "Rxe4+-" is not check
 _CAPTURE = "[x:×]"
+# OCR of old books spaces the capture out ("L : c3", "d : e5"): a space, never a line break, on either side,
+# and a whole square after it ("a: 1" is the article and a move number).
+_SPACED_CAPTURE = r"(?: [x:×] ?|[x:×] )(?=[a-h][1-8])"
 _END = r"(?![0-9a-z])"  # "g16" is not the move g1
 _EN_PASSANT = r"(?:\s?e\.\s?p\.)"
 _PROMOTION = r"(?:=?[" + PIECES + r"]|\([" + PIECES + r"]\)|/[" + PIECES + r"])"
-_MOVE = (r"(?:[" + PIECES + r"]?[a-h][1-8]\s?[-–—x:×]\s?[a-h](?:[18]" + _PROMOTION + r"|[1-8])"
-         r"|[" + PIECES + r"][a-h]?[1-8]?" + _CAPTURE + r"?[a-h][1-8]"
-         r"|[a-h]" + _CAPTURE + r"?[a-h]?(?:[18]" + _PROMOTION + r"|[1-8]" + _EN_PASSANT + r"?)"
+_MOVE = (r"(?:[" + _LEADS + r"]?[a-h][1-8] ?[-–—x:×] ?[a-h](?:[18]" + _PROMOTION + r"|[1-8])"
+         r"|[" + _LEADS + r"][a-h]?[1-8]?(?:" + _CAPTURE + "|" + _SPACED_CAPTURE + r")?[a-h][1-8]"
+         r"|[a-h](?:" + _CAPTURE + "|" + _SPACED_CAPTURE + r")?[a-h]?(?:[18]" + _PROMOTION + r"|[1-8]"
+         + _EN_PASSANT + r"?)"
          r"|[Oo0][-–][Oo0](?:[-–][Oo0])?)" + _CHECK)
 # Descriptive notation, English ("P-K4", "Kt-KB3", "B-Kt5", "QxP ch", "R-Q1 dis ch") and Spanish/Italian
 # ("P4R", "CxA"). Old English books write the knight Kt, also in squares ("B-Kt5", "KtxKt"); check is "ch",
