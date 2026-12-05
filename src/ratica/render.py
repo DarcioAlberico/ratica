@@ -11,7 +11,7 @@ import pymupdf
 from ebooklib import epub
 
 from . import figurines
-from .htmltext import text_html
+from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import ONLY_IN_PAGE_LAYOUT, Book
 
 PAGE = pymupdf.Rect(0, 0, 504, 684)  # 7 x 9.5 inches, a common technical-book trim
@@ -81,7 +81,7 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str) -> Path
         if _is_picture(b):
             archive.add(b.image, _image_name(b))
     body = "".join(_block_html(b, _text(b, translations)) for b in _reflowable(book))
-    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=CSS + figurines.CSS, archive=archive)
+    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=CSS + figurines.CSS + MOVE_CSS, archive=archive)
 
     headings = []
 
@@ -133,7 +133,7 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Pat
         current["blocks"].append(b)
 
     style = epub.EpubItem(uid="style", file_name="style/book.css", media_type="text/css",
-                          content="pre { white-space: pre-wrap; font-family: monospace; } "
+                          content="pre { white-space: pre-wrap; font-family: monospace; } " + MOVE_CSS + " "
                                   + figurines.CSS.replace("url(", "url(../fonts/"))
     ebook.add_item(style)
     ebook.add_item(epub.EpubItem(uid="figurines", file_name=f"fonts/{figurines.FONT_FILE}",

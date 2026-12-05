@@ -69,3 +69,21 @@ def test_extraction_records_a_bold_label_before_plain_text(tmp_path):
     doc.save(tmp_path / "label.pdf")
     (block,) = [b for b in extract(tmp_path / "label.pdf").blocks if b.translatable]
     assert block.text.startswith("Answer: Exchange") and block.parts[0].lead == "b" and not block.parts[0].bold
+
+
+def test_each_move_is_kept_on_one_line():
+    from ratica.htmltext import text_html
+    assert text_html("a ideia de ... c7-c5 & 3. ♗h7 depois") == \
+        'a ideia de ... <span class="mv">c7-c5</span> &amp; <span class="mv">3. <span class="fig">♗</span>h7</span>' \
+        ' depois'
+
+
+def test_a_move_does_not_break_at_its_hyphen_on_the_page():
+    import pymupdf
+    from ratica.htmltext import CSS, text_html
+    text = ("Em primeiro lugar, há a ideia de ... c7-c5. Para impedir essa ruptura libertadora, as brancas podem "
+            "jogar b2-b4, mas este lance")
+    page = pymupdf.open().new_page(width=400, height=300)
+    page.insert_htmlbox(pymupdf.Rect(20, 20, 214, 290), f"<p>{text_html(text)}</p>", css=CSS + " p{font-size:11pt}")
+    words = page.get_text().split()
+    assert "c7-c5." in words and "b2-b4," in words
