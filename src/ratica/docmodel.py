@@ -1,10 +1,16 @@
 """Format-independent book structure shared by extraction, translation and rendering."""
 import hashlib
+import re
 from dataclasses import dataclass, field
 
 TRANSLATABLE = {"heading", "paragraph", "item", "header"}
 ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram"}  # running headers, figure text, page references
 # and boards set in a chess diagram font (as text they are rows of glyphs)
+
+
+# "Answer: Capture.", "8: 10.Nc3 and 11.Bf4 were calm…": a short label that opens a text. It is translated on
+# its own (the model drops it) and keeps its own style when it is written back.
+LABEL = re.compile(r"^(?:\d{1,3}|[^\W\d_][\w’'-]*(?: [^\W\d_][\w’'-]*)?):\s+(?=\S)")
 
 
 def text_hash(text: str) -> str:
@@ -26,6 +32,7 @@ class Part:
     indent: float = 0  # first-line indent, in points
     ascent: float = 0  # distance from the box top to the first baseline, in points (0 = unknown)
     justified: bool = True  # lines end flush at the right (checked for paragraphs of 3+ lines)
+    lead: str = ""  # "b", "i" or "bi": the label that opens the text (LABEL) is set in this style, the rest not
     boxes: list = field(default_factory=list)  # each line's ink box; the text is erased line by line
     marker_in_box: bool = True  # False when a list marker is drawn apart from the text and stays as it is
 

@@ -14,6 +14,7 @@ from .docmodel import Book
 from .engine import Engine, EngineConfig, make_translator
 from .extract import extract
 from .layout import write_layout_pdf
+from .contractions import contract_all
 from .notation import localise_all
 from .queue import JobStore, translate_book
 from .render import write_epub, write_pdf
@@ -173,7 +174,7 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     if finished and settings and settings.llama_build and new_words >= LEARN_MIN_WORDS:
         save_settings(learn_speed(settings, new_words, result["seconds"]))
     if finished:
-        translations = localise_all(store.translations(), notation_style, source, lang)
+        translations = contract_all(localise_all(store.translations(), notation_style, source, lang), lang)
         first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
         book.title = translations.get(first_heading, book.title)
         pdf_out = out_dir / f"{pdf.stem}.{lang}.pdf"

@@ -136,9 +136,11 @@ def write_output(book: Book, work: Path, first: int, last: int, lang: str, style
     from ratica.render import write_epub, write_pdf
     from ratica.report import write_report
 
+    from ratica.contractions import contract_all
     from ratica.notation import localise_all
 
-    translations = localise_all(JobStore(work / "job.sqlite").translations(), style, source, lang)
+    translations = contract_all(localise_all(JobStore(work / "job.sqlite").translations(), style, source, lang),
+                                lang)
     suffix = "" if style == "original" else f".{style}"
     if book.scanned:  # typeset anew, as Ratica does with scans
         write_pdf(book, translations, work / f"pages.{lang}{suffix}.pdf", lang=lang)

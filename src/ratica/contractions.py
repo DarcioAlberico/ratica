@@ -1,0 +1,50 @@
+"""Portuguese contractions the model leaves undone: "de as brancas" → "das brancas", "a as pretas" → "às pretas".
+
+The small model writes the preposition and the article apart, mostly before the glossary's terms ("as brancas",
+"as pretas"), even when the prompt asks it not to. They are joined here, after the translation, without the
+model. Two cases stay apart, as the grammar wants:
+
+* the article belongs to the subject of an infinitive: "a necessidade de as brancas moverem", "antes de o rei
+  escapar";
+* the article comes before a pronoun and its infinitive ("de o capturar"), or before something that is not a
+  word ("peão de a", the a-pawn).
+"""
+import re
+
+JOIN = {
+    ("de", "o"): "do", ("de", "a"): "da", ("de", "os"): "dos", ("de", "as"): "das",
+    ("em", "o"): "no", ("em", "a"): "na", ("em", "os"): "nos", ("em", "as"): "nas",
+    ("por", "o"): "pelo", ("por", "a"): "pela", ("por", "os"): "pelos", ("por", "as"): "pelas",
+    ("a", "o"): "ao", ("a", "a"): "à", ("a", "os"): "aos", ("a", "as"): "às",
+}
+# The word after the noun is looked at, not taken: it may start the next pair ("às brancas a as pretas").
+PAIR = re.compile(r"\b(de|em|por|a)\s+(o|a|os|as)\s+([^\W\d_]{3,})\b(?=(?:\s+([^\W\d_]+))?)", re.I)
+INFINITIVE = re.compile(r"(?:ar|er|ir|or|arem|erem|irem|orem|armos|ermos|irmos)$", re.I)
+NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor", "calor", "ar", "humor",
+              "jogadores", "lugares", "pares", "valores"}  # nouns that look like infinitives
+
+
+def _join(m: re.Match) -> str:
+    prep, art, word, after = m.group(1), m.group(2), m.group(3), m.group(4)
+    if INFINITIVE.search(word) and word.lower() not in NOUNS_IN_R:
+        return m.group(0)  # "de o capturar": a pronoun and its infinitive
+    if after and INFINITIVE.search(after) and after.lower() not in NOUNS_IN_R:
+        return m.group(0)  # "de as brancas moverem": the subject of an infinitive
+    joined = JOIN[(prep.lower(), art.lower())]
+    if prep[0].isupper():
+        joined = joined[0].upper() + joined[1:]
+    return f"{joined} {word}"
+
+
+def contract(text: str, lang: str) -> str:
+    """``text`` with the preposition and article joined where Portuguese joins them; other languages as
+    they are."""
+    if not lang.lower().startswith("pt"):
+        return text
+    return PAIR.sub(_join, text)
+
+
+def contract_all(translations: dict[str, str], lang: str) -> dict[str, str]:
+    if not lang.lower().startswith("pt"):
+        return translations
+    return {block_id: contract(text, lang) for block_id, text in translations.items()}

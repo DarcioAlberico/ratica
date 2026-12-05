@@ -1,0 +1,38 @@
+import pytest
+
+from ratica.contractions import contract, contract_all
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("O melhor lance de as brancas, agora.", "O melhor lance das brancas, agora."),
+    ("21.♘xa8 dá a as brancas uma vantagem", "21.♘xa8 dá às brancas uma vantagem"),
+    ("A construção de as brancas é típica", "A construção das brancas é típica"),
+    ("o rei em o centro e a torre por a coluna", "o rei no centro e a torre pela coluna"),
+    ("De os dois lances, o primeiro", "Dos dois lances, o primeiro"),
+    ("às brancas a as pretas de as torres", "às brancas às pretas das torres"),
+    ("é a vez de as brancas.", "é a vez das brancas."),
+])
+def test_preposition_and_article_are_joined(text, expected):
+    assert contract(text, "pt") == expected
+
+
+@pytest.mark.parametrize("text", [
+    "a necessidade de as brancas moverem seu bispo",  # the subject of an infinitive
+    "no caso de as brancas jogarem ♗c1-h6",
+    "antes de o rei escapar",
+    "a ideia de o capturar",  # a pronoun and its infinitive
+    "o peão de a e o de b",  # the a-pawn
+    "a casa de a4 e de b5",
+])
+def test_what_the_grammar_keeps_apart_stays(text):
+    assert contract(text, "pt") == text
+
+
+def test_a_noun_ending_in_r_is_no_infinitive():
+    assert contract("a defesa de o lugar", "pt") == "a defesa do lugar"
+
+
+def test_other_languages_are_left_alone():
+    assert contract("de as", "es") == "de as"
+    assert contract_all({"b1": "de as brancas"}, "en") == {"b1": "de as brancas"}
+    assert contract_all({"b1": "de as brancas"}, "pt-BR") == {"b1": "das brancas"}

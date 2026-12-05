@@ -15,7 +15,7 @@ from pathlib import Path
 import pymupdf
 
 from . import chessfonts, notation, scanned
-from .docmodel import Block, Book, Part
+from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
 HEADING_RATIO = 1.3  # font size relative to body text that makes a heading
@@ -100,21 +100,67 @@ def _glyph_shape(buffer: bytes):
             page.insert_text((50, 150), ch, fontname="F", fontsize=120)
         except (RuntimeError, ValueError):
             return None
-        pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)
-        widths = []
-        for y in range(pix.height):
-            row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
-            ink = [x for x, v in enumerate(row) if v < 128]
-            widths.append(ink[-1] - ink[0] + 1 if ink else 0)
-        rows = [y for y, w in enumerate(widths) if w]
-        if len(rows) < 20:
-            continue
-        top, bottom = rows[0], rows[-1]
-        middle = widths[top + (bottom - top) * 6 // 10]
-        if not middle:
-            continue
-        return widths[bottom - 2] >= SERIF_FOOT * middle, middle / (bottom - top) >= BOLD_STEM
+        shape = _stem_shape(page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY))
+        if shape:
+            return shape
     return None
+
+
+def _stem_shape(pix):
+    """(serif, bold) of the "l" drawn in ``pix``: a foot wider than the stem is a serif, a thick stem bold."""
+    widths = []
+    for y in range(pix.height):
+        row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
+        ink = [x for x, v in enumerate(row) if v < 128]
+        widths.append(ink[-1] - ink[0] + 1 if ink else 0)
+    rows = [y for y, w in enumerate(widths) if w]
+    if len(rows) < 20:
+        return None
+    top, bottom = rows[0], rows[-1]
+    middle = widths[top + (bottom - top) * 6 // 10]
+    if not middle:
+        return None
+    return widths[bottom - 2] >= SERIF_FOOT * middle, middle / (bottom - top) >= BOLD_STEM
+
+
+TYPE3_DPI = 900  # an "l" of a text size is then some 100 pixels high
+TYPE3_TRIES = 3  # pages to look at for a font's "l"
+
+
+def type3_shapes(doc, page_dicts) -> dict[str, tuple[bool, bool]]:
+    """(serif, bold) for the Type3 fonts of ``doc``, which have no font file to draw an "l" with: the "l" is
+    cut out of a page where the font sets one (LeMoir sets its main line in a bold Type3 font, its text in a
+    regular one, and names neither)."""
+    pages: dict[str, list[int]] = {}
+    for pno, d in enumerate(page_dicts):
+        for b in d["blocks"]:
+            for l in b.get("lines", []):
+                for sp in l["spans"]:
+                    font = sp["font"]
+                    if font.startswith("Type3") and ("l" in sp["text"] or "I" in sp["text"]):
+                        on = pages.setdefault(font, [])
+                        if len(on) < TYPE3_TRIES and pno not in on:
+                            on.append(pno)
+    shapes = {}
+    for pno in sorted({p for on in pages.values() for p in on}):
+        wanted = {f for f, on in pages.items() if pno in on and f not in shapes}
+        if not wanted:
+            continue
+        page = doc[pno]
+        for b in page.get_text("rawdict")["blocks"]:
+            for l in b.get("lines", []):
+                for sp in l["spans"]:
+                    if sp["font"] not in wanted or sp["font"] in shapes:
+                        continue
+                    for c in sp["chars"]:
+                        if c["c"] in "lI":
+                            pix = page.get_pixmap(clip=pymupdf.Rect(c["bbox"]), dpi=TYPE3_DPI,
+                                                  colorspace=pymupdf.csGRAY)
+                            shape = _stem_shape(pix)
+                            if shape:
+                                shapes[sp["font"]] = shape
+                                break
+    return shapes
 
 
 def font_shapes(doc) -> dict[str, tuple[bool, bool]]:
@@ -260,9 +306,29 @@ def _style(spans, page: int, rect, text: str, lines: int, shapes=None) -> Part:
         italic += n * looks_italic(font, flags)
     (size, serif, color), _ = weight.most_common(1)[0]
     total = max(sum(weight.values()), 1)
+    is_bold, is_italic = bold >= STYLE_SHARE * total, italic >= STYLE_SHARE * total
     return Part(page=page, rect=tuple(round(v, 2) for v in rect), size=size, serif=serif,
-                bold=bold >= STYLE_SHARE * total, italic=italic >= STYLE_SHARE * total, color=color,
-                chars=len(text), lines=lines)
+                bold=is_bold, italic=is_italic, color=color, chars=len(text), lines=lines,
+                lead=_lead_style(spans, text, is_bold, is_italic, shapes))
+
+
+def _lead_style(spans, text: str, bold: bool, italic: bool, shapes=None) -> str:
+    """The style of the label that opens ``text`` ("Answer:" in bold before a plain text), where the rest of
+    the text does not have it: "b", "i", "bi" or ""."""
+    label = LABEL.match(text)
+    if not label:
+        return ""
+    want, got, head = len(label.group().strip()), 0, []
+    for s in spans:
+        if s["text"].strip():
+            head.append(s)
+            got += len(s["text"].strip())
+            if got >= want:
+                break
+    if got != want:  # the label's span runs on into the text: it has the text's style
+        return ""
+    lead = "b" if not bold and all(looks_bold(s["font"], s["flags"], shapes) for s in head) else ""
+    return lead + ("i" if not italic and all(looks_italic(s["font"], s["flags"]) for s in head) else "")
 
 
 BLANK = 0.28  # width of a blank, in font sizes (blanks are much narrower than letters)
@@ -654,15 +720,46 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                        "size": part.size, "part": part}
 
 
+CHAPTER_HEAD_PAGES = 3  # a margin text on this many pages …
+CHAPTER_HEAD_SHARE = 0.35  # … and on this share of the pages from its first to its last: a chapter's running head
+HEAD_WORD = re.compile(r"[^\W\d_]{3,}")
+
+
 def _furniture_keys(raw, pages: int) -> set[str]:
-    """Texts in the page margins that repeat on many pages (digits normalized)."""
+    """Texts in the page margins that repeat (digits normalized): on many pages of the book (the book's title,
+    "Page #"), or on every other page of a stretch of it (the chapter's title, over the chapter's left or
+    right pages). A repeated move at the top of a page ("#. Q f#!") has no word and is not one."""
     if pages < 2:
         return set()
-    seen = Counter()
+    seen: dict[str, set[int]] = {}
     for r in raw:
         if r["in_margin"]:
-            seen[(re.sub(r"\d+", "#", r["text"]))] += 1
-    return {k for k, n in seen.items() if n >= max(2, pages // 2)}
+            seen.setdefault(re.sub(r"\d+", "#", r["text"]), set()).add(r["page"])
+    keys = set()
+    for k, on in seen.items():
+        if len(on) >= max(2, pages // 2):
+            keys.add(k)
+        elif (len(on) >= CHAPTER_HEAD_PAGES and HEAD_WORD.search(k)
+              and len(on) >= CHAPTER_HEAD_SHARE * (max(on) - min(on) + 1)):
+            keys.add(k)
+    return keys
+
+
+HEAD_PLACE = 1.5  # points: a margin line this close to where running heads sit, in their size, is one
+
+
+def _same_place_as_heads(raw):
+    """A running head that shows once (the chapter of two pages) is not repeated, but it sits where the
+    others do, in their size: mark it a header too."""
+    places = Counter()
+    for r in raw:
+        if r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
+            places[(round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1))] += 1
+    places = {k for k, n in places.items() if n >= CHAPTER_HEAD_PAGES}
+    for r in raw:
+        if r["in_margin"] and not r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
+            y, size = round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1)
+            r["header"] = any((y + d, size) in places for d in (-1, 0, 1))
 
 
 PAGE_LABEL = re.compile(r"^\d+\s|\s\d+$|^\d+$")  # a page number at the start or end of a short margin line
@@ -723,15 +820,15 @@ OCR_INDENT = 0.8  # … unless the next one is indented this much (line heights)
 GUTTER_MIN = 6  # points of empty width between two columns
 WIDE_LINE = 0.6  # of the page width: such a line spans the columns
 GUTTER_CROSSINGS = 0.05  # share of a page's lines that may cross its gutter (headings, running heads)
+COLUMN_MIN = 0.2  # of the page width: narrower, the text beside a gutter is a label column, not a page column
 
 
-def _column_order(blocks: list[Block], scans: set[int], widths: dict[int, float]) -> list[Block]:
-    """Put the lines of a scanned page in reading order. An OCR layer writes every line as a block of its
-    own, so the PDF's order (top to bottom) runs across the columns, a line of each in turn. The gutter is the
-    widest empty strip in the middle of the page; lines that cross it (a heading, a wide paragraph) separate
-    bands, and each band is read column by column."""
-    if not scans:
-        return blocks
+def _column_order(blocks: list[Block], widths: dict[int, float]) -> list[Block]:
+    """Put the blocks of a page of two columns in reading order. The PDF's order often runs across the
+    columns: an OCR layer writes every line as a block of its own, top to bottom, and typesetting programs
+    write the blocks as they were placed (a diagram, then the column beside it). The gutter is the widest
+    empty strip in the middle of the page; blocks that cross it (a heading, a wide paragraph) separate bands,
+    and each band is read column by column. A page with no gutter keeps its order."""
     out, i = [], 0
     while i < len(blocks):
         pno = blocks[i].page
@@ -739,7 +836,7 @@ def _column_order(blocks: list[Block], scans: set[int], widths: dict[int, float]
         while j < len(blocks) and blocks[j].page == pno:
             j += 1
         page_blocks = blocks[i:j]
-        out += _read_columns(page_blocks, widths.get(pno, 0)) if pno in scans else page_blocks
+        out += _read_columns(page_blocks, widths.get(pno, 0))
         i = j
     return out
 
@@ -768,6 +865,20 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
     if best[1] - best[0] < GUTTER_MIN:
         return blocks
     gutter = (best[0] + best[1]) / 2
+    left = [r for r in rect.values() if r.x1 <= gutter]
+    right = [r for r in rect.values() if r.x0 >= gutter]
+    if (not left or not right or max(r.x1 for r in left) - min(r.x0 for r in left) < COLUMN_MIN * width
+            or max(r.x1 for r in right) - min(r.x0 for r in right) < COLUMN_MIN * width):
+        return blocks  # "Monday | The library opened…": labels beside their text, read row by row
+    # A block with no place on the page (a picture) stays right after the block it followed.
+    first, follows, lead = [], {}, None
+    for b in blocks:
+        if b.parts:
+            lead = b
+        elif lead is None:
+            first.append(b)
+        else:
+            follows.setdefault(id(lead), []).append(b)
     placed = sorted((b for b in blocks if b.parts), key=lambda b: rect[id(b)].y0)
     out, band = [], []
 
@@ -784,7 +895,7 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
         else:
             band.append(b)
     close()
-    return out + [b for b in blocks if not b.parts]
+    return first + [x for b in out for x in [b, *follows.get(id(b), [])]]
 
 
 def _ocr_paragraphs(blocks: list[Block], scans: set[int]) -> list[Block]:
@@ -889,11 +1000,13 @@ def extract(path) -> Book:
     symbolic = {f for f in symbolic_fonts(all_spans) if not chessfonts.is_figurine_font(f)}
     figurines = chessfonts.lone_piece_fonts(all_spans)
     scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc), figurines, scans))
+    shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans))
     furniture = _furniture_keys(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
     for r in raw:
         r["header"] = _is_furniture(r, furniture)
+    _same_place_as_heads(raw)
     raw = [r for r in raw if not (r["header"] and not any(c.isalpha() for c in r["text"]))]
 
     body_sizes = Counter()
@@ -932,7 +1045,7 @@ def extract(path) -> Book:
         blocks.append(Block(id=f"b{n:05d}", kind=kind, text=r["text"], page=r["page"], level=level,
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
     _absorb_fragments(blocks)
-    blocks = _column_order(blocks, scans, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
+    blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
     blocks = _ocr_paragraphs(blocks, scans)
     blocks = _merge(blocks)
     _picture_diagrams(doc, blocks)

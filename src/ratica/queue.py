@@ -9,7 +9,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from .docmodel import Book
+from .docmodel import LABEL, Book
 from .notation import is_notation_only, leading
 from .protect import fill_placeholders, is_intact, protect, unprotect, with_placeholders
 
@@ -118,8 +118,6 @@ def _clean(src: str, out: str) -> str:
 # "2 How Maps Are Made", "2.1 Measuring the ground": models tend to drop such numbers.
 SECTION_NUMBER = re.compile(r"^(\d{1,2}(?:\.\d{1,3})*\.?\s+)(?=[A-Z])")
 SECTION_TITLE_WORDS = 12
-# "Answer: Capture.", "8: 10.Nc3 and 11.Bf4 were calm…": the model drops a short label that opens the text.
-LABEL = re.compile(r"^(?:\d{1,3}|[^\W\d_][\w’'-]*(?: [^\W\d_][\w’'-]*)?):\s+(?=\S)")
 
 
 SHORT_WORDS = 3  # texts this short are translated with their page as context

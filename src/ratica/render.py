@@ -10,6 +10,8 @@ from pathlib import Path
 import pymupdf
 from ebooklib import epub
 
+from . import figurines
+from .htmltext import text_html
 from .docmodel import ONLY_IN_PAGE_LAYOUT, Book
 
 PAGE = pymupdf.Rect(0, 0, 504, 684)  # 7 x 9.5 inches, a common technical-book trim
@@ -48,7 +50,7 @@ def _block_html(block, text: str, image_dir: str = "") -> str:
     if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
-    t = html.escape(text)
+    t = text_html(text, block.parts[0].lead if block.parts else "")
     if block.kind == "heading":
         n = min(max(block.level, 1), 6)
         return f"<h{n}>{t}</h{n}>"
@@ -74,11 +76,12 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str) -> Path
     archive = pymupdf.Archive()
     for fname, font in FONTS.items():
         archive.add(pymupdf.Font(font).buffer, fname)
+    archive.add(figurines.font_bytes(), figurines.FONT_FILE)
     for b in book.blocks:
         if _is_picture(b):
             archive.add(b.image, _image_name(b))
     body = "".join(_block_html(b, _text(b, translations)) for b in _reflowable(book))
-    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=CSS, archive=archive)
+    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=CSS + figurines.CSS, archive=archive)
 
     headings = []
 
@@ -130,8 +133,11 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Pat
         current["blocks"].append(b)
 
     style = epub.EpubItem(uid="style", file_name="style/book.css", media_type="text/css",
-                          content="pre { white-space: pre-wrap; font-family: monospace; }")
+                          content="pre { white-space: pre-wrap; font-family: monospace; } "
+                                  + figurines.CSS.replace("url(", "url(../fonts/"))
     ebook.add_item(style)
+    ebook.add_item(epub.EpubItem(uid="figurines", file_name=f"fonts/{figurines.FONT_FILE}",
+                                 media_type="font/otf", content=figurines.font_bytes()))
     for b in book.blocks:
         if _is_picture(b):
             ext = b.image_ext or "png"
