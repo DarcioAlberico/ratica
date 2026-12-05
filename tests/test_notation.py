@@ -1,5 +1,6 @@
 import pytest
 
+from ratica import notation
 from ratica.notation import is_notation_only, leading, spans
 from ratica.protect import is_intact, protect
 
@@ -90,3 +91,31 @@ def test_protect_wraps_notation_and_checks_it():
 def test_leading_notation(text, rest):
     cut = leading(text)
     assert (text[cut:] if cut else None) == rest
+
+
+@pytest.mark.parametrize("text, style, expected", [
+    ("1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 4.O-O Be7 5.Re1 b5", "letters", "1.e4 e5 2.Cf3 Cc6 3.Bb5 a6 4.O-O Be7 5.Te1 b5"),
+    ("23.♗b4! ♗xb4 24.Kh1 Qxd8+", "letters", "23.Bb4! Bxb4 24.Rh1 Dxd8+"),
+    ("1.e4 e5 2.Nf3 Kh1 Qxd8+", "figurine", "1.e4 e5 2.♘f3 ♔h1 ♕xd8+"),
+    ("e8=Q e8Q exd8(N) f1/R", "letters", "e8=D e8D exd8(C) f1/T"),  # promotions
+    ("Nf3N", "letters", "Cf3N"),  # the novelty mark stays
+    ("P-K4 N-KB3", "letters", "P-K4 N-KB3"),  # descriptive notation stays
+    ("as brancas jogam Nf3 e o cavalo em f3. 1-0", "letters", "as brancas jogam Cf3 e o cavalo em f3. 1-0"),
+    ("2.Nf3 Nc6", "original", "2.Nf3 Nc6"),
+])
+def test_localise(text, style, expected):
+    assert notation.localise(text, style, "en", "pt") == expected
+
+
+def test_the_source_language_says_what_a_letter_means():
+    assert notation.localise("1.e4 e5 2.Cf3 Rh1", "figurine", "pt", "en") == "1.e4 e5 2.♘f3 ♔h1"
+    assert notation.localise("2.Cf3 Rh1", "letters", "pt", "en") == "2.Nf3 Kh1"
+
+
+def test_unknown_target_letters_leave_the_text():
+    assert notation.localise("2.Nf3", "letters", "en", "zh") == "2.Nf3"
+
+
+def test_localise_all_covers_notation_only_blocks():
+    out = notation.localise_all({"b0": "23.axb3 Bc8!?", "b1": "O cavalo vai a Nf3."}, "letters", "en", "pt")
+    assert out == {"b0": "23.axb3 Bc8!?", "b1": "O cavalo vai a Cf3."}

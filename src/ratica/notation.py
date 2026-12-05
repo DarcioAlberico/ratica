@@ -127,3 +127,51 @@ def leading(text: str) -> int:
         return 0
     after = re.compile(r"[.,;:]*\s+").match(text, found[0][1])
     return after.end() if after else 0
+
+
+# Piece letters of each language, in the order king, queen, rook, bishop, knight.
+PIECE_LETTERS = {
+    "en": "KQRBN", "pt": "RDTBC", "es": "RDTAC", "it": "RDTAC", "fr": "RDTFC", "ro": "RDTNC",
+    "de": "KDTLS", "nl": "KDTLP", "pl": "KHWGS", "cs": "KDVSJ", "tr": "ŞVKFA",
+}
+WHITE_FIGURINES, BLACK_FIGURINES = "♔♕♖♗♘", "♚♛♜♝♞"
+NOTATION_STYLES = ("original", "letters", "figurine")
+_PROMOTED = re.compile(r"[18](?:=|\(|/)?(.)")
+
+
+def localise(text: str, style: str, source: str = "en", target: str = "en") -> str:
+    """The moves of ``text`` with their pieces written in another way, after the translation and without the
+    model: "letters" uses the target language's letters (``Nf3`` → ``Cf3`` in Portuguese), "figurine" the
+    figurines (``♘f3``), which read the same in every language; "original" changes nothing.
+
+    The source language says what a letter means: an English "R" is a rook, a Portuguese one a king. Only the
+    piece that opens a move and a pawn's promotion change: descriptive notation ("P-K4") and the novelty mark
+    ("Nf3N") stay as they are."""
+    if style == "original":
+        return text
+    dst = WHITE_FIGURINES if style == "figurine" else PIECE_LETTERS.get(target)
+    if style not in NOTATION_STYLES or not dst:
+        return text
+    table = {**dict(zip(PIECE_LETTERS.get(source, PIECE_LETTERS["en"]), dst)),
+             **dict(zip(WHITE_FIGURINES, dst)), **dict(zip(BLACK_FIGURINES, dst))}
+    out = list(text)
+    for kind, start, end in tokens(text):
+        if kind not in ("move", "broken"):
+            continue
+        first = next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
+        if first is None:
+            continue
+        if text[first] in table:
+            out[first] = table[text[first]]
+        elif "a" <= text[first] <= "h":  # a pawn: its promotion piece
+            promoted = _PROMOTED.search(text, first, end)
+            if promoted and promoted.group(1) in table:
+                out[promoted.start(1)] = table[promoted.group(1)]
+    return "".join(out)
+
+
+def localise_all(translations: dict[str, str], style: str, source: str, target: str) -> dict[str, str]:
+    """``localise`` over every translated block, notation-only blocks included."""
+    if style == "original":
+        return translations
+    return {block_id: localise(text, style, source, target) for block_id, text in translations.items()}

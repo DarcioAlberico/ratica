@@ -125,7 +125,8 @@ def online(book: Book, work: Path, lang: str, source: str) -> dict:
             "tokens_in_translated": total, "tokens_missing": missing, "failures": failures}
 
 
-def write_output(book: Book, work: Path, first: int, last: int, lang: str):
+def write_output(book: Book, work: Path, first: int, last: int, lang: str, style: str = "original",
+                 source: str = "en"):
     """The translated pages as the user gets them: the PDF in the original layout (only these pages) and the EPUB."""
     import pymupdf
 
@@ -133,14 +134,17 @@ def write_output(book: Book, work: Path, first: int, last: int, lang: str):
     from ratica.queue import JobStore
     from ratica.render import write_epub
 
-    translations = JobStore(work / "job.sqlite").translations()
+    from ratica.notation import localise_all
+
+    translations = localise_all(JobStore(work / "job.sqlite").translations(), style, source, lang)
+    suffix = "" if style == "original" else f".{style}"
     full = write_layout_pdf(book, translations, work / "full.pdf")
     doc = pymupdf.open(full)
     doc.select(list(range(first - 1, last)))
-    doc.save(work / f"pages.{lang}.pdf", garbage=3, deflate=True)
+    doc.save(work / f"pages.{lang}{suffix}.pdf", garbage=3, deflate=True)
     doc.close()
     full.unlink()
-    write_epub(book, translations, work / f"pages.{lang}.epub", lang=lang)
+    write_epub(book, translations, work / f"pages.{lang}{suffix}.epub", lang=lang)
 
 
 def main():
@@ -152,6 +156,8 @@ def main():
     ap.add_argument("--source", default="en")
     ap.add_argument("--out", default=str(Path(__file__).parent / "out" / "xadrez"))
     ap.add_argument("--write", action="store_true", help="with --translate: also write the pages as PDF and EPUB")
+    ap.add_argument("--notation", default="original", choices=("original", "letters", "figurine"),
+                    help="with --write: how the pieces of the moves are written")
     a = ap.parse_args()
 
     out_dir = Path(a.out)
@@ -168,7 +174,7 @@ def main():
             work = out_dir / a.label / re.sub(r"\W+", "_", pdf.stem[:40]).strip("_")
             row["online"] = online(book, work, a.to, a.source)
             if a.write:
-                write_output(book, work, first, last, a.to)
+                write_output(book, work, first, last, a.to, a.notation, a.source)
         report["books"][pdf.stem[:60]] = row
         print_row(pdf.stem[:45], row)
     path = out_dir / f"{a.label}.json"

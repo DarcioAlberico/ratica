@@ -16,6 +16,7 @@ from . import __version__, hardware, lifeline, paths
 from .detect import detect_language
 from .engine import language_name
 from .extract import extract
+from .notation import NOTATION_STYLES
 from .service import Settings, book_estimate, load_settings, prepare, translate_pdf
 
 
@@ -101,7 +102,8 @@ def translate_command(a) -> int:
         _err(f"Estimated time on this computer: about {max(1, round(minutes))} min")
 
     result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
-                           keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow)
+                           keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
+                           notation_style=a.notation)
     _err("")
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     return 0
@@ -124,6 +126,9 @@ def main(argv=None) -> int:
     t.add_argument("--slots", type=int, help="paragraphs translated at once (default: measured)")
     t.add_argument("--reflow", action="store_true",
                    help="typeset a new PDF instead of keeping the original page layout")
+    t.add_argument("--notation", choices=NOTATION_STYLES, default="original",
+                   help="chess books: write the pieces of the moves as in the book (default), in the target "
+                        "language's letters (Nf3 -> Cf3) or as figurines (Nf3 -> ♘f3)")
     adv = t.add_argument_group("advanced: use your own engine")
     adv.add_argument("--server-url", help="URL of a running llama-server")
     adv.add_argument("--llama-server", help="path to a llama-server executable")
