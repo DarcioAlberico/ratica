@@ -95,6 +95,35 @@ ratica translate book.pdf --to fr --reflow   # typeset a new PDF instead of keep
 - Sets itself up: it detects your hardware, downloads the right engine and model once, and measures your computer's speed.
 - Leaves room for your other work: it never fills the GPU memory and runs at low priority.
 
+## Chess books
+
+This fork translates chess books without touching a single move.
+
+- **Moves are never sent to be changed.** Every piece of notation is kept as it is, and the model's output is
+  checked against it: short algebraic with the piece letters of any language or figurines (`Nf3`, `Cf3`, `♘f3`),
+  long algebraic (`e2-e4`), castling, promotion, annotation and evaluation signs (`!?`, `±`, `⩲`), results and old
+  descriptive notation (`P-K4`, `Kt-KB3`, `QxP ch`). A paragraph that is only moves is not sent to the model at all.
+- **Chess fonts are read**: figurine fonts (ChessBase, Quality Chess, SkakNew and others), diagram fonts and the
+  New in Chess evaluation signs. Diagrams stay on the page, and become pictures in the EPUB.
+- **The main line stays in bold**, labels such as "Answer:" keep their style, and figurines are set tight against
+  the move number.
+- **Chess terms** come from a glossary (`src/ratica/assets/glossary/`). In Portuguese, prepositions are joined with
+  their articles after translation ("de as brancas" → "das brancas").
+- **Notation in the output** is as in the book by default; `--notation letters` writes the target language's
+  letters (`Nf3` → `Cf3` in Portuguese) and `--notation figurine` writes figurines (`♘f3`). The conversion is done
+  without the model.
+- **Scanned books**: make a text layer first with
+  [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
+  (`cvoff-texto-pesquisavel book.pdf --piso 0`). Ratica reads it, takes the diagrams' positions from it, and writes
+  an EPUB and a new PDF (never over the scanned image). The translation is only as good as the OCR.
+- **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why,
+  the book's fonts and how they were read, and shows each page with a box on every block.
+
+```
+ratica translate book.pdf --to pt                       # moves as in the book
+ratica translate book.pdf --to pt --notation figurine   # moves with figurines
+```
+
 ## How fast is it?
 
 On an entry-level gaming GPU with 6 GB of memory, a 200-page book takes about **30–45 minutes**. Faster GPUs finish sooner because they translate more paragraphs at once. Without a GPU, translation works but takes many hours.
@@ -136,7 +165,8 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 
 ## Known limitations
 
-- Scanned PDFs (pages that are images) are not translated yet; OCR is planned.
+- Scanned PDFs (pages that are images) need a text layer made by an OCR program first (see *Chess books*); Ratica
+  has no OCR of its own.
 - Text inside images stays in the original language.
 - Formulas are kept exactly as they are, so a sentence that is part of a formula stays in the original language.
 - Pages rotated sideways (wide tables) stay in the original language.
