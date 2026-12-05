@@ -35,6 +35,9 @@ def kept(text):
     ("Then 22 R-Q1 dis ch wins; 15 P-B4! is strong", ["22 R-Q1 dis ch", "15 P-B4!"]),
     ("Kt-KB3 and Q/Kt3-Kt5", ["Kt-KB3", "Q/Kt3-Kt5"]),
     ("33 KR-K1 QxNP 34 RP x P", ["33 KR-K1 QxNP 34 RP x P"]),
+    # old German books as OCR reads them: the knight as "s", captures spaced out
+    ("1 d4 sf6 2. c4 e6 3. sbc3, Lb4", ["1 d4 sf6 2. c4 e6 3. sbc3", "Lb4"]),
+    ("Nach 14 L : f6 D : e4 15 d : e5", ["14 L : f6 D : e4 15 d : e5"]),
     # as OCR reads a scanned book: the hyphen lost or read as a dot, an "l" or a space
     ("22 PQR3 BB4 then 33 K.Q2 KlB4 and 49 B K5, N.K1 ch", ["22 PQR3 BB4", "33 K.Q2 KlB4", "49 B K5", "N.K1 ch"]),
     ("1. e2 – e4 e7-e5 2.Ng1-f3 Nb8—c6", ["1. e2 – e4 e7-e5 2.Ng1-f3 Nb8—c6"]),
@@ -47,6 +50,7 @@ def kept(text):
     ("12.Qh5† Ke7", ["12.Qh5† Ke7"]),
     # piece letters of other languages, piece placement, the diagram mark
     ("1.Cf3 Cf6 2.Tb1 Dxd4", ["1.Cf3 Cf6 2.Tb1 Dxd4"]),
+    ("1.Sf3 Gb4 2.Wxe1 Hd5 3.Je5 Vd8 4.Şg2", ["1.Sf3 Gb4 2.Wxe1 Hd5 3.Je5 Vd8 4.Şg2"]),  # pl, cs, tr
     ("White: W♔d1, W♖h2", ["W♔d1", "W♖h2"]),
     ("See the position (D) now.", ["(D)"]),
 ])
@@ -61,9 +65,15 @@ def test_notation_spans(text, expected):
     "The index of items",
     "He won 2 games and drew 3 in 1985.",
     "Pawn takes Kt in the end. Check (ch.) is rare, and so is a chance.",
+    "as casas e o peão: 1",  # the article or "e" before a colon is no pawn
 ])
 def test_prose_is_left_alone(text):
     assert kept(text) == []
+
+
+def test_a_line_break_ends_a_move():
+    assert kept("O rei vai para e4:\na1 é a casa") == ["e4", "a1"]  # two squares, not the capture e4:a1
+    assert kept("Ke4:\na1") == ["Ke4", "a1"]
 
 
 def test_question_mark_after_a_move_stays_with_it():
