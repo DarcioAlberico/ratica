@@ -552,3 +552,14 @@ def test_lines_that_do_not_overlap_side_to_side_are_not_one_paragraph(tmp_path):
     pdf = _write_rows(tmp_path / "far.pdf", [(100, [(420, "46", "hebo")]), (108, [(72, "Slice", "hebo")])])
     blocks = extract(pdf).blocks
     assert [b.text for b in blocks if b.translatable] == ["Slice"]
+
+
+def test_a_lone_glyph_takes_no_text_beside_it(tmp_path):
+    """A dingbat beside a game's heading becomes a formula, but it is no fraction: the text at its height stays."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "A mistake, after which the advantage passes to Black.", fontname="tiro", fontsize=10)
+    page.insert_text((400, 100), "\x02", fontname="tiro", fontsize=10)
+    doc.save(tmp_path / "glyph.pdf")
+    kinds = {b.text: b.kind for b in extract(tmp_path / "glyph.pdf").blocks}
+    assert kinds["A mistake, after which the advantage passes to Black."] == "paragraph"

@@ -398,3 +398,11 @@ def test_a_short_label_may_shrink_further_than_a_paragraph():
     assert LABEL_MIN_SCALE < MIN_SCALE
     assert _min_scale(Block("b", "paragraph", "% Pay", 1)) == LABEL_MIN_SCALE
     assert _min_scale(Block("b", "paragraph", "A sentence of more than three words.", 1)) == MIN_SCALE
+
+
+def test_erasing_reaches_the_line_end_but_not_text_that_stays():
+    from ratica.layout import _to_line_end
+    box = pymupdf.Rect(72, 100, 200, 112)
+    assert _to_line_end(box, 10, []).x1 > 202  # a trailing blank and a zero-width mark go with the line
+    stays = [pymupdf.Rect(201, 100, 230, 112)]
+    assert _to_line_end(box, 10, stays).x1 < 201

@@ -14,13 +14,14 @@ Only then is the original text of the planned blocks removed (images and drawing
 the translations are written with a matching font, size, line spacing and colour. Blocks
 that are not translated, such as code and formulas, are never touched.
 """
-import html
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pymupdf
 
+from . import figurines
+from .htmltext import text_html
 from .docmodel import Block, Book, Part
 
 MIN_SCALE = 0.6  # below this the text would be too small to read: keep the original instead
@@ -28,6 +29,9 @@ LABEL_MIN_SCALE = 0.5  # a short label (table or chart) may get a little smaller
 ONE_LINE_SCALE = 0.85  # a one-line text shrinks down to this before it may wrap onto more lines
 EVEN_SCALE_FLOOR = 0.82  # paragraphs on a page are made equally small down to this size, not further
 INSET = 0.8  # points; keeps the removal from touching neighbouring text
+# A line's box stops at its last letter, but books end lines with a blank and zero-width marks that would stay
+# beside the translation: the erasing goes this far past the box (in font sizes), short of text that stays.
+TRAIL = 0.35
 GAP = 2.0  # points kept free around other content
 BODY_KINDS = {"paragraph", "item"}
 
@@ -61,13 +65,15 @@ def _css(part: Part, block: Block, scale: float = 1.0, align: str = "") -> str:
     rgb = f"#{part.color:06x}"
     family = "Times" if part.serif else "sans-serif"  # Times sets ~9% narrower than the default serif
     align = align or ("justify" if block.kind == "paragraph" and part.lines >= 3 and part.justified else "left")
-    return (f"* {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
+    return (f"{figurines.CSS} * {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
             f"line-height: {_leading(part) * scale:.2f}px; color: {rgb}; "
             f"font-weight: {'bold' if part.bold else 'normal'}; font-style: {'italic' if part.italic else 'normal'}; "
             f"text-indent: {part.indent:.2f}px; text-align: {align}; margin: 0; padding: 0; }}")
 
 
 _scratch = pymupdf.open()
+_fonts = pymupdf.Archive()
+_fonts.add(figurines.font_bytes(), figurines.FONT_FILE)
 
 
 def _needed_scale(body: str, css: str, rect: pymupdf.Rect) -> float:
@@ -80,7 +86,7 @@ def _needed_scale(body: str, css: str, rect: pymupdf.Rect) -> float:
         return 0.0
     page = _scratch.new_page(width=rect.x1 + 10, height=rect.y1 + 10)
     try:
-        spare, scale = page.insert_htmlbox(rect, body, css=css, scale_low=0)
+        spare, scale = page.insert_htmlbox(rect, body, css=css, scale_low=0, archive=_fonts)
     finally:
         _scratch.delete_page(-1)
     return scale if spare >= 0 else 0.0
@@ -94,7 +100,7 @@ def _baseline_offset(css: str) -> float:
     if css not in _baselines:
         page = _scratch.new_page(width=400, height=200)
         try:
-            page.insert_htmlbox(pymupdf.Rect(0, 0, 400, 200), "Hg", css=css)
+            page.insert_htmlbox(pymupdf.Rect(0, 0, 400, 200), "Hg", css=css, archive=_fonts)
             spans = [s for b in page.get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
             _baselines[css] = spans[0]["origin"][1] if spans else 0.0
         finally:
@@ -182,6 +188,14 @@ class Placement:
     align: str = ""
 
 
+def _to_line_end(box: pymupdf.Rect, size: float, stays: list[pymupdf.Rect]) -> pymupdf.Rect:
+    x1 = box.x1 + TRAIL * size
+    for u in stays:  # text further along the same line
+        if u.y0 < box.y1 - 2 and u.y1 > box.y0 + 2 and u.x0 >= box.x1 - 0.5:
+            x1 = min(x1, u.x0 - 0.1)
+    return pymupdf.Rect(box.x0, box.y0, max(box.x1, x1), box.y1)
+
+
 def _boxes(part: Part) -> list[pymupdf.Rect]:
     return [pymupdf.Rect(b) for b in part.boxes] or [pymupdf.Rect(part.rect)]
 
@@ -226,7 +240,7 @@ def _plan_page(page, items: list[tuple[Part, str, Block]]) -> list[Placement]:
     labels, items = _inline_labels(items)
     plans = []
     for i, (part, text, block) in enumerate(items):
-        body = html.escape(text)
+        body = text_html(text, part.lead if block.parts and part is block.parts[0] else "")
         if i in labels:  # written whole on its line; the text beside it moves over
             plans.append(Placement(part, block, body, labels[i], 1.0))
             continue
@@ -296,13 +310,14 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path) -> Path:
         plans = _plan_page(page, items)
         for p in plans:
             for box in _boxes(p.part):  # line by line: a label the text wraps under stays
+                box = _to_line_end(box, p.part.size, untouched[pno])
                 page.add_redact_annot(box + (0, INSET, 0, -INSET), fill=False)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
         for p in plans:
             css = _css(p.part, p.block, p.scale, p.align)
             # Put the first line on the original baseline (fonts differ in how high they sit in their box).
             dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
-            page.insert_htmlbox(p.rect + (0, dy, 0, dy), p.body, css=css, scale_low=0)
+            page.insert_htmlbox(p.rect + (0, dy, 0, dy), p.body, css=css, scale_low=0, archive=_fonts)
 
     doc.set_metadata({**doc.metadata, "producer": "Ratica"})
     doc.save(path, garbage=3, deflate=True)

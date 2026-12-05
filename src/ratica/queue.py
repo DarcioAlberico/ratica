@@ -9,8 +9,9 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from .docmodel import Book
-from .protect import is_intact, protect, unprotect
+from .docmodel import LABEL, Book
+from .notation import is_notation_only, leading
+from .protect import fill_placeholders, is_intact, protect, unprotect, with_placeholders
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS blocks (
@@ -35,6 +36,9 @@ class JobStore:
     def __init__(self, path):
         self.db = sqlite3.connect(Path(path))
         self.db.executescript(SCHEMA)
+        for table in ("blocks", "cache"):  # jobs saved before the review report kept no reason
+            if "reason" not in {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
 
     def load(self, book: Book):
         rows = [(b.id, b.hash, b.text, int(b.translatable)) for b in book.blocks]
@@ -56,13 +60,21 @@ class JobStore:
         return self.db.execute("SELECT id, hash, src FROM blocks WHERE status = 'pending' ORDER BY id").fetchall()
 
     def done_for_hash(self, h: str):
-        return self.db.execute("SELECT out, status FROM cache WHERE hash = ?", (h,)).fetchone()
+        return self.db.execute("SELECT out, status, reason FROM cache WHERE hash = ?", (h,)).fetchone()
 
-    def save(self, ids, out: str, status: str):
-        self.db.executemany("UPDATE blocks SET out = ?, status = ? WHERE id = ?", [(out, status, i) for i in ids])
-        self.db.execute("INSERT OR REPLACE INTO cache (hash, out, status) SELECT hash, ?, ? FROM blocks WHERE id = ?",
-                        (out, status, ids[0]))
+    def save(self, ids, out: str, status: str, reason: str = ""):
+        self.db.executemany("UPDATE blocks SET out = ?, status = ?, reason = ? WHERE id = ?",
+                            [(out, status, reason, i) for i in ids])
+        self.db.execute("INSERT OR REPLACE INTO cache (hash, out, status, reason) SELECT hash, ?, ?, ? FROM blocks "
+                        "WHERE id = ?", (out, status, reason, ids[0]))
         self.db.commit()
+
+    def statuses(self) -> dict[str, str]:
+        return dict(self.db.execute("SELECT id, status FROM blocks").fetchall())
+
+    def reasons(self) -> dict[str, str]:
+        """Why each block left in its source language stayed so."""
+        return dict(self.db.execute("SELECT id, reason FROM blocks WHERE status = 'kept_source'").fetchall())
 
     def counts(self) -> tuple[int, int]:
         done, total = self.db.execute("SELECT SUM(status != 'pending'), COUNT(*) FROM blocks").fetchone()
@@ -128,18 +140,59 @@ def page_contexts(book: Book) -> dict[int, str]:
     return contexts
 
 
+# Why a text stayed in its source language, for the review report.
+LOST_KEPT = "the model changed or dropped what must stay as it is (moves, names, code)"
+TOO_LONG = "the model answered or explained the text instead of translating it"
+LOST_PLACEHOLDERS = "the model dropped the placeholders of the moves on the second try"
+
+
 def _translate_one(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str]:
+    out, status, _ = _translate(src, translate, keep_terms, context)
+    return out, status
+
+
+def _translate(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str, str]:
+    """(text, status, why it is the source text) for one text."""
     number = SECTION_NUMBER.match(src)
     if number and len(src.split()) <= SECTION_TITLE_WORDS:
-        out, status = _translate_one(src[number.end():], translate, keep_terms, context)
-        return (number.group(1) + out, status) if status == "done" else (src, status)
+        out, status, why = _translate(src[number.end():], translate, keep_terms, context)
+        return (number.group(1) + out, status, why) if status == "done" else (src, status, why)
+    label = LABEL.match(src)
+    if label:  # translated on its own, unless it is a number
+        head = label.group()
+        if any(c.isalpha() for c in head):
+            # Its context is the text it heads: the page's would make "Answer:" a word of the page.
+            out, status, why = _translate(head.rstrip(), translate, keep_terms, src[:CONTEXT_CHARS])
+            if status != "done":
+                return src, status, why
+            head = out.rstrip(" .:;") + ":" + head[len(head.rstrip()):]
+        out, status, why = _translate(src[label.end():], translate, keep_terms, context)
+        return (head + out, status, why) if status == "done" else (src, status, why)
+    if is_notation_only(src):  # "23.axb3 Bc8!?": the same in every language, and left as it is on the page
+        return src, "done", ""
+    moves = leading(src)
+    if moves:  # a line of moves that opens a comment stays in front of the translated comment
+        out, status, why = _translate(src[moves:], translate, keep_terms, context)
+        return (src[:moves] + out, status, why) if status == "done" else (src, status, why)
     tagged, spans = protect(src, keep_terms)
+    # The second try sends placeholders instead of the kept text: at temperature 0 the model would only make
+    # the same change again.
+    placeholders, _ = with_placeholders(src, keep_terms)
     with_context = context and getattr(translate, "accepts_context", False)
-    for _ in range(2):
-        out = _clean(src, translate(tagged, context=context) if with_context else translate(tagged))
-        if is_intact(out, spans) and looks_like_translation(tagged, out):
-            return unprotect(out), "done"
-    return src, "kept_source"
+    why = ""
+    for sent in (tagged, placeholders):
+        out = _clean(src, translate(sent, context=context) if with_context else translate(sent))
+        if sent is placeholders:
+            out = fill_placeholders(out, spans)
+        if out is None:
+            why = LOST_PLACEHOLDERS
+        elif not is_intact(out, spans):
+            why = LOST_KEPT
+        elif not looks_like_translation(tagged, out):
+            why = TOO_LONG
+        else:
+            return unprotect(out), "done", ""
+    return src, "kept_source", why
 
 
 def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, keep_terms=(), on_progress=None,
@@ -187,12 +240,12 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
                     stopped = True
                     break
                 h = todo.pop(0)
-                in_flight[pool.submit(_translate_one, sources[h], translate, terms[h], contexts[h])] = h
+                in_flight[pool.submit(_translate, sources[h], translate, terms[h], contexts[h])] = h
             if not in_flight:
                 break
             fut = next(as_completed(in_flight))
             h = in_flight.pop(fut)
-            out, status = fut.result()  # an engine error propagates; finished work is already saved
-            store.save(groups[h], out, status)
+            out, status, why = fut.result()  # an engine error propagates; finished work is already saved
+            store.save(groups[h], out, status, why)
             report()
     return not todo

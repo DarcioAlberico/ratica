@@ -1,8 +1,10 @@
 """Read a text-based PDF into a Book: headings, paragraphs, list items, code, formulas and images,
 in reading order.
 
-Running headers, footers and page numbers are dropped. Monospaced text becomes a code block
-and text set in math/symbol fonts becomes a formula; neither is translated. Every block
+Running headers, footers and page numbers are dropped. Monospaced text becomes a code block,
+text set in math/symbol fonts becomes a formula and a board set in a chess diagram font becomes a
+diagram; none of them is translated. Figurines and evaluation signs of chess fonts are read as Unicode
+(see ``chessfonts``). Every block
 remembers where it sits on the page and how it looks, so the translation can be written back
 into the original layout.
 """
@@ -12,7 +14,8 @@ from pathlib import Path
 
 import pymupdf
 
-from .docmodel import Block, Book, Part
+from . import chessfonts, notation, scanned
+from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
 HEADING_RATIO = 1.3  # font size relative to body text that makes a heading
@@ -30,6 +33,7 @@ SCRIPT_RATIO = 0.8  # a span this much smaller than its line, on a shifted basel
 FORMULA_SCRIPTS = 2  # short blocks with this many sub/superscripts are formulas
 FORMULA_MAX_CHARS = 300
 FRAGMENT_MAX_CHARS = 60  # short pieces right above/below a formula (numerators, denominators) belong to it
+DIAGRAM_SHARE = 0.5  # a block with this share of characters in chess diagram fonts is a diagram
 
 
 SANS_NAME = re.compile(r"sans|arial|helvet|avenir|frutiger|myriad|calibri|verdana|tahoma|segoe|roboto|lato|"
@@ -96,21 +100,67 @@ def _glyph_shape(buffer: bytes):
             page.insert_text((50, 150), ch, fontname="F", fontsize=120)
         except (RuntimeError, ValueError):
             return None
-        pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)
-        widths = []
-        for y in range(pix.height):
-            row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
-            ink = [x for x, v in enumerate(row) if v < 128]
-            widths.append(ink[-1] - ink[0] + 1 if ink else 0)
-        rows = [y for y, w in enumerate(widths) if w]
-        if len(rows) < 20:
-            continue
-        top, bottom = rows[0], rows[-1]
-        middle = widths[top + (bottom - top) * 6 // 10]
-        if not middle:
-            continue
-        return widths[bottom - 2] >= SERIF_FOOT * middle, middle / (bottom - top) >= BOLD_STEM
+        shape = _stem_shape(page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY))
+        if shape:
+            return shape
     return None
+
+
+def _stem_shape(pix):
+    """(serif, bold) of the "l" drawn in ``pix``: a foot wider than the stem is a serif, a thick stem bold."""
+    widths = []
+    for y in range(pix.height):
+        row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
+        ink = [x for x, v in enumerate(row) if v < 128]
+        widths.append(ink[-1] - ink[0] + 1 if ink else 0)
+    rows = [y for y, w in enumerate(widths) if w]
+    if len(rows) < 20:
+        return None
+    top, bottom = rows[0], rows[-1]
+    middle = widths[top + (bottom - top) * 6 // 10]
+    if not middle:
+        return None
+    return widths[bottom - 2] >= SERIF_FOOT * middle, middle / (bottom - top) >= BOLD_STEM
+
+
+TYPE3_DPI = 900  # an "l" of a text size is then some 100 pixels high
+TYPE3_TRIES = 3  # pages to look at for a font's "l"
+
+
+def type3_shapes(doc, page_dicts) -> dict[str, tuple[bool, bool]]:
+    """(serif, bold) for the Type3 fonts of ``doc``, which have no font file to draw an "l" with: the "l" is
+    cut out of a page where the font sets one (LeMoir sets its main line in a bold Type3 font, its text in a
+    regular one, and names neither)."""
+    pages: dict[str, list[int]] = {}
+    for pno, d in enumerate(page_dicts):
+        for b in d["blocks"]:
+            for l in b.get("lines", []):
+                for sp in l["spans"]:
+                    font = sp["font"]
+                    if font.startswith("Type3") and ("l" in sp["text"] or "I" in sp["text"]):
+                        on = pages.setdefault(font, [])
+                        if len(on) < TYPE3_TRIES and pno not in on:
+                            on.append(pno)
+    shapes = {}
+    for pno in sorted({p for on in pages.values() for p in on}):
+        wanted = {f for f, on in pages.items() if pno in on and f not in shapes}
+        if not wanted:
+            continue
+        page = doc[pno]
+        for b in page.get_text("rawdict")["blocks"]:
+            for l in b.get("lines", []):
+                for sp in l["spans"]:
+                    if sp["font"] not in wanted or sp["font"] in shapes:
+                        continue
+                    for c in sp["chars"]:
+                        if c["c"] in "lI":
+                            pix = page.get_pixmap(clip=pymupdf.Rect(c["bbox"]), dpi=TYPE3_DPI,
+                                                  colorspace=pymupdf.csGRAY)
+                            shape = _stem_shape(pix)
+                            if shape:
+                                shapes[sp["font"]] = shape
+                                break
+    return shapes
 
 
 def font_shapes(doc) -> dict[str, tuple[bool, bool]]:
@@ -212,6 +262,35 @@ def _split_indents(lines: list[dict]) -> list[list[dict]]:
     return pieces
 
 
+def _runs(lines: list[dict], key) -> list[list[dict]]:
+    """Split ``lines`` where ``key(line)`` changes."""
+    marks = [key(l) for l in lines]
+    if len(set(marks)) < 2:
+        return [lines]
+    pieces = [[lines[0]]]
+    for prev, cur, line in zip(marks, marks[1:], lines[1:]):
+        if cur != prev:
+            pieces.append([])
+        pieces[-1].append(line)
+    return pieces
+
+
+def _split_move_lines(lines: list[dict], shapes=None) -> list[list[dict]]:
+    """Cut out the lines that hold only moves in bold: chess books print the game's own moves so, on a line of
+    their own between the comments ("16.♘g6!" and then "A strong move."). Joined to the comment they would be
+    re-typeset in its plain font; on their own they are notation and stay on the page as they are."""
+    def bold_moves(line):
+        spans = [s for s in line["spans"] if s["text"].strip()]
+        return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans)
+                and notation.is_notation_only(line["text"]))
+    return _runs(lines, bold_moves)
+
+
+def _split_board_lines(lines: list[dict]) -> list[list[dict]]:
+    """Cut a board's last row from the coordinates under it ("a b c d e f g h") when they share a block."""
+    return _runs(lines, lambda l: _diagram_share(l["spans"]) >= DIAGRAM_SHARE)
+
+
 STYLE_SHARE = 0.8  # bold or italic only when nearly all of a text has it (not for an emphasised word)
 
 
@@ -227,9 +306,29 @@ def _style(spans, page: int, rect, text: str, lines: int, shapes=None) -> Part:
         italic += n * looks_italic(font, flags)
     (size, serif, color), _ = weight.most_common(1)[0]
     total = max(sum(weight.values()), 1)
+    is_bold, is_italic = bold >= STYLE_SHARE * total, italic >= STYLE_SHARE * total
     return Part(page=page, rect=tuple(round(v, 2) for v in rect), size=size, serif=serif,
-                bold=bold >= STYLE_SHARE * total, italic=italic >= STYLE_SHARE * total, color=color,
-                chars=len(text), lines=lines)
+                bold=is_bold, italic=is_italic, color=color, chars=len(text), lines=lines,
+                lead=_lead_style(spans, text, is_bold, is_italic, shapes))
+
+
+def _lead_style(spans, text: str, bold: bool, italic: bool, shapes=None) -> str:
+    """The style of the label that opens ``text`` ("Answer:" in bold before a plain text), where the rest of
+    the text does not have it: "b", "i", "bi" or ""."""
+    label = LABEL.match(text)
+    if not label:
+        return ""
+    want, got, head = len(label.group().strip()), 0, []
+    for s in spans:
+        if s["text"].strip():
+            head.append(s)
+            got += len(s["text"].strip())
+            if got >= want:
+                break
+    if got != want:  # the label's span runs on into the text: it has the text's style
+        return ""
+    lead = "b" if not bold and all(looks_bold(s["font"], s["flags"], shapes) for s in head) else ""
+    return lead + ("i" if not italic and all(looks_italic(s["font"], s["flags"]) for s in head) else "")
 
 
 BLANK = 0.28  # width of a blank, in font sizes (blanks are much narrower than letters)
@@ -517,7 +616,14 @@ def _page_cells(content) -> list[dict]:
     return cells
 
 
-def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
+def _diagram_share(spans) -> float:
+    """The share of characters set in a chess diagram font."""
+    chars = sum(len(s["text"].strip()) for s in spans)
+    board = sum(len(s["text"].strip()) for s in spans if chessfonts.is_diagram_font(_font(s)))
+    return board / chars if chars else 0.0
+
+
+def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset()):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
@@ -525,23 +631,28 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
         for b in content["blocks"]:
             if b["type"] == 1:
                 x0, y0, x1, y1 = b["bbox"]
+                if pno in scans and (x1 - x0) * (y1 - y0) >= scanned.SCAN_COVER * abs(page.rect):
+                    continue  # the scanned page itself: its diagrams are cut out of it later
                 if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
                     yield {"image": b["image"], "ext": b["ext"], "width": x1 - x0, "page": pno, "in_margin": False,
-                           "mono": False, "formula": False, "figure": False, "mark": False, "text": "", "size": 0,
+                           "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
+                           "text": "", "size": 0,
                            "keep": [], "marker": "", "part": None}
                 continue
             if b["type"] != 0:
                 continue
             lines = []
             for l in b["lines"]:
-                line_spans = [_recognise(page, sp, symbolic) for sp in drop_accents(l["spans"])]
+                line_spans = [_recognise(page, chessfonts.decode_span(sp, figurines), symbolic) for sp in drop_accents(l["spans"])]
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
                               "spans": [s for s in line_spans if s["text"].strip()]})
             spans = [s for l in lines for s in l["spans"]]
             if not spans:
                 continue
             chars = sum(len(s["text"].strip()) for s in spans)
-            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised")]
+            # Diagram fonts are not mathematics: a board in the same block as prose is cut out below.
+            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised")
+                          and not chessfonts.is_diagram_font(_font(s))]
             math_chars = sum(len(s["text"].strip()) for s in math_spans)
             misencoded = any(MISENCODED_MATH.search(s["text"]) or UNMAPPED.search(s["text"]) for s in math_spans)
             if any(s.get("recognised") for s in spans) and sum(len(l["text"].split()) for l in lines) < PROSE_WORDS:
@@ -550,7 +661,16 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
             keep = [] if mono else [s["text"].strip() for s in spans if _is_mono(s)]
             y0, y1 = b["bbox"][1], b["bbox"][3]
             base = {"mono": mono, "page": pno, "in_margin": y1 < height * MARGIN or y0 > height * (1 - MARGIN),
-                    "figure": any(_is_vertical(l) for l in b["lines"])}
+                    "figure": any(_is_vertical(l) for l in b["lines"]), "diagram": False}
+            if _diagram_share(spans) >= DIAGRAM_SHARE or (
+                    math_chars >= FORMULA_SHARE * chars
+                    and chessfonts.looks_like_board(" ".join(l["text"] for l in lines))):
+                text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())
+                part = _style(spans, pno, b["bbox"], text, len(lines), shapes)
+                # A board is neither translated nor a formula: text next to it is a caption, not a numerator.
+                yield {**base, "diagram": True, "text": text, "keep": [], "marker": "", "mark": False,
+                       "formula": False, "size": part.size, "part": part}
+                continue
             scripted = _script_spans(lines) >= FORMULA_SCRIPTS and chars < FORMULA_MAX_CHARS
             rows = _rows(lines)
             fraction = len(rows) >= 3 and chars < FORMULA_MAX_CHARS and _has_fraction_bar(
@@ -567,9 +687,11 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                     page_cells = _page_cells(content)
                 segments = [("", seg) for seg in _cell_segments(cells, page_cells)]
             else:
-                segments = [(marker, piece) for group in _split_disjoint([c[0] for c in cells])
+                segments = [(marker, piece) for whole in _split_board_lines([c[0] for c in cells])
+                            for group in _split_disjoint(whole)
                             for marker, seg in _split_items(group)
-                            for piece in (_split_indents(seg) if not marker else [seg])]
+                            for moves in _split_move_lines(seg, shapes)
+                            for piece in (_split_indents(moves) if not marker else [moves])]
             for marker, seg in segments:
                 text = _join_lines([l["text"] for l in seg])
                 seg_spans = [s for l in seg for s in l["spans"]]
@@ -577,6 +699,11 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                 for s in seg_spans[1:]:
                     rect |= _ink_rect(s)
                 part = _style(seg_spans, pno, rect, text, len(seg), shapes)
+                if _diagram_share(seg_spans) >= DIAGRAM_SHARE:  # a board set in the same block as the prose
+                    yield {**base, "diagram": True, "text": "\n".join(l["text"].rstrip() for l in seg),
+                           "keep": [], "marker": "", "mark": False, "formula": False, "size": part.size,
+                           "part": part}
+                    continue
                 part.indent = round(max(0.0, seg[0]["bbox"][0] - min(l["bbox"][0] for l in seg)), 2)
                 part.marker_in_box = not seg[0].get("own_marker")
                 part.boxes = [tuple(round(v, 2) for v in _line_box(l)) for l in seg if l["spans"]]
@@ -589,19 +716,50 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                 # A short text with sub- or superscripts ("Power" + "dynamic") is part of an equation.
                 seg_scripted = _script_spans(seg) > 0 and len(text.split()) < PROSE_WORDS
                 yield {**base, "text": text, "marker": marker, "keep": [k for k in keep if k in text],
-                       "formula": has_unmapped_chars(text) or seg_misencoded or seg_scripted, "mark": not marker and bool(NO_WORDS.match(text)),
+                       "formula": has_unmapped_chars(text) or seg_misencoded or seg_scripted, "mark": not marker and bool(NO_WORDS.match(text) or chessfonts.BOARD_AXIS.match(text)),
                        "size": part.size, "part": part}
 
 
+CHAPTER_HEAD_PAGES = 3  # a margin text on this many pages …
+CHAPTER_HEAD_SHARE = 0.35  # … and on this share of the pages from its first to its last: a chapter's running head
+HEAD_WORD = re.compile(r"[^\W\d_]{3,}")
+
+
 def _furniture_keys(raw, pages: int) -> set[str]:
-    """Texts in the page margins that repeat on many pages (digits normalized)."""
+    """Texts in the page margins that repeat (digits normalized): on many pages of the book (the book's title,
+    "Page #"), or on every other page of a stretch of it (the chapter's title, over the chapter's left or
+    right pages). A repeated move at the top of a page ("#. Q f#!") has no word and is not one."""
     if pages < 2:
         return set()
-    seen = Counter()
+    seen: dict[str, set[int]] = {}
     for r in raw:
         if r["in_margin"]:
-            seen[(re.sub(r"\d+", "#", r["text"]))] += 1
-    return {k for k, n in seen.items() if n >= max(2, pages // 2)}
+            seen.setdefault(re.sub(r"\d+", "#", r["text"]), set()).add(r["page"])
+    keys = set()
+    for k, on in seen.items():
+        if len(on) >= max(2, pages // 2):
+            keys.add(k)
+        elif (len(on) >= CHAPTER_HEAD_PAGES and HEAD_WORD.search(k)
+              and len(on) >= CHAPTER_HEAD_SHARE * (max(on) - min(on) + 1)):
+            keys.add(k)
+    return keys
+
+
+HEAD_PLACE = 1.5  # points: a margin line this close to where running heads sit, in their size, is one
+
+
+def _same_place_as_heads(raw):
+    """A running head that shows once (the chapter of two pages) is not repeated, but it sits where the
+    others do, in their size: mark it a header too."""
+    places = Counter()
+    for r in raw:
+        if r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
+            places[(round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1))] += 1
+    places = {k for k, n in places.items() if n >= CHAPTER_HEAD_PAGES}
+    for r in raw:
+        if r["in_margin"] and not r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
+            y, size = round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1)
+            r["header"] = any((y + d, size) in places for d in (-1, 0, 1))
 
 
 PAGE_LABEL = re.compile(r"^\d+\s|\s\d+$|^\d+$")  # a page number at the start or end of a short margin line
@@ -627,7 +785,9 @@ def _absorb_fragments(blocks: list[Block]):
     """Short text pieces within a line's height above or below a formula (numerators, denominators,
     labels of a fraction) are part of that formula and must not be translated on their own."""
     for _ in range(2):  # a second pass catches stacked fractions
-        formulas = [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks if b.kind == "formula" and b.parts]
+        # A lone glyph (a dingbat beside a game's heading) is no fraction to have numerators.
+        formulas = [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks
+                    if b.kind == "formula" and b.parts and len(b.text.strip()) > 1]
         for b in blocks:
             if b.kind not in ("paragraph", "heading") or not b.parts or len(b.text) > FRAGMENT_MAX_CHARS:
                 continue
@@ -653,17 +813,200 @@ def _merge(blocks: list[Block]) -> list[Block]:
     return out
 
 
+OCR_LINE_GAP = 0.9  # line heights: OCR lines this close under each other are one paragraph …
+OCR_INDENT = 0.8  # … unless the next one is indented this much (line heights): a new paragraph starts
+
+
+GUTTER_MIN = 6  # points of empty width between two columns
+WIDE_LINE = 0.6  # of the page width: such a line spans the columns
+GUTTER_CROSSINGS = 0.05  # share of a page's lines that may cross its gutter (headings, running heads)
+COLUMN_MIN = 0.2  # of the page width: narrower, the text beside a gutter is a label column, not a page column
+
+
+def _column_order(blocks: list[Block], widths: dict[int, float]) -> list[Block]:
+    """Put the blocks of a page of two columns in reading order. The PDF's order often runs across the
+    columns: an OCR layer writes every line as a block of its own, top to bottom, and typesetting programs
+    write the blocks as they were placed (a diagram, then the column beside it). The gutter is the widest
+    empty strip in the middle of the page; blocks that cross it (a heading, a wide paragraph) separate bands,
+    and each band is read column by column. A page with no gutter keeps its order."""
+    out, i = [], 0
+    while i < len(blocks):
+        pno = blocks[i].page
+        j = i
+        while j < len(blocks) and blocks[j].page == pno:
+            j += 1
+        page_blocks = blocks[i:j]
+        out += _read_columns(page_blocks, widths.get(pno, 0))
+        i = j
+    return out
+
+
+def _read_columns(blocks: list[Block], width: float) -> list[Block]:
+    rect = {id(b): pymupdf.Rect(b.parts[0].rect) for b in blocks if b.parts}
+    if not width or len(rect) < 2:
+        return blocks
+    covered = [0] * (int(width) + 1)
+    for r in rect.values():
+        if r.width < WIDE_LINE * width:
+            for x in range(max(0, int(r.x0)), min(len(covered), int(r.x1) + 1)):
+                covered[x] += 1
+    # A centred heading or a running head may cross the gutter: a few lines over it still leave it a gutter.
+    allowed = max(1, round(GUTTER_CROSSINGS * len(rect)))
+    best, run, start = (0, 0), 0, 0
+    for x in range(int(0.3 * width), int(0.7 * width)):
+        if covered[x] > allowed:
+            run = 0
+            continue
+        if run == 0:
+            start = x
+        run += 1
+        if run > best[1] - best[0]:
+            best = (start, start + run)
+    if best[1] - best[0] < GUTTER_MIN:
+        return blocks
+    gutter = (best[0] + best[1]) / 2
+    left = [r for r in rect.values() if r.x1 <= gutter]
+    right = [r for r in rect.values() if r.x0 >= gutter]
+    if (not left or not right or max(r.x1 for r in left) - min(r.x0 for r in left) < COLUMN_MIN * width
+            or max(r.x1 for r in right) - min(r.x0 for r in right) < COLUMN_MIN * width):
+        return blocks  # "Monday | The library opened…": labels beside their text, read row by row
+    # A block with no place on the page (a picture) stays right after the block it followed.
+    first, follows, lead = [], {}, None
+    for b in blocks:
+        if b.parts:
+            lead = b
+        elif lead is None:
+            first.append(b)
+        else:
+            follows.setdefault(id(lead), []).append(b)
+    placed = sorted((b for b in blocks if b.parts), key=lambda b: rect[id(b)].y0)
+    out, band = [], []
+
+    def close():
+        band.sort(key=lambda b: (rect[id(b)].x0 >= gutter, rect[id(b)].y0))
+        out.extend(band)
+        band.clear()
+
+    for b in placed:
+        r = rect[id(b)]
+        if r.x0 < gutter < r.x1:  # across the columns
+            close()
+            out.append(b)
+        else:
+            band.append(b)
+    close()
+    return first + [x for b in out for x in [b, *follows.get(id(b), [])]]
+
+
+def _ocr_paragraphs(blocks: list[Block], scans: set[int]) -> list[Block]:
+    """Join the lines of a scan's OCR layer into paragraphs. OCR programs write each line on its own, in a
+    size fitted to its box, so the usual joining (same font, same size) never happens. Lines are joined by
+    where they sit instead; a line of moves alone stays apart, as notation."""
+    out = []
+    for b in blocks:
+        prev = out[-1] if out else None
+        if (prev and b.page in scans and prev.page == b.page and prev.kind == b.kind == "paragraph"
+                and prev.parts and b.parts and not notation.is_notation_only(prev.text)
+                and not notation.is_notation_only(b.text)):
+            a, c = pymupdf.Rect(prev.parts[-1].rect), pymupdf.Rect(b.parts[0].rect)
+            left = min(pymupdf.Rect(p.rect).x0 for p in prev.parts)
+            height = max(a.height, 1)
+            if (-0.3 * height <= c.y0 - a.y1 <= OCR_LINE_GAP * height and c.x0 < a.x1 and c.x1 > a.x0
+                    and c.x0 <= left + OCR_INDENT * height):
+                prev.text = prev.text[:-1] + b.text if prev.text.endswith("-") else f"{prev.text} {b.text}"
+                prev.keep += b.keep
+                prev.parts += b.parts
+                continue
+        out.append(b)
+    return out
+
+
+def _scan_diagrams(doc, blocks: list[Block], scans: set[int]) -> list[Block]:
+    """The diagrams of scanned pages, cut out of the page picture and put in reading order: right after the
+    last block above it in its column (or before the first one below it). Where they are comes from
+    ChessVisionOFF's detector when the PDF carries its boxes, else from ``scanned.diagram_regions``."""
+    if not scans:
+        return blocks
+    annotated = scanned.annotated_diagrams(doc)
+    by_page: dict[int, list[int]] = {}
+    for i, b in enumerate(blocks):
+        by_page.setdefault(b.page, []).append(i)
+    inserts: list[tuple[int, Block]] = []
+    for pno in sorted(scans):
+        page = doc[pno - 1]
+        lines = [pymupdf.Rect(p.rect) for i in by_page.get(pno, []) for p in blocks[i].parts if p.page == pno]
+        regions = annotated[pno] if pno in annotated else scanned.diagram_regions(page, lines)
+        for k, rect in enumerate(regions):
+            column = [(i, pymupdf.Rect(blocks[i].parts[0].rect)) for i in by_page.get(pno, []) if blocks[i].parts]
+            column = [(i, r) for i, r in column if r.x0 < rect.x1 and r.x1 > rect.x0]
+            above = [i for i, r in column if r.y0 < rect.y0]
+            below = [i for i, r in column if r.y0 >= rect.y0]
+            if above:
+                at = max(above) + 1
+            elif below:
+                at = min(below)
+            else:
+                at = (max(by_page[pno]) + 1 if by_page.get(pno) else
+                      next((i for i, b in enumerate(blocks) if b.page > pno), len(blocks)))
+            inserts.append((at, Block(id=f"s{pno:05d}d{k}", kind="image", text="", page=pno,
+                                      image=scanned.crop(page, rect), image_ext="png", width=round(rect.width))))
+    out = list(blocks)
+    for at, block in sorted(inserts, key=lambda t: t[0], reverse=True):
+        out.insert(at, block)
+    return out
+
+
+DIAGRAM_DPI = 200
+DIAGRAM_REACH = 1.5  # font sizes: board rows and their coordinates within this distance are one diagram
+
+
+def _picture_diagrams(doc, blocks: list[Block]):
+    """Give each diagram a picture of itself, for the reflowed books: as text a board is rows of glyphs.
+
+    The rows of a board (often blocks of their own) and the coordinates along its edges become one picture,
+    kept by the first of its blocks in reading order."""
+    by_page: dict[int, list[Block]] = {}
+    for b in blocks:
+        if b.kind in ("diagram", "mark") and b.parts:
+            by_page.setdefault(b.page, []).append(b)
+    for pno, found in by_page.items():
+        boards = []  # [rect, blocks]
+        for b in (b for b in found if b.kind == "diagram"):
+            rect = pymupdf.Rect(b.parts[0].rect)
+            reach = DIAGRAM_REACH * b.parts[0].size
+            near = [g for g in boards if (g[0] + (-reach, -reach, reach, reach)).intersects(rect)]
+            for g in near:
+                boards.remove(g)
+                rect |= g[0]
+            boards.append([rect, [b] + [x for g in near for x in g[1]]])
+        for rect, members in boards:
+            reach = DIAGRAM_REACH * members[0].parts[0].size
+            for m in (b for b in found if b.kind == "mark"):
+                if (rect + (-reach, -reach, reach, reach)).contains(pymupdf.Rect(m.parts[0].rect)):
+                    rect |= pymupdf.Rect(m.parts[0].rect)
+            rect = (rect + (-3, -3, 3, 3)) & doc[pno - 1].rect
+            first = min(members, key=blocks.index)
+            first.image = doc[pno - 1].get_pixmap(clip=rect, dpi=DIAGRAM_DPI).tobytes("png")
+            first.image_ext, first.width = "png", round(rect.width)
+
+
 def extract(path) -> Book:
     path = Path(path)
     doc = pymupdf.open(path)
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
-    symbolic = symbolic_fonts((s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
-                              for l in b.get("lines", []) for s in l["spans"])
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc)))
+    all_spans = [(s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
+                 for l in b.get("lines", []) for s in l["spans"]]
+    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
+    symbolic = {f for f in symbolic_fonts(all_spans) if not chessfonts.is_figurine_font(f)}
+    figurines = chessfonts.lone_piece_fonts(all_spans)
+    scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
+    shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans))
     furniture = _furniture_keys(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
     for r in raw:
         r["header"] = _is_furniture(r, furniture)
+    _same_place_as_heads(raw)
     raw = [r for r in raw if not (r["header"] and not any(c.isalpha() for c in r["text"]))]
 
     body_sizes = Counter()
@@ -685,6 +1028,8 @@ def extract(path) -> Book:
             kind, level = "code", 0
         elif r["figure"]:
             kind, level = "figure", 0
+        elif r["diagram"]:
+            kind, level = "diagram", 0
         elif r["formula"]:
             kind, level = "formula", 0
         elif r["mark"]:
@@ -700,7 +1045,33 @@ def extract(path) -> Book:
         blocks.append(Block(id=f"b{n:05d}", kind=kind, text=r["text"], page=r["page"], level=level,
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
     _absorb_fragments(blocks)
+    blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
+    blocks = _ocr_paragraphs(blocks, scans)
     blocks = _merge(blocks)
+    _picture_diagrams(doc, blocks)
+    # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
+    blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})
 
     title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
-    return Book(source=str(path), title=title, blocks=blocks)
+    book = Book(source=str(path), title=title, blocks=blocks, scanned_pages=scans)
+    meta = doc.metadata or {}
+    ocr = chessfonts.ocr_layer({_base_name(f) for f, _ in all_spans},
+                               " ".join(filter(None, (meta.get("producer"), meta.get("creator")))))
+    layered = {b.page for b in blocks if b.page in scans and b.translatable}
+    if layered:
+        book.warnings.append(f"{len(layered)} pages are scans with an OCR text layer: the translation is typeset "
+                             "anew (EPUB and a new PDF), because the scanned words cannot be erased")
+    if layered and len(scans) > len(layered):
+        book.warnings.append(f"{len(scans) - len(layered)} scanned pages have no text layer and are left out of the "
+                             "translation")
+    if (meta.get("producer") or "").startswith(scanned.CHESSVISIONOFF):
+        book.warnings.append("the text layer comes from ChessVisionOFF, which writes figurines as English letters "
+                             "(♘ as N): --notation figurine puts the figurines back")
+    elif not any(b.translatable for b in blocks) and any(scanned.picture_cover(p) >= scanned.SCAN_COVER
+                                                         for p in doc):
+        book.warnings.append("this PDF is a scan with no text to translate: give it a text layer first, e.g. with "
+                             "ChessVisionOFF (cvoff-texto-pesquisavel book.pdf --piso 0), and translate that PDF")
+    if ocr:
+        book.warnings.append(f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
+                             "often misread, and the translation keeps those errors")
+    return book

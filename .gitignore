@@ -10,3 +10,6 @@ bench/RESULTS.md
 
 # Local notes for the AI assistant
 CLAUDE.md
+
+# Chess benchmark results (machine-specific)
+bench/out/

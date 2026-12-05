@@ -1,0 +1,48 @@
+import pymupdf
+
+from ratica.docmodel import Block, Book, Part
+from ratica.queue import LOST_KEPT
+from ratica.report import font_table, write_report
+
+
+def _pdf(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "White to move and win.", fontname="helv", fontsize=11)
+    page.insert_text((72, 130), "After 1.e4 e5 the game is open.", fontname="helv", fontsize=11)
+    page.insert_text((72, 160), "Black resigned because of the pin on the long diagonal.", fontname="helv", fontsize=11)
+    doc.save(tmp_path / "b.pdf")
+    return str(tmp_path / "b.pdf")
+
+
+def _book(tmp_path):
+    part = lambda y: [Part(page=1, rect=(72, y - 10, 400, y + 2))]
+    return Book(source=_pdf(tmp_path), title="A chess book", warnings=["the text comes from OCR"], blocks=[
+        Block("b0", "paragraph", "White to move and win.", 1, parts=part(100)),
+        Block("b1", "paragraph", "After 1.e4 e5 the game is open.", 1, parts=part(130)),
+        Block("b2", "formula", "Black resigned because of the pin on the long diagonal.", 1, parts=part(160)),
+        Block("b3", "paragraph", "23.axb3 Bc8!?", 1, parts=part(190)),
+    ])
+
+
+def test_the_report_says_where_to_look(tmp_path):
+    tr = {"b0": "As brancas jogam e ganham.", "b1": "After 1.e4 e5 the game is open.", "b3": "23.axb3 Bc8!?"}
+    statuses = {"b0": "done", "b1": "kept_source", "b3": "done"}
+    out = write_report(_book(tmp_path), tr, statuses, {"b1": LOST_KEPT}, tmp_path / "r.html", "pt")
+    html = out.read_text(encoding="utf-8")
+    assert "No idioma original (1)" in html and LOST_KEPT in html and "After 1.e4 e5" in html
+    assert "parecem prosa (1)" in html and "Black resigned" in html  # prose in a formula
+    assert "Páginas para olhar (1)" in html and "<figure>" in html and "data:image/png;base64," in html
+    assert "As brancas jogam e ganham." in html  # the translation, in the box's tooltip
+    assert "the text comes from OCR" in html
+
+
+def test_a_font_with_unread_private_characters_is_flagged(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Plain words in a plain font.", fontname="helv", fontsize=11)
+    page.insert_font(fontname="F9", fontbuffer=pymupdf.Font("notos").buffer)
+    page.insert_text((72, 130), " white is better", fontname="F9", fontsize=11)
+    rows = {r["font"]: r for r in font_table(doc)}
+    assert not rows["Helvetica"]["unknown"]
+    assert any(r["unknown"] for name, r in rows.items() if name != "Helvetica")

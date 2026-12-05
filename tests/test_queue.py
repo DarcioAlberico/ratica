@@ -192,3 +192,77 @@ def test_short_labels_are_sent_with_the_page_as_context(tmp_path):
     assert seen["Slice"] and "Rankings by Year" in seen["Slice"] and "80% slice" in seen["Slice"]
     assert seen["Rankings by Year"] is not None  # three words: short too
     assert seen["The university was in the 80% slice in 2019 and the 45% slice in 2027."] is None
+
+
+def test_opening_line_of_moves_is_not_sent_to_the_model(tmp_path):
+    book = make_book("23.♗b4! ♗xb4 24.axb4 One weakness on c6 may not be enough.")
+    sent = []
+
+    def translate(text):
+        sent.append(text)
+        return text.replace("One weakness on", "Uma fraqueza em").replace("may not be enough.", "pode não bastar.")
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(book, store, translate)
+    assert sent == ["One weakness on <keep>c6</keep> may not be enough."]
+    assert store.translations()["b0"] == "23.♗b4! ♗xb4 24.axb4 Uma fraqueza em c6 pode não bastar."
+
+
+def test_second_try_sends_placeholders_and_puts_the_moves_back(tmp_path):
+    book = make_book("After 1.e4 e5 2.Qh5 the queen is out early.")
+    sent = []
+
+    def localises_moves(text):
+        sent.append(text)
+        if "<keep>X1</keep>" in text:
+            return "Depois de <keep>X1</keep> a dama sai cedo."
+        return text.replace("Qh5", "Dh5").replace("After", "Depois de").replace("the queen is out early.",
+                                                                              "a dama sai cedo.")
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(book, store, localises_moves)
+    assert sent[1] == "After <keep>X1</keep> the queen is out early."
+    assert store.translations()["b0"] == "Depois de 1.e4 e5 2.Qh5 a dama sai cedo."
+    assert store.status("b0") == "done"
+
+
+@pytest.mark.parametrize("src, expected, sent", [
+    ("Answer: Exchange then stabilize.", "Resposta: Trocar e estabilizar.", ["Answer:", "Exchange then stabilize."]),
+    ("8: 10.Nc3 and 11.Bf4 were calm.", "8: 10.Nc3 e 11.Bf4 foram calmos.",
+     ["and <keep>11.Bf4</keep> were calm."]),
+])
+def test_a_label_that_opens_the_text_is_not_dropped(tmp_path, src, expected, sent):
+    """The model drops "Answer:" or "8:" in front of a text: the label goes on its own, a number not at all."""
+    seen = []
+    words = {"Answer:": "Resposta:", "Exchange then stabilize.": "Trocar e estabilizar.",
+             "and <keep>11.Bf4</keep> were calm.": "e <keep>11.Bf4</keep> foram calmos."}
+
+    def translate(text):
+        seen.append(text)
+        return words[text]
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(src), store, translate)
+    assert seen == sent
+    assert store.translations()["b0"] == expected
+
+
+def test_a_text_left_in_its_language_keeps_the_reason(tmp_path):
+    book = make_book("After 1.e4 e5 the game is open.")
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(book, store, lambda text: "Depois de 1.e4 e6 o jogo é aberto.")  # changes a move, twice
+    assert store.status("b0") == "kept_source"
+    assert "moves" in store.reasons()["b0"]
+
+
+def test_an_old_job_without_reasons_opens(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.sqlite")
+    db.executescript("""CREATE TABLE blocks (id TEXT PRIMARY KEY, hash TEXT NOT NULL, src TEXT NOT NULL,
+                        translatable INTEGER NOT NULL, out TEXT, status TEXT NOT NULL DEFAULT 'pending');
+                        CREATE TABLE cache (hash TEXT PRIMARY KEY, out TEXT NOT NULL, status TEXT NOT NULL);
+                        INSERT INTO blocks VALUES ('b0', 'h', 'Hello.', 1, 'Olá.', 'done');""")
+    db.commit()
+    db.close()
+    store = JobStore(tmp_path / "old.sqlite")
+    assert store.translations() == {"b0": "Olá."} and store.reasons() == {}

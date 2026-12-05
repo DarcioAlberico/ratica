@@ -50,3 +50,13 @@ def test_not_intact_when_a_span_is_changed():
 
 def test_unprotect_removes_tags():
     assert unprotect("Run <keep>git status</keep> now.") == "Run git status now."
+
+
+def test_placeholders_round_trip():
+    from ratica.protect import fill_placeholders, with_placeholders
+    sent, spans = with_placeholders("Play 1.e4 e5 2.Nf3 and see parse_config().")
+    assert sent == "Play <keep>X1</keep> and see <keep>X2</keep>."
+    assert fill_placeholders("Jogue <keep>X1</keep> e veja <keep>X2</keep>.", spans) == \
+        "Jogue <keep>1.e4 e5 2.Nf3</keep> e veja <keep>parse_config()</keep>."
+    assert fill_placeholders("Jogue <keep>X1</keep> e veja.", spans) is None  # one lost
+    assert fill_placeholders("<keep>X1</keep> <keep>X1</keep> <keep>X2</keep>", spans) is None  # one repeated

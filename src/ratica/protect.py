@@ -1,10 +1,12 @@
 """Mark spans that must survive translation unchanged with <keep>…</keep> tags.
 
-Kept: URLs, function calls such as ``parse_config()``, snake_case identifiers and any
-terms from the user's do-not-translate list. After translation, ``is_intact`` checks that
+Kept: URLs, function calls such as ``parse_config()``, snake_case identifiers, chess notation
+(``1.e4 e5 2.Nf3``, ``♘xd4+``, ``±``; see ``notation``) and any terms from the user's do-not-translate list. After translation, ``is_intact`` checks that
 every kept span came back verbatim.
 """
 import re
+
+from . import notation
 
 KEEP_OPEN, KEEP_CLOSE = "<keep>", "</keep>"
 
@@ -28,6 +30,7 @@ def _find_spans(text: str, keep_terms) -> list[tuple[int, int]]:
         found.append((m.start(), m.start() + len(_trim_url(m.group()))))
     for pattern in (CALL, SNAKE):
         found += [(m.start(), m.end()) for m in pattern.finditer(text)]
+    found += notation.spans(text)
     for term in keep_terms:
         # Terms never start or end inside a word ("x" must not match the x in "index").
         pattern = r"(?<!\w)" + re.escape(term) + r"(?!\w)"
@@ -51,6 +54,29 @@ def protect(text: str, keep_terms=()) -> tuple[str, list[str]]:
         last = stop
     out.append(text[last:])
     return "".join(out), [text[a:b] for a, b in spans]
+
+
+def with_placeholders(text: str, keep_terms=()) -> tuple[str, list[str]]:
+    """Like ``protect``, but every kept span is sent as a short placeholder (``<keep>X1</keep>``): for a model
+    that keeps changing what it was asked to copy (a figurine into a letter, "Q" into the "D" of its own
+    language). ``fill_placeholders`` puts the spans back."""
+    spans = _find_spans(text, keep_terms)
+    out, last = [], 0
+    for i, (start, stop) in enumerate(spans, 1):
+        out += [text[last:start], f"{KEEP_OPEN}X{i}{KEEP_CLOSE}"]
+        last = stop
+    out.append(text[last:])
+    return "".join(out), [text[a:b] for a, b in spans]
+
+
+def fill_placeholders(translation: str, spans: list[str]) -> str | None:
+    """The translation with each placeholder replaced by its span; None if one is missing or repeated."""
+    for i, span in enumerate(spans, 1):
+        tag = f"{KEEP_OPEN}X{i}{KEEP_CLOSE}"
+        if translation.count(tag) != 1:
+            return None
+        translation = translation.replace(tag, KEEP_OPEN + span + KEEP_CLOSE)
+    return translation
 
 
 def is_intact(translation: str, spans: list[str]) -> bool:

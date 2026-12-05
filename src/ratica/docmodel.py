@@ -1,9 +1,16 @@
 """Format-independent book structure shared by extraction, translation and rendering."""
 import hashlib
+import re
 from dataclasses import dataclass, field
 
 TRANSLATABLE = {"heading", "paragraph", "item", "header"}
-ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark"}  # running headers, figure text and page references
+ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram"}  # running headers, figure text, page references
+# and boards set in a chess diagram font (as text they are rows of glyphs)
+
+
+# "Answer: Capture.", "8: 10.Nc3 and 11.Bf4 were calm…": a short label that opens a text. It is translated on
+# its own (the model drops it) and keeps its own style when it is written back.
+LABEL = re.compile(r"^(?:\d{1,3}|[^\W\d_][\w’'-]*(?: [^\W\d_][\w’'-]*)?):\s+(?=\S)")
 
 
 def text_hash(text: str) -> str:
@@ -25,6 +32,7 @@ class Part:
     indent: float = 0  # first-line indent, in points
     ascent: float = 0  # distance from the box top to the first baseline, in points (0 = unknown)
     justified: bool = True  # lines end flush at the right (checked for paragraphs of 3+ lines)
+    lead: str = ""  # "b", "i" or "bi": the label that opens the text (LABEL) is set in this style, the rest not
     boxes: list = field(default_factory=list)  # each line's ink box; the text is erased line by line
     marker_in_box: bool = True  # False when a list marker is drawn apart from the text and stays as it is
 
@@ -32,12 +40,13 @@ class Part:
 @dataclass
 class Block:
     id: str
-    kind: str  # "heading" | "paragraph" | "item" | "header" | "code" | "formula" | "figure" | "mark" | "image"
+    kind: str  # "heading" | "paragraph" | "item" | "header" | "code" | "formula" | "diagram" | "figure" | "mark"
+    # | "image"
     text: str
     page: int  # 1-based page number in the source PDF
     level: int = 0  # heading level, 1 = largest
     keep: list[str] = field(default_factory=list)  # inline code found in the text, never translated
-    image: bytes | None = None  # encoded image for kind == "image"
+    image: bytes | None = None  # encoded image for kind == "image", a picture of the board for "diagram"
     image_ext: str = ""  # "png", "jpeg", …
     width: float = 0  # image width on the source page, in points
     marker: str = ""  # list marker for kind == "item": "•", "a.", "3." …
@@ -57,3 +66,10 @@ class Book:
     source: str
     title: str
     blocks: list[Block] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # things the reader should know before translating
+    # Pages that are a scan with an invisible OCR text layer: never rewritten in place (see ``scanned``).
+    scanned_pages: set[int] = field(default_factory=set)
+
+    @property
+    def scanned(self) -> bool:
+        return bool(self.scanned_pages)

@@ -1,0 +1,135 @@
+import re
+
+import pymupdf
+import pytest
+
+from ratica import chessfonts
+from ratica.chessfonts import decode, is_diagram_font, is_figurine_font, looks_like_board, ocr_layer
+from ratica.extract import extract
+
+
+@pytest.mark.parametrize("font, text, expected", [
+    ("SemFigNormal", "N", "♘"),
+    ("ABCDEF+SemFigBold", "Q", "♕"),
+    ("SemFigNormal", "²", "⩲"),  # ChessBase keeps ⩲ in the superscript two
+    ("SPTimeFig", "¤", "♘"),  # the SP fonts keep the pieces in ¢£¤¥¦ …
+    ("FigurineCB TimeSP", "Black", "Black"),  # … and their letters are letters
+    ("SkakNew-Figurine", "f", "⩲"),  # SkakNew's lowercase letters are signs …
+    ("SkakNew-Figurine", "Nf3", "♘f3"),  # … except a file letter before a rank: a square
+    ("NICJoannaNova-Book", "22.f4, the pawn", "22.f4+−, the pawn"),
+    ("NICHelveticaUtf-8-Bold", "♔e8!䩱", "♔e8!⩱"),
+    ("TimesNewRomanPSMT", "N", "N"),  # other fonts pass as they came
+])
+def test_decode(font, text, expected):
+    assert decode(font, text) == expected
+
+
+def test_font_kinds():
+    assert is_figurine_font("SemFigNormal") and not is_diagram_font("SemFigNormal")
+    assert is_diagram_font("Chess-Merida") and is_diagram_font("SkakNew-Diagram") and is_diagram_font("NICRoest")
+    assert not is_diagram_font("TimesNewRomanPSMT") and not is_figurine_font("ArialMT")
+
+
+def test_board_rows():
+    assert looks_like_board("t+v+lV*T\n+oWm+oOo")
+    assert looks_like_board("IiI_.iIi IiI_.iIi")  # NIC sets every row twice
+    assert not looks_like_board("Black can try to defend with:")
+
+
+@pytest.mark.parametrize("text, axis", [
+    ("a b c d e f g h", True), ("d e f g h", True), ("8 7 6 5 4 3 2 1", True), ("a b", True),
+    ("a bad move", False), ("1 9", False), ("e4", False),
+])
+def test_board_axis(text, axis):
+    assert bool(chessfonts.BOARD_AXIS.match(text)) is axis
+
+
+def test_ocr_layer():
+    assert ocr_layer({"FD123"}, "") == "font FD123"
+    assert ocr_layer({"Times"}, "ABBYY FineReader 15") == "producer finereader"
+    assert ocr_layer({"Times", "SemFigNormal"}, "Adobe InDesign") is None
+
+
+BOARD = ["t+v+lV*T", "+oWm+oOo", "o+*+oM*+", "+bO*N*+*", "*+*+*B*+", "+*N*+*+*", "pPp+qPpP", "R*+r+*K*"]
+
+
+def test_board_is_a_diagram_and_its_caption_stays_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(chessfonts, "DIAGRAM_NAME", re.compile("times"))  # base-14 fonts only: Times plays the board
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox(pymupdf.Rect(72, 100, 520, 130), "Black can try to defend with:", fontname="helv",
+                        fontsize=11)
+    for i, row in enumerate(BOARD):
+        page.insert_text((72, 150 + 14 * i), row, fontname="tiro", fontsize=14)
+    page.insert_textbox(pymupdf.Rect(72, 290, 520, 320), "The attack breaks through.", fontname="helv", fontsize=11)
+    doc.save(tmp_path / "d.pdf")
+
+    kinds = {b.text.split("\n")[0]: b.kind for b in extract(tmp_path / "d.pdf").blocks}
+    assert kinds["Black can try to defend with:"] == "paragraph"
+    assert kinds["The attack breaks through."] == "paragraph"
+    assert {k for t, k in kinds.items() if t in BOARD} == {"diagram"}
+
+
+def test_factory_ocr_pdf_gets_a_warning(tmp_path):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "Some text of a scanned book.", fontname="helv", fontsize=11)
+    doc.set_metadata({"producer": "ABBYY FineReader 15"})
+    doc.save(tmp_path / "s.pdf")
+    warnings = extract(tmp_path / "s.pdf").warnings
+    assert len(warnings) == 1 and "OCR" in warnings[0]
+
+
+def test_a_font_with_only_lone_piece_letters_is_a_figurine_font():
+    spans = [("Type3 (318 0 R)", "Q"), ("Type3 (318 0 R)", "K"), ("Type3 (318 0 R)", "N"),
+             ("Type3 (118 0 R)", "Threatening mate on d8."), ("Type3 (118 0 R)", "Q"),  # a text font, too
+             ("Type3 (9 0 R)", "B"), ("Type3 (9 0 R)", "R")]  # too few to tell
+    assert chessfonts.lone_piece_fonts(spans) == {"Type3 (318 0 R)"}
+    assert decode("Type3 (318 0 R)", "Q", {"Type3 (318 0 R)"}) == "♕"
+
+
+def test_unnamed_figurine_font_is_read_as_figurines(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    helv, tiro = pymupdf.Font("helv"), pymupdf.Font("tiro")  # Times plays a figurine font with no telling name
+    for i, (num, piece, square) in enumerate([("18.", "Q", "d6+ "), ("19.", "K", "e8 "), ("20.", "N", "f3 ")]):
+        y = 100 + 14 * i
+        tw.append((72, y), f"Then {num}", font=helv, fontsize=11)
+        x = 72 + helv.text_length(f"Then {num}", 11)
+        tw.append((x, y), piece, font=tiro, fontsize=11)
+        tw.append((x + tiro.text_length(piece, 11), y), f"{square}wins at once.", font=helv, fontsize=11)
+    tw.write_text(page)
+    doc.save(tmp_path / "f.pdf")
+    text = " ".join(b.text for b in extract(tmp_path / "f.pdf").blocks)
+    assert "18.♕d6+" in text and "19.♔e8" in text and "20.♘f3" in text
+
+
+def test_bold_moves_on_their_own_line_stay_apart_from_the_comment(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    tw.append((72, 100), "16.Ng6!", font=pymupdf.Font("hebo"), fontsize=11)
+    tw.append((72, 114), "A strong move. Black was probably counting on", font=pymupdf.Font("helv"), fontsize=11)
+    tw.append((72, 128), "another plan, but he missed a tactical nuance.", font=pymupdf.Font("helv"), fontsize=11)
+    tw.write_text(page)
+    doc.save(tmp_path / "m.pdf")
+    texts = [b.text for b in extract(tmp_path / "m.pdf").blocks]
+    assert texts[0] == "16.Ng6!" and texts[1].startswith("A strong move.")
+
+
+def test_a_diagram_gets_one_picture_of_its_board_and_coordinates(tmp_path, monkeypatch):
+    monkeypatch.setattr(chessfonts, "DIAGRAM_NAME", re.compile("times"))
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for i, row in enumerate(BOARD):  # one block per row, as some books set their boards
+        page.insert_text((72, 150 + 14 * i), row, fontname="tiro", fontsize=14)
+        page.insert_text((60, 150 + 14 * i), str(8 - i), fontname="helv", fontsize=8)
+    page.insert_text((72, 270), "a b c d e f g h", fontname="helv", fontsize=8)
+    page.insert_textbox(pymupdf.Rect(72, 290, 520, 320), "The attack breaks through.", fontname="helv", fontsize=11)
+    doc.save(tmp_path / "d.pdf")
+
+    blocks = extract(tmp_path / "d.pdf").blocks
+    pictures = [b for b in blocks if b.image]
+    assert len(pictures) == 1 and pictures[0].kind == "diagram" and pictures[0].image[:4] == b"\x89PNG"
+    picture = pymupdf.Pixmap(pictures[0].image)
+    assert picture.width > 70 * 200 / 72  # the whole board, at least

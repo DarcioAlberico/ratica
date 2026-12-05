@@ -109,3 +109,19 @@ def test_epub_declares_the_target_language(tmp_path):
     with zipfile.ZipFile(out) as z:
         opf = next(z.read(n).decode() for n in z.namelist() if n.endswith(".opf"))
     assert "<dc:language>tr</dc:language>" in opf
+
+
+DIAGRAM_BOOK = Book(source="x.pdf", title="t", blocks=[
+    Block("b0", "paragraph", "White to move.", 1),
+    Block("b1", "diagram", "t+v+lV*T", 1, image=png_bytes(), image_ext="png", width=120),
+    Block("b2", "diagram", "+oWm+oOo", 1),  # a row of the same board: in the picture already
+    Block("b3", "mark", "a b c d e f g h", 1)])
+
+
+def test_epub_shows_a_diagram_as_its_picture(tmp_path):
+    out = write_epub(DIAGRAM_BOOK, {"b0": "As brancas jogam."}, tmp_path / "out.epub", lang="pt")
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        html = "".join(z.read(n).decode() for n in names if n.endswith(".xhtml") and "chap" in n)
+    assert any(n.endswith("b1.png") for n in names)
+    assert html.count("<img") == 1 and "+oWm" not in html and "a b c d" not in html
