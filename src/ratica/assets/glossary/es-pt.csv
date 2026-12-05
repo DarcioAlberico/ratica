@@ -1,0 +1,83 @@
+source,target
+las blancas (el jugador),as brancas
+las negras (el jugador),as pretas
+dama,dama
+torre,torre
+alfil,bispo
+caballo,cavalo
+peón,peão
+pieza menor,peça menor
+pieza mayor,peça pesada
+pareja de alfiles,par de bispos
+casilla,casa
+jaque,xeque
+clavada,cravada
+clavar,cravar
+horquilla,garfo
+ataque doble,ataque duplo
+enfilada,espeto
+rayos X,raio X
+ataque a la descubierta,ataque descoberto
+jaque a la descubierta,xeque descoberto
+jaque doble,xeque duplo
+jaque perpetuo,xeque perpétuo
+batería,bateria
+desviación,desvio
+atracción,atração
+interferencia,interferência
+pieza sobrecargada,peça sobrecarregada
+desesperado,desesperado
+la calidad (torre por pieza menor),a qualidade
+ganar la calidad,ganhar a qualidade
+sacrificio de calidad,sacrifício de qualidade
+cambiar piezas,trocar peças
+peón pasado,peão passado
+peón aislado,peão isolado
+peones doblados,peões dobrados
+peón retrasado,peão atrasado
+cadena de peones,cadeia de peões
+puesto avanzado,posto avançado
+casilla débil,casa fraca
+columna,coluna
+columna abierta,coluna aberta
+columna semiabierta,coluna semiaberta
+fila (horizontal),fileira
+flanco de rey,ala do rei
+flanco de dama,ala da dama
+enrocar,rocar
+enroque,roque
+al paso,en passant
+coronación,promoção
+coronar,promover
+subpromoción,subpromoção
+ahogado (rey sin jugadas y sin jaque),afogamento
+jaque mate,xeque-mate
+zugzwang,zugzwang
+tiempo (una jugada),tempo
+apertura,abertura
+medio juego,meio-jogo
+final,final
+fianchetto,fianqueto
+gambito,gambito
+novedad,novidade
+iniciativa,iniciativa
+error grave,erro grave
+tablas,empate
+hacer tablas,empatar
+jugada,lance
+abandonar,abandonar
+contrajuego,contrajogo
+y ganan (fin de una línea),e ganham
+y tablas (fin de una línea),e empate
+alfil de casillas blancas,bispo de casas brancas
+alfil de casillas negras,bispo de casas pretas
+oposición,oposição
+oposición distante,oposição distante
+oposición a distancia,oposição distante
+casilla clave,casa-chave
+casillas clave,casas-chave
+casilla crítica,casa crítica
+casillas críticas,casas críticas
+triangulación,triangulação
+rodeo (el rey rodea al otro rey),flanqueamento
+rodear (al rey),flanquear (rodearlo = flanqueá-lo)

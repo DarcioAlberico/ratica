@@ -68,8 +68,19 @@ def test_a_short_label_is_asked_to_stay_about_as_short(fake_llama):
 
 def test_a_pair_without_its_own_glossary_uses_the_english_terms_of_the_target():
     from ratica.engine import glossary, system_prompt
-    assert glossary("es", "pt") == glossary("en", "pt") != []
-    prompt = system_prompt("es", "pt")
+    assert glossary("fr", "pt") == glossary("en", "pt") != []
+    prompt = system_prompt("fr", "pt")
     assert "bishop = bispo" in prompt and "English term" in prompt
     assert "English term" not in system_prompt("en", "pt")
     assert glossary("en", "xx") == [] and system_prompt("de", "xx").endswith("language uses.")
+
+
+def test_a_spanish_book_gets_the_spanish_terms():
+    """The book's own words: "rodeo" or "tablas" are not the English terms' words, and a lone "(rodeo)" after a
+    move has no sentence around it to tell the model what it means."""
+    from ratica.engine import glossary, system_prompt
+    terms = dict(glossary("es", "pt"))
+    assert terms["tablas"] == "empate" and terms["casilla"] == "casa" and terms["alfil"] == "bispo"
+    assert any(a.startswith("rodeo") and b == "flanqueamento" for a, b in terms.items())
+    prompt = system_prompt("es", "pt")
+    assert "jaque = xeque" in prompt and "English term" not in prompt
