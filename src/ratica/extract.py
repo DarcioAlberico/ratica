@@ -315,12 +315,14 @@ def _split_move_lines(lines: list[dict], shapes=None) -> list[list[dict]]:
 _GOES_ON = re.compile(r"(?:\b\d{1,3}\s*\.(?:\s*\.\.\.|…)?|[,;:\-–])\s*$")
 
 
-def _split_styles(lines: list[dict], shapes=None) -> list[list[dict]]:
+def _split_styles(lines: list[dict], shapes=None, measure: float = 0) -> list[list[dict]]:
     """Cut between lines of different styles (all bold, all italic) where the lines are set apart, as in a
     game's heading ("*Game 25*" / "Semi-Slav Defence" / "**Vladimir Kramnik – Jaan Ehlvest**"): the line
     before ends short, or the line starts away from the left edge. Joined, they would be re-typeset in one
     style; a bold line inside running text reaches the right edge and starts at the left one, and stays in its
-    paragraph."""
+    paragraph. ``measure`` is the page's usual line width: two lines centred on each other and both clearly
+    narrower than it are a heading's lines too, even of the same width ("**Julian Hodgson – Dragan Paunovic**" /
+    "London vs Belgrade, Telex match 1976")."""
     if len(lines) < 2:
         return [lines]
 
@@ -334,13 +336,33 @@ def _split_styles(lines: list[dict], shapes=None) -> list[list[dict]]:
     pieces = [[lines[0]]]
     for prev, line in zip(lines, lines[1:]):
         size = line["spans"][0]["size"]
-        apart = prev["bbox"][2] < right - size or line["bbox"][0] > left + size
+        apart = prev["bbox"][2] < right - size or line["bbox"][0] > left + size or _centred_heading(prev, line,
+                                                                                                    measure, size)
         # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win.").
         goes_on = bool(_GOES_ON.search(prev["text"])) or line["text"].lstrip()[:1].islower()
         if style(prev) != style(line) and apart and not goes_on:
             pieces.append([])
         pieces[-1].append(line)
     return pieces
+
+
+HEADING_MEASURE = 0.8  # a line narrower than this share of the page's usual line is short
+
+
+def _centred_heading(a: dict, b: dict, measure: float, size: float) -> bool:
+    if not measure:
+        return False
+    widths = [l["bbox"][2] - l["bbox"][0] for l in (a, b)]
+    centres = [(l["bbox"][0] + l["bbox"][2]) / 2 for l in (a, b)]
+    return max(widths) < HEADING_MEASURE * measure and abs(centres[0] - centres[1]) < size / 2
+
+
+def _measure(content) -> float:
+    """The page's usual line width: that of its lines of prose (five words or more), the widest fifth left out
+    so a line across both columns does not count."""
+    widths = sorted(l["bbox"][2] - l["bbox"][0] for b in content["blocks"] if b["type"] == 0 for l in b["lines"]
+                    if len("".join(s["text"] for s in l["spans"]).split()) >= 5)
+    return widths[int(len(widths) * 0.8) - 1] if len(widths) >= 5 else 0.0
 
 
 def _split_board_lines(lines: list[dict]) -> list[list[dict]]:
@@ -685,6 +707,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
         page_cells = None
+        measure = None
         for b in content["blocks"]:
             if b["type"] == 1:
                 x0, y0, x1, y1 = b["bbox"]
@@ -744,11 +767,13 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                     page_cells = _page_cells(content)
                 segments = [("", seg) for seg in _cell_segments(cells, page_cells)]
             else:
+                if measure is None:
+                    measure = _measure(content)
                 segments = [(marker, piece) for whole in _split_board_lines([c[0] for c in cells])
                             for group in _split_disjoint(whole)
                             for marker, seg in _split_items(group)
                             for moves in _split_move_lines(seg, shapes)
-                            for styled in _split_styles(moves, shapes)
+                            for styled in _split_styles(moves, shapes, measure)
                             for piece in (_split_indents(styled) if not marker else [styled])]
             for marker, seg in segments:
                 text = _join_lines([l["text"] for l in seg])

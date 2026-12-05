@@ -8,6 +8,9 @@ model. Two cases stay apart, as the grammar wants:
   escapar";
 * the article comes before a pronoun and its infinitive ("de o capturar"), or before something that is not a
   word ("peão de a", the a-pawn).
+
+The opening marks of Spanish ("¡oposição diagonal!", "¿por quê?") are dropped too, in every language but Spanish:
+the model keeps them from a Spanish book.
 """
 import re
 
@@ -20,6 +23,7 @@ JOIN = {
 # The word after the noun is looked at, not taken: it may start the next pair ("às brancas a as pretas").
 PAIR = re.compile(r"\b(de|em|por|a)\s+(o|a|os|as)\s+([^\W\d_]{3,})\b(?=(?:\s+([^\W\d_]+))?)", re.I)
 INFINITIVE = re.compile(r"(?:ar|er|ir|or|arem|erem|irem|orem|armos|ermos|irmos)$", re.I)
+INVERTED = re.compile("[¡¿]")  # only Spanish opens an exclamation or a question
 NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor", "calor", "ar", "humor",
               "jogadores", "lugares", "pares", "valores"}  # nouns that look like infinitives
 
@@ -37,14 +41,15 @@ def _join(m: re.Match) -> str:
 
 
 def contract(text: str, lang: str) -> str:
-    """``text`` with the preposition and article joined where Portuguese joins them; other languages as
-    they are."""
-    if not lang.lower().startswith("pt"):
+    """``text`` with the preposition and article joined where Portuguese joins them, and without Spanish
+    opening marks outside Spanish."""
+    lang = lang.lower()
+    if not lang.startswith("es"):
+        text = INVERTED.sub("", text)
+    if not lang.startswith("pt"):
         return text
     return PAIR.sub(_join, text)
 
 
 def contract_all(translations: dict[str, str], lang: str) -> dict[str, str]:
-    if not lang.lower().startswith("pt"):
-        return translations
     return {block_id: contract(text, lang) for block_id, text in translations.items()}
