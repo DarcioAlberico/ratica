@@ -64,3 +64,12 @@ def test_a_short_label_is_asked_to_stay_about_as_short(fake_llama):
     make_translator(url, "tr", "en")("Öğr. Sayısı", context="Classes by year.")
     system = seen[0][1]["messages"][0]["content"]
     assert "16 characters" in system and "abbreviat" in system  # 11 characters, with room
+
+
+def test_a_pair_without_its_own_glossary_uses_the_english_terms_of_the_target():
+    from ratica.engine import glossary, system_prompt
+    assert glossary("es", "pt") == glossary("en", "pt") != []
+    prompt = system_prompt("es", "pt")
+    assert "bishop = bispo" in prompt and "English term" in prompt
+    assert "English term" not in system_prompt("en", "pt")
+    assert glossary("en", "xx") == [] and system_prompt("de", "xx").endswith("language uses.")
