@@ -39,7 +39,7 @@ class Block:
     page: int  # 1-based page number in the source PDF
     level: int = 0  # heading level, 1 = largest
     keep: list[str] = field(default_factory=list)  # inline code found in the text, never translated
-    image: bytes | None = None  # encoded image for kind == "image"
+    image: bytes | None = None  # encoded image for kind == "image", a picture of the board for "diagram"
     image_ext: str = ""  # "png", "jpeg", …
     width: float = 0  # image width on the source page, in points
     marker: str = ""  # list marker for kind == "item": "•", "a.", "3." …

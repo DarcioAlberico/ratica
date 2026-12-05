@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import chessfonts
+from . import chessfonts, notation
 from .docmodel import Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -214,6 +214,35 @@ def _split_indents(lines: list[dict]) -> list[list[dict]]:
             pieces.append([])
         pieces[-1].append(line)
     return pieces
+
+
+def _runs(lines: list[dict], key) -> list[list[dict]]:
+    """Split ``lines`` where ``key(line)`` changes."""
+    marks = [key(l) for l in lines]
+    if len(set(marks)) < 2:
+        return [lines]
+    pieces = [[lines[0]]]
+    for prev, cur, line in zip(marks, marks[1:], lines[1:]):
+        if cur != prev:
+            pieces.append([])
+        pieces[-1].append(line)
+    return pieces
+
+
+def _split_move_lines(lines: list[dict], shapes=None) -> list[list[dict]]:
+    """Cut out the lines that hold only moves in bold: chess books print the game's own moves so, on a line of
+    their own between the comments ("16.♘g6!" and then "A strong move."). Joined to the comment they would be
+    re-typeset in its plain font; on their own they are notation and stay on the page as they are."""
+    def bold_moves(line):
+        spans = [s for s in line["spans"] if s["text"].strip()]
+        return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans)
+                and notation.is_notation_only(line["text"]))
+    return _runs(lines, bold_moves)
+
+
+def _split_board_lines(lines: list[dict]) -> list[list[dict]]:
+    """Cut a board's last row from the coordinates under it ("a b c d e f g h") when they share a block."""
+    return _runs(lines, lambda l: _diagram_share(l["spans"]) >= DIAGRAM_SHARE)
 
 
 STYLE_SHARE = 0.8  # bold or italic only when nearly all of a text has it (not for an emphasised word)
@@ -528,7 +557,7 @@ def _diagram_share(spans) -> float:
     return board / chars if chars else 0.0
 
 
-def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
+def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=()):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
@@ -546,7 +575,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                 continue
             lines = []
             for l in b["lines"]:
-                line_spans = [_recognise(page, chessfonts.decode_span(sp), symbolic) for sp in drop_accents(l["spans"])]
+                line_spans = [_recognise(page, chessfonts.decode_span(sp, figurines), symbolic) for sp in drop_accents(l["spans"])]
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
                               "spans": [s for s in line_spans if s["text"].strip()]})
             spans = [s for l in lines for s in l["spans"]]
@@ -590,9 +619,11 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None):
                     page_cells = _page_cells(content)
                 segments = [("", seg) for seg in _cell_segments(cells, page_cells)]
             else:
-                segments = [(marker, piece) for group in _split_disjoint([c[0] for c in cells])
+                segments = [(marker, piece) for whole in _split_board_lines([c[0] for c in cells])
+                            for group in _split_disjoint(whole)
                             for marker, seg in _split_items(group)
-                            for piece in (_split_indents(seg) if not marker else [seg])]
+                            for moves in _split_move_lines(seg, shapes)
+                            for piece in (_split_indents(moves) if not marker else [moves])]
             for marker, seg in segments:
                 text = _join_lines([l["text"] for l in seg])
                 seg_spans = [s for l in seg for s in l["spans"]]
@@ -655,7 +686,9 @@ def _absorb_fragments(blocks: list[Block]):
     """Short text pieces within a line's height above or below a formula (numerators, denominators,
     labels of a fraction) are part of that formula and must not be translated on their own."""
     for _ in range(2):  # a second pass catches stacked fractions
-        formulas = [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks if b.kind == "formula" and b.parts]
+        # A lone glyph (a dingbat beside a game's heading) is no fraction to have numerators.
+        formulas = [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks
+                    if b.kind == "formula" and b.parts and len(b.text.strip()) > 1]
         for b in blocks:
             if b.kind not in ("paragraph", "heading") or not b.parts or len(b.text) > FRAGMENT_MAX_CHARS:
                 continue
@@ -681,6 +714,40 @@ def _merge(blocks: list[Block]) -> list[Block]:
     return out
 
 
+DIAGRAM_DPI = 200
+DIAGRAM_REACH = 1.5  # font sizes: board rows and their coordinates within this distance are one diagram
+
+
+def _picture_diagrams(doc, blocks: list[Block]):
+    """Give each diagram a picture of itself, for the reflowed books: as text a board is rows of glyphs.
+
+    The rows of a board (often blocks of their own) and the coordinates along its edges become one picture,
+    kept by the first of its blocks in reading order."""
+    by_page: dict[int, list[Block]] = {}
+    for b in blocks:
+        if b.kind in ("diagram", "mark") and b.parts:
+            by_page.setdefault(b.page, []).append(b)
+    for pno, found in by_page.items():
+        boards = []  # [rect, blocks]
+        for b in (b for b in found if b.kind == "diagram"):
+            rect = pymupdf.Rect(b.parts[0].rect)
+            reach = DIAGRAM_REACH * b.parts[0].size
+            near = [g for g in boards if (g[0] + (-reach, -reach, reach, reach)).intersects(rect)]
+            for g in near:
+                boards.remove(g)
+                rect |= g[0]
+            boards.append([rect, [b] + [x for g in near for x in g[1]]])
+        for rect, members in boards:
+            reach = DIAGRAM_REACH * members[0].parts[0].size
+            for m in (b for b in found if b.kind == "mark"):
+                if (rect + (-reach, -reach, reach, reach)).contains(pymupdf.Rect(m.parts[0].rect)):
+                    rect |= pymupdf.Rect(m.parts[0].rect)
+            rect = (rect + (-3, -3, 3, 3)) & doc[pno - 1].rect
+            first = min(members, key=blocks.index)
+            first.image = doc[pno - 1].get_pixmap(clip=rect, dpi=DIAGRAM_DPI).tobytes("png")
+            first.image_ext, first.width = "png", round(rect.width)
+
+
 def extract(path) -> Book:
     path = Path(path)
     doc = pymupdf.open(path)
@@ -689,7 +756,8 @@ def extract(path) -> Book:
                  for l in b.get("lines", []) for s in l["spans"]]
     # Figurine fonts hold few letters, but they set chess notation, not mathematics.
     symbolic = {f for f in symbolic_fonts(all_spans) if not chessfonts.is_figurine_font(f)}
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc)))
+    figurines = chessfonts.lone_piece_fonts(all_spans)
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc), figurines))
     furniture = _furniture_keys(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
     for r in raw:
@@ -733,6 +801,7 @@ def extract(path) -> Book:
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
     _absorb_fragments(blocks)
     blocks = _merge(blocks)
+    _picture_diagrams(doc, blocks)
 
     title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
     book = Book(source=str(path), title=title, blocks=blocks)

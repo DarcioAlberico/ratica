@@ -39,8 +39,13 @@ def _image_name(block) -> str:
     return f"{block.id}.{block.image_ext or 'png'}"
 
 
+def _is_picture(block) -> bool:
+    """An image, or a chess diagram drawn as a picture of itself."""
+    return block.kind == "image" or (block.kind == "diagram" and bool(block.image))
+
+
 def _block_html(block, text: str, image_dir: str = "") -> str:
-    if block.kind == "image":
+    if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
     t = html.escape(text)
@@ -55,8 +60,9 @@ def _block_html(block, text: str, image_dir: str = "") -> str:
 
 
 def _reflowable(book: Book):
-    """Blocks that belong in a reflowed book: not running headers or text inside figures."""
-    return [b for b in book.blocks if b.kind not in ONLY_IN_PAGE_LAYOUT]
+    """Blocks that belong in a reflowed book: not running headers or text inside figures; a diagram as its
+    picture."""
+    return [b for b in book.blocks if b.kind not in ONLY_IN_PAGE_LAYOUT or _is_picture(b)]
 
 
 def _text(block, translations) -> str:
@@ -69,7 +75,7 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str) -> Path
     for fname, font in FONTS.items():
         archive.add(pymupdf.Font(font).buffer, fname)
     for b in book.blocks:
-        if b.kind == "image":
+        if _is_picture(b):
             archive.add(b.image, _image_name(b))
     body = "".join(_block_html(b, _text(b, translations)) for b in _reflowable(book))
     story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=CSS, archive=archive)
@@ -127,7 +133,7 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Pat
                           content="pre { white-space: pre-wrap; font-family: monospace; }")
     ebook.add_item(style)
     for b in book.blocks:
-        if b.kind == "image":
+        if _is_picture(b):
             ext = b.image_ext or "png"
             ebook.add_item(epub.EpubImage(uid=f"img-{b.id}", file_name=f"images/{_image_name(b)}",
                                           media_type=f"image/{'jpeg' if ext in ('jpg', 'jpeg') else ext}",

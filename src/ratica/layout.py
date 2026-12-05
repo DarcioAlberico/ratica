@@ -28,6 +28,9 @@ LABEL_MIN_SCALE = 0.5  # a short label (table or chart) may get a little smaller
 ONE_LINE_SCALE = 0.85  # a one-line text shrinks down to this before it may wrap onto more lines
 EVEN_SCALE_FLOOR = 0.82  # paragraphs on a page are made equally small down to this size, not further
 INSET = 0.8  # points; keeps the removal from touching neighbouring text
+# A line's box stops at its last letter, but books end lines with a blank and zero-width marks that would stay
+# beside the translation: the erasing goes this far past the box (in font sizes), short of text that stays.
+TRAIL = 0.35
 GAP = 2.0  # points kept free around other content
 BODY_KINDS = {"paragraph", "item"}
 
@@ -182,6 +185,14 @@ class Placement:
     align: str = ""
 
 
+def _to_line_end(box: pymupdf.Rect, size: float, stays: list[pymupdf.Rect]) -> pymupdf.Rect:
+    x1 = box.x1 + TRAIL * size
+    for u in stays:  # text further along the same line
+        if u.y0 < box.y1 - 2 and u.y1 > box.y0 + 2 and u.x0 >= box.x1 - 0.5:
+            x1 = min(x1, u.x0 - 0.1)
+    return pymupdf.Rect(box.x0, box.y0, max(box.x1, x1), box.y1)
+
+
 def _boxes(part: Part) -> list[pymupdf.Rect]:
     return [pymupdf.Rect(b) for b in part.boxes] or [pymupdf.Rect(part.rect)]
 
@@ -296,6 +307,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path) -> Path:
         plans = _plan_page(page, items)
         for p in plans:
             for box in _boxes(p.part):  # line by line: a label the text wraps under stays
+                box = _to_line_end(box, p.part.size, untouched[pno])
                 page.add_redact_annot(box + (0, INSET, 0, -INSET), fill=False)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
         for p in plans:

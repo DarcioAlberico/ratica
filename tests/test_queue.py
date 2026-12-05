@@ -224,3 +224,24 @@ def test_second_try_sends_placeholders_and_puts_the_moves_back(tmp_path):
     assert sent[1] == "After <keep>X1</keep> the queen is out early."
     assert store.translations()["b0"] == "Depois de 1.e4 e5 2.Qh5 a dama sai cedo."
     assert store.status("b0") == "done"
+
+
+@pytest.mark.parametrize("src, expected, sent", [
+    ("Answer: Exchange then stabilize.", "Resposta: Trocar e estabilizar.", ["Answer:", "Exchange then stabilize."]),
+    ("8: 10.Nc3 and 11.Bf4 were calm.", "8: 10.Nc3 e 11.Bf4 foram calmos.",
+     ["and <keep>11.Bf4</keep> were calm."]),
+])
+def test_a_label_that_opens_the_text_is_not_dropped(tmp_path, src, expected, sent):
+    """The model drops "Answer:" or "8:" in front of a text: the label goes on its own, a number not at all."""
+    seen = []
+    words = {"Answer:": "Resposta:", "Exchange then stabilize.": "Trocar e estabilizar.",
+             "and <keep>11.Bf4</keep> were calm.": "e <keep>11.Bf4</keep> foram calmos."}
+
+    def translate(text):
+        seen.append(text)
+        return words[text]
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(src), store, translate)
+    assert seen == sent
+    assert store.translations()["b0"] == expected

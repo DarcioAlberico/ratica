@@ -77,3 +77,59 @@ def test_factory_ocr_pdf_gets_a_warning(tmp_path):
     doc.save(tmp_path / "s.pdf")
     warnings = extract(tmp_path / "s.pdf").warnings
     assert len(warnings) == 1 and "OCR" in warnings[0]
+
+
+def test_a_font_with_only_lone_piece_letters_is_a_figurine_font():
+    spans = [("Type3 (318 0 R)", "Q"), ("Type3 (318 0 R)", "K"), ("Type3 (318 0 R)", "N"),
+             ("Type3 (118 0 R)", "Threatening mate on d8."), ("Type3 (118 0 R)", "Q"),  # a text font, too
+             ("Type3 (9 0 R)", "B"), ("Type3 (9 0 R)", "R")]  # too few to tell
+    assert chessfonts.lone_piece_fonts(spans) == {"Type3 (318 0 R)"}
+    assert decode("Type3 (318 0 R)", "Q", {"Type3 (318 0 R)"}) == "♕"
+
+
+def test_unnamed_figurine_font_is_read_as_figurines(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    helv, tiro = pymupdf.Font("helv"), pymupdf.Font("tiro")  # Times plays a figurine font with no telling name
+    for i, (num, piece, square) in enumerate([("18.", "Q", "d6+ "), ("19.", "K", "e8 "), ("20.", "N", "f3 ")]):
+        y = 100 + 14 * i
+        tw.append((72, y), f"Then {num}", font=helv, fontsize=11)
+        x = 72 + helv.text_length(f"Then {num}", 11)
+        tw.append((x, y), piece, font=tiro, fontsize=11)
+        tw.append((x + tiro.text_length(piece, 11), y), f"{square}wins at once.", font=helv, fontsize=11)
+    tw.write_text(page)
+    doc.save(tmp_path / "f.pdf")
+    text = " ".join(b.text for b in extract(tmp_path / "f.pdf").blocks)
+    assert "18.♕d6+" in text and "19.♔e8" in text and "20.♘f3" in text
+
+
+def test_bold_moves_on_their_own_line_stay_apart_from_the_comment(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    tw.append((72, 100), "16.Ng6!", font=pymupdf.Font("hebo"), fontsize=11)
+    tw.append((72, 114), "A strong move. Black was probably counting on", font=pymupdf.Font("helv"), fontsize=11)
+    tw.append((72, 128), "another plan, but he missed a tactical nuance.", font=pymupdf.Font("helv"), fontsize=11)
+    tw.write_text(page)
+    doc.save(tmp_path / "m.pdf")
+    texts = [b.text for b in extract(tmp_path / "m.pdf").blocks]
+    assert texts[0] == "16.Ng6!" and texts[1].startswith("A strong move.")
+
+
+def test_a_diagram_gets_one_picture_of_its_board_and_coordinates(tmp_path, monkeypatch):
+    monkeypatch.setattr(chessfonts, "DIAGRAM_NAME", re.compile("times"))
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for i, row in enumerate(BOARD):  # one block per row, as some books set their boards
+        page.insert_text((72, 150 + 14 * i), row, fontname="tiro", fontsize=14)
+        page.insert_text((60, 150 + 14 * i), str(8 - i), fontname="helv", fontsize=8)
+    page.insert_text((72, 270), "a b c d e f g h", fontname="helv", fontsize=8)
+    page.insert_textbox(pymupdf.Rect(72, 290, 520, 320), "The attack breaks through.", fontname="helv", fontsize=11)
+    doc.save(tmp_path / "d.pdf")
+
+    blocks = extract(tmp_path / "d.pdf").blocks
+    pictures = [b for b in blocks if b.image]
+    assert len(pictures) == 1 and pictures[0].kind == "diagram" and pictures[0].image[:4] == b"\x89PNG"
+    picture = pymupdf.Pixmap(pictures[0].image)
+    assert picture.width > 70 * 200 / 72  # the whole board, at least

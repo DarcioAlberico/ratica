@@ -13,6 +13,7 @@ figurine tables and the OCR markers come from PyBoxEditor (``core/pdf_nativo.py`
 read from glyph crops of a NIC book.
 """
 import re
+from collections import Counter
 
 # ChessBase figurine fonts (SemFigNormal, SemFigBold).
 CHESSBASE = {
@@ -86,10 +87,32 @@ def is_diagram_font(font: str) -> bool:
     return not is_figurine_font(font) and bool(DIAGRAM_NAME.search(_key(font)))
 
 
-def decode(font: str, text: str) -> str:
-    """The text of a span as it reads on the page: figurines and evaluation signs as Unicode."""
+# A font with no telling name (a Type3 font, "OTS-derived-font") that sets nothing but lone piece letters is a
+# figurine font: the book prints "18.♕d6+" as "18." in the text font, "Q" in that font, "d6+" in the text font.
+_LONE_PIECE = re.compile(r"^[KQRBNP]$")
+MIN_LONE_PIECES = 3
+
+
+def lone_piece_fonts(spans) -> set[str]:
+    """Fonts of ``spans`` ((font, text) pairs) whose every span is one piece letter, at least a few times."""
+    pieces, other = Counter(), set()
+    for font, text in spans:
+        text = text.strip()
+        if text:
+            if _LONE_PIECE.match(text):
+                pieces[font] += 1
+            else:
+                other.add(font)
+    return {f for f, n in pieces.items() if n >= MIN_LONE_PIECES and f not in other and not figurine_table(f)}
+
+
+def decode(font: str, text: str, figurines=()) -> str:
+    """The text of a span as it reads on the page: figurines and evaluation signs as Unicode.
+
+    ``figurines`` are fonts known to be figurine fonts although their name does not say so."""
     key = _key(font)
-    table = figurine_table(font) or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None)
+    table = (figurine_table(font) or (FIGURINE if font in figurines else None)
+             or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None))
     if not table:
         return text
     out = []
@@ -99,8 +122,8 @@ def decode(font: str, text: str) -> str:
     return "".join(out)
 
 
-def decode_span(span: dict) -> dict:
-    text = decode(span["font"], span["text"])
+def decode_span(span: dict, figurines=()) -> dict:
+    text = decode(span["font"], span["text"], figurines)
     return span if text == span["text"] else {**span, "text": text}
 
 

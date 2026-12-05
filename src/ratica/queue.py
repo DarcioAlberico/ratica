@@ -107,6 +107,8 @@ def _clean(src: str, out: str) -> str:
 # "2 How Maps Are Made", "2.1 Measuring the ground": models tend to drop such numbers.
 SECTION_NUMBER = re.compile(r"^(\d{1,2}(?:\.\d{1,3})*\.?\s+)(?=[A-Z])")
 SECTION_TITLE_WORDS = 12
+# "Answer: Capture.", "8: 10.Nc3 and 11.Bf4 were calm…": the model drops a short label that opens the text.
+LABEL = re.compile(r"^(?:\d{1,3}|[^\W\d_][\w’'-]*(?: [^\W\d_][\w’'-]*)?):\s+(?=\S)")
 
 
 SHORT_WORDS = 3  # texts this short are translated with their page as context
@@ -134,6 +136,17 @@ def _translate_one(src: str, translate, keep_terms, context: str | None = None) 
     if number and len(src.split()) <= SECTION_TITLE_WORDS:
         out, status = _translate_one(src[number.end():], translate, keep_terms, context)
         return (number.group(1) + out, status) if status == "done" else (src, status)
+    label = LABEL.match(src)
+    if label:  # translated on its own, unless it is a number
+        head = label.group()
+        if any(c.isalpha() for c in head):
+            # Its context is the text it heads: the page's would make "Answer:" a word of the page.
+            out, status = _translate_one(head.rstrip(), translate, keep_terms, src[:CONTEXT_CHARS])
+            if status != "done":
+                return src, status
+            head = out.rstrip(" .:;") + ":" + head[len(head.rstrip()):]
+        out, status = _translate_one(src[label.end():], translate, keep_terms, context)
+        return (head + out, status) if status == "done" else (src, status)
     if is_notation_only(src):  # "23.axb3 Bc8!?": the same in every language, and left as it is on the page
         return src, "done"
     moves = leading(src)
