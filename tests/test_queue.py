@@ -164,6 +164,19 @@ def test_quotation_marks_around_the_source_are_kept():
     assert _clean("Plain text.", "Düz metin.") == "Düz metin."
 
 
+def test_a_lost_full_stop_or_brackets_around_the_source_are_put_back():
+    from ratica.queue import _clean
+    assert _clean("Tablas.", "Empate") == "Empate."
+    assert _clean("¿Gana?", "Ganha") == "Ganha?"
+    assert _clean("Tablas.", "Empate!") == "Empate!"  # the model's own sign stays
+    assert _clean("Plain text.", "纯文本") == "纯文本"  # not a full stop of this script
+    assert _clean("Gana...", "Ganha…") == "Ganha…"
+    assert _clean("(rodeo)", "flanqueamento") == "(flanqueamento)"
+    assert _clean("[see below]", "veja abaixo") == "[veja abaixo]"
+    assert _clean("(a) and (b)", "a e b") == "a e b"  # two brackets, not one around the whole text
+    assert _clean("(rodeo)", "(flanqueamento)") == "(flanqueamento)"
+
+
 def test_a_section_number_before_a_short_title_is_kept_as_it_is():
     from ratica.queue import _translate_one
     seen = []

@@ -112,7 +112,29 @@ def _clean(src: str, out: str) -> str:
         out = src[0] + out
     if src[-1:] in CLOSING_QUOTES and out and out[-1] not in CLOSING_QUOTES:
         out = out + src[-1]
+    # "Tablas." → "Empate": a short text loses its full stop; "(rodeo)" → "flanqueamento": its brackets.
+    if src[-1:] in ".!?" and out and out[-1].isalnum() and ord(out[-1]) < LETTERS_WITH_STOPS:
+        out = out + src[-1]
+    if _enclosed(src) and out and out[0] != src[0]:
+        out = src[0] + out + src[-1]
     return out
+
+
+LETTERS_WITH_STOPS = 0x0590  # Latin, Greek and Cyrillic end a sentence with "."; Chinese or Hindi do not
+_BRACKETS = {"(": ")", "[": "]"}
+
+
+def _enclosed(text: str) -> bool:
+    """"(rodeo)": one pair of brackets around the whole text, not "(a) and (b)"."""
+    close = _BRACKETS.get(text[:1])
+    if close is None or len(text) < 3 or text[-1] != close:
+        return False
+    depth = 0
+    for i, c in enumerate(text):
+        depth += (c == text[0]) - (c == close)
+        if depth == 0 and i < len(text) - 1:
+            return False
+    return True
 
 
 # "2 How Maps Are Made", "2.1 Measuring the ground": models tend to drop such numbers.
