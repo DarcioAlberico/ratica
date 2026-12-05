@@ -1,0 +1,68 @@
+source,target
+White (the player),as brancas
+Black (the player),as pretas
+queen,dama
+rook,torre
+bishop,bispo
+knight,cavalo
+pawn,peão
+minor piece,peça menor
+major piece,peça pesada
+bishop pair,par de bispos
+pin,cravada
+to pin,cravar
+fork,garfo
+skewer,espeto
+discovered attack,ataque descoberto
+discovered check,xeque descoberto
+double check,xeque duplo
+perpetual check,xeque perpétuo
+battery,bateria
+x-ray,raio X
+deflection,desvio
+decoy,atração
+interference,interferência
+overloaded piece,peça sobrecarregada
+desperado,desesperado
+the exchange (rook for a minor piece),a qualidade
+to win the exchange,ganhar a qualidade
+exchange sacrifice,sacrifício de qualidade
+to exchange pieces,trocar peças
+passed pawn,peão passado
+isolated pawn,peão isolado
+doubled pawns,peões dobrados
+backward pawn,peão atrasado
+pawn chain,cadeia de peões
+outpost,posto avançado
+weak square,casa fraca
+file,coluna
+open file,coluna aberta
+half-open file,coluna semiaberta
+rank,fileira
+kingside,ala do rei
+queenside,ala da dama
+to castle,rocar
+castling,roque
+en passant,en passant
+promotion,promoção
+underpromotion,subpromoção
+stalemate,afogamento
+checkmate,xeque-mate
+zugzwang,zugzwang
+tempo,tempo
+opening,abertura
+middlegame,meio-jogo
+endgame,final
+fianchetto,fianqueto
+gambit,gambito
+novelty,novidade
+initiative,iniciativa
+blunder,erro grave
+draw,empate
+move (in a game),lance
+to resign,abandonar
+counterplay,contrajogo
+and wins (end of a line),e ganham
+and draws (end of a line),e empatam
+light-squared bishop,bispo de casas brancas
+dark-squared bishop,bispo de casas pretas

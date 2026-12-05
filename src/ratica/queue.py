@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .docmodel import Book
-from .protect import is_intact, protect, unprotect
+from .notation import is_notation_only, leading
+from .protect import fill_placeholders, is_intact, protect, unprotect, with_placeholders
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS blocks (
@@ -133,11 +134,22 @@ def _translate_one(src: str, translate, keep_terms, context: str | None = None) 
     if number and len(src.split()) <= SECTION_TITLE_WORDS:
         out, status = _translate_one(src[number.end():], translate, keep_terms, context)
         return (number.group(1) + out, status) if status == "done" else (src, status)
+    if is_notation_only(src):  # "23.axb3 Bc8!?": the same in every language, and left as it is on the page
+        return src, "done"
+    moves = leading(src)
+    if moves:  # a line of moves that opens a comment stays in front of the translated comment
+        out, status = _translate_one(src[moves:], translate, keep_terms, context)
+        return (src[:moves] + out, status) if status == "done" else (src, status)
     tagged, spans = protect(src, keep_terms)
+    # The second try sends placeholders instead of the kept text: at temperature 0 the model would only make
+    # the same change again.
+    placeholders, _ = with_placeholders(src, keep_terms)
     with_context = context and getattr(translate, "accepts_context", False)
-    for _ in range(2):
-        out = _clean(src, translate(tagged, context=context) if with_context else translate(tagged))
-        if is_intact(out, spans) and looks_like_translation(tagged, out):
+    for sent in (tagged, placeholders):
+        out = _clean(src, translate(sent, context=context) if with_context else translate(sent))
+        if sent is placeholders:
+            out = fill_placeholders(out, spans)
+        if out is not None and is_intact(out, spans) and looks_like_translation(tagged, out):
             return unprotect(out), "done"
     return src, "kept_source"
 

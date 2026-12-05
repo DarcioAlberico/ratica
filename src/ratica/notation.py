@@ -1,0 +1,129 @@
+"""Find chess notation in text, so a translation can leave it as it is.
+
+Recognised: move numbers in every form books use (``12.``, ``12...``, ``12…``, ``12. ...``), moves in
+short algebraic with piece letters of any language or figurines (``Nf3``, ``Cf3``, ``♘f3``), long
+algebraic (``e2-e4``, ``Ng1-f3``), castling (``O-O``, ``0-0-0``), captures with ``x``, ``:`` or ``×``,
+promotion in its four forms (``e8=Q``, ``e8Q``, ``e8(Q)``, ``e8/Q``), descriptive notation (``P-K4``,
+``N-KB3``, ``PxP``, ``C3BR``), annotation and evaluation signs (``!?``, ``±``, ``⩲``, ``+-``, ``□``, ``∆``),
+results (``1-0``, ``½-½``) and the diagram mark ``(D)``.
+
+Neighbouring notation is joined into one span: ``1.e4 e5 2.Nf3 Nc6`` is one span, not four, because
+every extra span is one more chance for the model to change something. A variation that is notation from
+its opening to its closing parenthesis keeps its parentheses.
+
+The patterns come from the notation tokenizer of PyBoxEditor (``core/estrutura/tokens.py``).
+"""
+import re
+
+FIGURINES = "♔♕♖♗♘♚♛♜♝♞"
+PAWN_FIGURINES = "♙♟"
+# Piece letters of every notation language (English KQRBN; pt/es/it/fr/de/nl add C D T L S A F P).
+PIECES = "KQRBN" + "CDTLSAFP" + FIGURINES
+COLOUR_PREFIXES = "WBNPSZ"  # "W♔d1", "B♖h2": a colour letter glued to a figurine, in piece placements
+
+# Move number: white "12.", black "12...", "12…", "12. ...", "12 ...", "12. . .", "12..". Never followed
+# by a digit ("2.5-1.5" is a score) nor glued to another number ("1985." is a year).
+_NUMBER = (r"(?<![\d.,/])\d{1,3}(?!\d)"
+           r"(?:\s*\.\s*(?:\.\.\.|…)|\.\s\.\s\.|\.\.\.|…|\.\.(?![.\d])|\s(?:\.\.\.|…)|\.(?![.\d])|\.(?=0[-–]0))")
+_SIGN = (r"\+/=|=/\+|\+/-|-/\+|[+][-–−—](?![-–−—+])|[-–−—][+]|[!?]{1,2}"
+         r"|[±∓⩱⩲=∞□⨀⊙ʘ⇄⇆⌓△▼⯹⟳↑→⨁○Δ∆]")
+_SUFFIX = r"(?:" + _SIGN + r"|oo(?![A-Za-z])|N(?![A-Za-z0-9]))?"  # glued sign; "N" after a move = novelty
+_CHECK = r"(?:\+(?=[-–−—]\+)|[+#†‡](?![-–−—/]))?"  # "Qe1+-+" is check then -+; "Rxe4+-" is not check
+_CAPTURE = "[x:×]"
+_END = r"(?![0-9a-z])"  # "g16" is not the move g1
+_EN_PASSANT = r"(?:\s?e\.\s?p\.)"
+_PROMOTION = r"(?:=?[" + PIECES + r"]|\([" + PIECES + r"]\)|/[" + PIECES + r"])"
+_MOVE = (r"(?:[" + PIECES + r"]?[a-h][1-8]\s?[-–—x:×]\s?[a-h](?:[18]" + _PROMOTION + r"|[1-8])"
+         r"|[" + PIECES + r"][a-h]?[1-8]?" + _CAPTURE + r"?[a-h][1-8]"
+         r"|[a-h]" + _CAPTURE + r"?[a-h]?(?:[18]" + _PROMOTION + r"|[1-8]" + _EN_PASSANT + r"?)"
+         r"|[Oo0][-–][Oo0](?:[-–][Oo0])?)" + _CHECK)
+_DESCRIPTIVE = (
+    r"(?<![A-Za-z0-9])(?:"
+    r"(?:[KQ][RBN]?)?(?:Kt|[KQRBNP])(?:/[KQ]?[RBN]?[1-8])?"
+    r"(?:-(?:[KQ][RBN]?|[RBN])[1-8]|x(?:[KQ][RBN]?)?(?:Kt|[KQRBNP])(?:[1-8])?)"
+    r"|[RDTBCAP](?:[1-8](?:[TCBA][RD]?|[RD])|(?:[TCBA]?[RD])?x[RDTBCAP](?:[TCBA]?[RD])?)"
+    r")(?:ch|[+#])?(?![A-Za-z0-9])")
+
+TOKEN = re.compile(
+    r"(?P<diagram>\(D\))"
+    r"|(?P<number>" + _NUMBER + r")(?P<numbered>\s*" + _MOVE + _SUFFIX + _END + r")?"
+    r"|(?P<placement>(?<![A-Za-z])[" + COLOUR_PREFIXES + r"][" + FIGURINES + PAWN_FIGURINES + r"][a-h][1-8])"
+    r"|(?P<descriptive>" + _DESCRIPTIVE + r")"
+    r"|(?P<broken>(?<![A-Za-z])[" + FIGURINES + r"]\s+" + _CAPTURE + r"?\s?[a-h][1-8]" + _END + r")"
+    r"|(?P<move>(?<![A-Za-z0-9])" + _MOVE + _SUFFIX + _END + r")"
+    r"|(?P<result>(?<![\w.])(?:1[-–—]0|0[-–—]1|½[-–—]½|1/2[-–—]1/2)(?![\w]))"
+    r"|(?P<sign>(?<![\w!?])(?:" + _SIGN + r")(?![\w]))")
+
+# Signs that stand alone in prose as ordinary punctuation; they are notation only next to a move.
+_PROSE_SIGNS = {"!", "?", "!!", "??", "!?", "?!", "=", "N"}
+# Evaluation signs that are notation even on their own ("White is ⩲", "the position is +-").
+_SIGN_ONLY_OK = {"±", "∓", "⩲", "⩱", "∞", "+-", "-+", "+–", "–+", "+−", "−+", "+/=", "=/+", "+/-", "-/+",
+                 "□", "∆", "Δ", "⌓", "⇄", "⇆", "⟳", "↑", "→", "⨀", "⊙", "⯹", "⨁", "○"}
+# Text allowed between two pieces of notation of one span: spaces, and a move number without its dot
+# ("19 ♘xd4!? cxd4 20 b3", the style of many English publishers).
+_GAP = re.compile(r"\s*(?:\d{1,3}\s+)?")
+_BARE_NUMBER_BEFORE = re.compile(r"(?<![\w.,/])\d{1,3}\s+$")
+
+
+def tokens(text: str) -> list[tuple[str, int, int]]:
+    """(kind, start, end) of every piece of notation, in order. Kinds: number, move, sign, result,
+    descriptive, broken (a figurine apart from its square), placement, diagram."""
+    out = []
+    for m in TOKEN.finditer(text):
+        if m.group("number"):
+            kind = "move" if m.group("numbered") else "number"
+        else:
+            kind = m.lastgroup
+        out.append((kind, m.start(), m.end()))
+    return out
+
+
+def spans(text: str) -> list[tuple[int, int]]:
+    """Character ranges of ``text`` that are chess notation, neighbours joined into one range."""
+    runs: list[list] = []  # [start, end, has_move]
+    for kind, start, end in tokens(text):
+        solid = kind not in ("number", "sign")
+        if runs and _GAP.fullmatch(text, runs[-1][1], start):
+            runs[-1][1] = end
+            runs[-1][2] = runs[-1][2] or solid
+        else:
+            runs.append([start, end, solid])
+    out = []
+    for start, end, solid in runs:
+        if solid:  # "19 ♘xd4": the number without a dot belongs to the move
+            bare = _BARE_NUMBER_BEFORE.search(text, max(0, start - 6), start)
+            if bare:
+                start = bare.start()
+        piece = text[start:end]
+        if not solid and (piece not in _SIGN_ONLY_OK or piece in _PROSE_SIGNS):
+            continue  # a bare "12." or a lone "!" in prose is not worth protecting
+        # A variation that is notation from "(" to ")" keeps its parentheses.
+        if start > 0 and text[start - 1] in "([" and end < len(text) and text[end] in ")]":
+            start, end = start - 1, end + 1
+        out.append((start, end))
+    return out
+
+
+def is_notation_only(text: str) -> bool:
+    """True when the text holds notation and nothing outside it is a word ("23.axb3 Bc8!?"): such text
+    is the same in every language."""
+    found = spans(text)
+    if not found:
+        return False
+    rest, last = [], 0
+    for start, end in found:
+        rest.append(text[last:start])
+        last = end
+    rest.append(text[last:])
+    return not re.search(r"[^\W\d_]{2,}", "".join(rest))
+
+
+def leading(text: str) -> int:
+    """Where the text continues after the notation it opens with ("23.♗b4! ♗xb4 24.axb4 One weakness…"
+    → the index of "One"), or 0. Models tend to drop such an opening line of moves, so it is not sent.
+    Punctuation right after the moves stays with them ("31...♕c7. After" → "After")."""
+    found = spans(text)
+    if not found or text[:found[0][0]].strip():
+        return 0
+    after = re.compile(r"[.,;:]*\s+").match(text, found[0][1])
+    return after.end() if after else 0

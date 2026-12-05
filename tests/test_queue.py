@@ -192,3 +192,35 @@ def test_short_labels_are_sent_with_the_page_as_context(tmp_path):
     assert seen["Slice"] and "Rankings by Year" in seen["Slice"] and "80% slice" in seen["Slice"]
     assert seen["Rankings by Year"] is not None  # three words: short too
     assert seen["The university was in the 80% slice in 2019 and the 45% slice in 2027."] is None
+
+
+def test_opening_line_of_moves_is_not_sent_to_the_model(tmp_path):
+    book = make_book("23.♗b4! ♗xb4 24.axb4 One weakness on c6 may not be enough.")
+    sent = []
+
+    def translate(text):
+        sent.append(text)
+        return text.replace("One weakness on", "Uma fraqueza em").replace("may not be enough.", "pode não bastar.")
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(book, store, translate)
+    assert sent == ["One weakness on <keep>c6</keep> may not be enough."]
+    assert store.translations()["b0"] == "23.♗b4! ♗xb4 24.axb4 Uma fraqueza em c6 pode não bastar."
+
+
+def test_second_try_sends_placeholders_and_puts_the_moves_back(tmp_path):
+    book = make_book("After 1.e4 e5 2.Qh5 the queen is out early.")
+    sent = []
+
+    def localises_moves(text):
+        sent.append(text)
+        if "<keep>X1</keep>" in text:
+            return "Depois de <keep>X1</keep> a dama sai cedo."
+        return text.replace("Qh5", "Dh5").replace("After", "Depois de").replace("the queen is out early.",
+                                                                              "a dama sai cedo.")
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(book, store, localises_moves)
+    assert sent[1] == "After <keep>X1</keep> the queen is out early."
+    assert store.translations()["b0"] == "Depois de 1.e4 e5 2.Qh5 a dama sai cedo."
+    assert store.status("b0") == "done"
