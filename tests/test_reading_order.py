@@ -60,3 +60,29 @@ def test_a_margin_line_that_repeats_without_a_word_is_no_header(tmp_path):
     heads = {3: "12. Qf5!", 5: "13. Qf5!", 7: "14. Qf5!"}
     book = extract(_book_with_heads(tmp_path / "moves.pdf", heads))
     assert all(b.kind != "header" for b in book.blocks if "Qf5" in b.text)
+
+
+def _l(text, x0, x1, font="Times-Roman"):
+    return {"text": text, "bbox": (x0, 0, x1, 10), "spans": [{"text": text, "font": font, "flags": 0, "size": 10}]}
+
+
+def test_lines_set_apart_in_other_styles_are_blocks_of_their_own():
+    from ratica.extract import _split_styles
+    box = [_l("Game 25", 410, 449, "Times-Italic"), _l("Semi-Slav Defence", 393, 467),
+           _l("Vladimir Kramnik – Jaan Ehlvest", 358, 501, "Times-Bold")]
+    assert [[l["text"] for l in p] for p in _split_styles(box)] == [["Game 25"], ["Semi-Slav Defence"],
+                                                                    ["Vladimir Kramnik – Jaan Ehlvest"]]
+
+
+def test_a_bold_line_inside_running_text_stays_in_its_paragraph():
+    from ratica.extract import _split_styles
+    para = [_l("The first line of the paragraph reaches the right", 50, 300),
+            _l("WHOLE LINE IN BOLD THAT ALSO REACHES THE RIGHT", 50, 300, "Times-Bold"),
+            _l("and the paragraph ends here.", 50, 180)]
+    assert len(_split_styles(para)) == 1
+
+
+def test_a_line_that_ends_in_a_move_number_goes_on_in_the_next():
+    from ratica.extract import _split_styles
+    solution = [_l("2. ... Kf7 3. Rf8+ Kg6 7. R:d7 h2 8.", 73, 539, "Times-Bold"), _l("Rg7+ and Win.", 259, 353)]
+    assert len(_split_styles(solution)) == 1

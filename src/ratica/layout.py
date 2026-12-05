@@ -21,7 +21,7 @@ from pathlib import Path
 import pymupdf
 
 from . import figurines
-from .htmltext import text_html
+from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import Block, Book, Part
 
 MIN_SCALE = 0.6  # below this the text would be too small to read: keep the original instead
@@ -65,7 +65,7 @@ def _css(part: Part, block: Block, scale: float = 1.0, align: str = "") -> str:
     rgb = f"#{part.color:06x}"
     family = "Times" if part.serif else "sans-serif"  # Times sets ~9% narrower than the default serif
     align = align or ("justify" if block.kind == "paragraph" and part.lines >= 3 and part.justified else "left")
-    return (f"{figurines.CSS} * {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
+    return (f"{figurines.CSS} {MOVE_CSS} * {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
             f"line-height: {_leading(part) * scale:.2f}px; color: {rgb}; "
             f"font-weight: {'bold' if part.bold else 'normal'}; font-style: {'italic' if part.italic else 'normal'}; "
             f"text-indent: {part.indent:.2f}px; text-align: {align}; margin: 0; padding: 0; }}")

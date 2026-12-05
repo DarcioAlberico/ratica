@@ -312,6 +312,37 @@ def _split_move_lines(lines: list[dict], shapes=None) -> list[list[dict]]:
     return _runs(lines, bold_moves)
 
 
+_GOES_ON = re.compile(r"(?:\b\d{1,3}\s*\.(?:\s*\.\.\.|…)?|[,;:\-–])\s*$")
+
+
+def _split_styles(lines: list[dict], shapes=None) -> list[list[dict]]:
+    """Cut between lines of different styles (all bold, all italic) where the lines are set apart, as in a
+    game's heading ("*Game 25*" / "Semi-Slav Defence" / "**Vladimir Kramnik – Jaan Ehlvest**"): the line
+    before ends short, or the line starts away from the left edge. Joined, they would be re-typeset in one
+    style; a bold line inside running text reaches the right edge and starts at the left one, and stays in its
+    paragraph."""
+    if len(lines) < 2:
+        return [lines]
+
+    def style(line):
+        spans = [s for s in line["spans"] if s["text"].strip()]
+        return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans),
+                bool(spans) and all(looks_italic(s["font"], s["flags"]) for s in spans))
+
+    left = min(l["bbox"][0] for l in lines)
+    right = max(l["bbox"][2] for l in lines)
+    pieces = [[lines[0]]]
+    for prev, line in zip(lines, lines[1:]):
+        size = line["spans"][0]["size"]
+        apart = prev["bbox"][2] < right - size or line["bbox"][0] > left + size
+        # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win.").
+        goes_on = bool(_GOES_ON.search(prev["text"])) or line["text"].lstrip()[:1].islower()
+        if style(prev) != style(line) and apart and not goes_on:
+            pieces.append([])
+        pieces[-1].append(line)
+    return pieces
+
+
 def _split_board_lines(lines: list[dict]) -> list[list[dict]]:
     """Cut a board's last row from the coordinates under it ("a b c d e f g h") when they share a block."""
     return _runs(lines, lambda l: _diagram_share(l["spans"]) >= DIAGRAM_SHARE)
@@ -717,7 +748,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                             for group in _split_disjoint(whole)
                             for marker, seg in _split_items(group)
                             for moves in _split_move_lines(seg, shapes)
-                            for piece in (_split_indents(moves) if not marker else [moves])]
+                            for styled in _split_styles(moves, shapes)
+                            for piece in (_split_indents(styled) if not marker else [styled])]
             for marker, seg in segments:
                 text = _join_lines([l["text"] for l in seg])
                 seg_spans = [s for l in seg for s in l["spans"]]
