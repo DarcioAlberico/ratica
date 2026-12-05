@@ -84,6 +84,9 @@ def translate_command(a) -> int:
     book = extract(pdf)
     for warning in book.warnings:
         _err(f"warning: {warning}")
+    if not any(b.translatable for b in book.blocks):
+        _err("error: there is no text to translate in this PDF")
+        return 2
     source = a.source
     if source == "auto":
         sample = " ".join(b.text for b in book.blocks if b.translatable)[:20000]
@@ -106,6 +109,8 @@ def translate_command(a) -> int:
                            notation_style=a.notation)
     _err("")
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
+    if result.get("report"):
+        _err(f"Wrote {result['report']} (where the translation needs a look)")
     return 0
 
 

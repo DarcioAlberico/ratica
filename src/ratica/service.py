@@ -17,6 +17,7 @@ from .layout import write_layout_pdf
 from .notation import localise_all
 from .queue import JobStore, translate_book
 from .render import write_epub, write_pdf
+from .report import write_report
 from .tune import measure
 
 
@@ -167,7 +168,7 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         with Engine(settings.engine_config(), log_path=work / "llama-server.log") as engine:
             finished = run(engine.url, settings.slots)
 
-    result = {"finished": finished, "pdf": None, "epub": None, "seconds": time.monotonic() - t0}
+    result = {"finished": finished, "pdf": None, "epub": None, "report": None, "seconds": time.monotonic() - t0}
     # Learn this computer's real speed from whole books run on the installed engine.
     if finished and settings and settings.llama_build and new_words >= LEARN_MIN_WORDS:
         save_settings(learn_speed(settings, new_words, result["seconds"]))
@@ -176,9 +177,11 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
         book.title = translations.get(first_heading, book.title)
         pdf_out = out_dir / f"{pdf.stem}.{lang}.pdf"
-        if reflow_pdf:
+        if reflow_pdf or book.scanned:  # a scan's words are pixels: writing over them would leave them there
             result["pdf"] = write_pdf(book, translations, pdf_out, lang=lang)
         else:
             result["pdf"] = write_layout_pdf(book, translations, pdf_out)
         result["epub"] = write_epub(book, translations, out_dir / f"{pdf.stem}.{lang}.epub", lang=lang)
+        result["report"] = write_report(book, translations, store.statuses(), store.reasons(),
+                                        out_dir / f"{pdf.stem}.{lang}.review.html", lang)
     return result

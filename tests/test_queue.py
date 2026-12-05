@@ -245,3 +245,24 @@ def test_a_label_that_opens_the_text_is_not_dropped(tmp_path, src, expected, sen
     translate_book(make_book(src), store, translate)
     assert seen == sent
     assert store.translations()["b0"] == expected
+
+
+def test_a_text_left_in_its_language_keeps_the_reason(tmp_path):
+    book = make_book("After 1.e4 e5 the game is open.")
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(book, store, lambda text: "Depois de 1.e4 e6 o jogo é aberto.")  # changes a move, twice
+    assert store.status("b0") == "kept_source"
+    assert "moves" in store.reasons()["b0"]
+
+
+def test_an_old_job_without_reasons_opens(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "old.sqlite")
+    db.executescript("""CREATE TABLE blocks (id TEXT PRIMARY KEY, hash TEXT NOT NULL, src TEXT NOT NULL,
+                        translatable INTEGER NOT NULL, out TEXT, status TEXT NOT NULL DEFAULT 'pending');
+                        CREATE TABLE cache (hash TEXT PRIMARY KEY, out TEXT NOT NULL, status TEXT NOT NULL);
+                        INSERT INTO blocks VALUES ('b0', 'h', 'Hello.', 1, 'Olá.', 'done');""")
+    db.commit()
+    db.close()
+    store = JobStore(tmp_path / "old.sqlite")
+    assert store.translations() == {"b0": "Olá."} and store.reasons() == {}

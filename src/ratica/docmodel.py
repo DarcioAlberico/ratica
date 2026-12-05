@@ -60,3 +60,9 @@ class Book:
     title: str
     blocks: list[Block] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # things the reader should know before translating
+    # Pages that are a scan with an invisible OCR text layer: never rewritten in place (see ``scanned``).
+    scanned_pages: set[int] = field(default_factory=set)
+
+    @property
+    def scanned(self) -> bool:
+        return bool(self.scanned_pages)

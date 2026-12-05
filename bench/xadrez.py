@@ -127,24 +127,32 @@ def online(book: Book, work: Path, lang: str, source: str) -> dict:
 
 def write_output(book: Book, work: Path, first: int, last: int, lang: str, style: str = "original",
                  source: str = "en"):
-    """The translated pages as the user gets them: the PDF in the original layout (only these pages) and the EPUB."""
+    """The translated pages as the user gets them: the PDF in the original layout (only these pages, or typeset
+    anew for a scan), the EPUB and the review report."""
     import pymupdf
 
     from ratica.layout import write_layout_pdf
     from ratica.queue import JobStore
-    from ratica.render import write_epub
+    from ratica.render import write_epub, write_pdf
+    from ratica.report import write_report
 
     from ratica.notation import localise_all
 
     translations = localise_all(JobStore(work / "job.sqlite").translations(), style, source, lang)
     suffix = "" if style == "original" else f".{style}"
-    full = write_layout_pdf(book, translations, work / "full.pdf")
-    doc = pymupdf.open(full)
-    doc.select(list(range(first - 1, last)))
-    doc.save(work / f"pages.{lang}{suffix}.pdf", garbage=3, deflate=True)
-    doc.close()
-    full.unlink()
+    if book.scanned:  # typeset anew, as Ratica does with scans
+        write_pdf(book, translations, work / f"pages.{lang}{suffix}.pdf", lang=lang)
+    else:
+        full = write_layout_pdf(book, translations, work / "full.pdf")
+        doc = pymupdf.open(full)
+        doc.select(list(range(first - 1, last)))
+        doc.save(work / f"pages.{lang}{suffix}.pdf", garbage=3, deflate=True)
+        doc.close()
+        full.unlink()
     write_epub(book, translations, work / f"pages.{lang}{suffix}.epub", lang=lang)
+    store = JobStore(work / "job.sqlite")
+    write_report(book, translations, store.statuses(), store.reasons(), work / f"review.{lang}{suffix}.html", lang,
+                 pages=set(range(first, last + 1)))
 
 
 def main():
@@ -168,7 +176,8 @@ def main():
         t0 = time.monotonic()
         full = extract(pdf)
         book = Book(source=full.source, title=full.title,
-                    blocks=[b for b in full.blocks if first <= b.page <= last])
+                    blocks=[b for b in full.blocks if first <= b.page <= last],
+                    scanned_pages={p for p in full.scanned_pages if first <= p <= last})
         row = {"pages": f"{first}-{last}", "extract_seconds": round(time.monotonic() - t0, 1), **offline(book)}
         if a.translate:
             work = out_dir / a.label / re.sub(r"\W+", "_", pdf.stem[:40]).strip("_")

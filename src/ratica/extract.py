@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import chessfonts, notation
+from . import chessfonts, notation, scanned
 from .docmodel import Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -557,7 +557,7 @@ def _diagram_share(spans) -> float:
     return board / chars if chars else 0.0
 
 
-def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=()):
+def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset()):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
@@ -565,6 +565,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=()):
         for b in content["blocks"]:
             if b["type"] == 1:
                 x0, y0, x1, y1 = b["bbox"]
+                if pno in scans and (x1 - x0) * (y1 - y0) >= scanned.SCAN_COVER * abs(page.rect):
+                    continue  # the scanned page itself: its diagrams are cut out of it later
                 if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
                     yield {"image": b["image"], "ext": b["ext"], "width": x1 - x0, "page": pno, "in_margin": False,
                            "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
@@ -714,6 +716,135 @@ def _merge(blocks: list[Block]) -> list[Block]:
     return out
 
 
+OCR_LINE_GAP = 0.9  # line heights: OCR lines this close under each other are one paragraph …
+OCR_INDENT = 0.8  # … unless the next one is indented this much (line heights): a new paragraph starts
+
+
+GUTTER_MIN = 6  # points of empty width between two columns
+WIDE_LINE = 0.6  # of the page width: such a line spans the columns
+GUTTER_CROSSINGS = 0.05  # share of a page's lines that may cross its gutter (headings, running heads)
+
+
+def _column_order(blocks: list[Block], scans: set[int], widths: dict[int, float]) -> list[Block]:
+    """Put the lines of a scanned page in reading order. An OCR layer writes every line as a block of its
+    own, so the PDF's order (top to bottom) runs across the columns, a line of each in turn. The gutter is the
+    widest empty strip in the middle of the page; lines that cross it (a heading, a wide paragraph) separate
+    bands, and each band is read column by column."""
+    if not scans:
+        return blocks
+    out, i = [], 0
+    while i < len(blocks):
+        pno = blocks[i].page
+        j = i
+        while j < len(blocks) and blocks[j].page == pno:
+            j += 1
+        page_blocks = blocks[i:j]
+        out += _read_columns(page_blocks, widths.get(pno, 0)) if pno in scans else page_blocks
+        i = j
+    return out
+
+
+def _read_columns(blocks: list[Block], width: float) -> list[Block]:
+    rect = {id(b): pymupdf.Rect(b.parts[0].rect) for b in blocks if b.parts}
+    if not width or len(rect) < 2:
+        return blocks
+    covered = [0] * (int(width) + 1)
+    for r in rect.values():
+        if r.width < WIDE_LINE * width:
+            for x in range(max(0, int(r.x0)), min(len(covered), int(r.x1) + 1)):
+                covered[x] += 1
+    # A centred heading or a running head may cross the gutter: a few lines over it still leave it a gutter.
+    allowed = max(1, round(GUTTER_CROSSINGS * len(rect)))
+    best, run, start = (0, 0), 0, 0
+    for x in range(int(0.3 * width), int(0.7 * width)):
+        if covered[x] > allowed:
+            run = 0
+            continue
+        if run == 0:
+            start = x
+        run += 1
+        if run > best[1] - best[0]:
+            best = (start, start + run)
+    if best[1] - best[0] < GUTTER_MIN:
+        return blocks
+    gutter = (best[0] + best[1]) / 2
+    placed = sorted((b for b in blocks if b.parts), key=lambda b: rect[id(b)].y0)
+    out, band = [], []
+
+    def close():
+        band.sort(key=lambda b: (rect[id(b)].x0 >= gutter, rect[id(b)].y0))
+        out.extend(band)
+        band.clear()
+
+    for b in placed:
+        r = rect[id(b)]
+        if r.x0 < gutter < r.x1:  # across the columns
+            close()
+            out.append(b)
+        else:
+            band.append(b)
+    close()
+    return out + [b for b in blocks if not b.parts]
+
+
+def _ocr_paragraphs(blocks: list[Block], scans: set[int]) -> list[Block]:
+    """Join the lines of a scan's OCR layer into paragraphs. OCR programs write each line on its own, in a
+    size fitted to its box, so the usual joining (same font, same size) never happens. Lines are joined by
+    where they sit instead; a line of moves alone stays apart, as notation."""
+    out = []
+    for b in blocks:
+        prev = out[-1] if out else None
+        if (prev and b.page in scans and prev.page == b.page and prev.kind == b.kind == "paragraph"
+                and prev.parts and b.parts and not notation.is_notation_only(prev.text)
+                and not notation.is_notation_only(b.text)):
+            a, c = pymupdf.Rect(prev.parts[-1].rect), pymupdf.Rect(b.parts[0].rect)
+            left = min(pymupdf.Rect(p.rect).x0 for p in prev.parts)
+            height = max(a.height, 1)
+            if (-0.3 * height <= c.y0 - a.y1 <= OCR_LINE_GAP * height and c.x0 < a.x1 and c.x1 > a.x0
+                    and c.x0 <= left + OCR_INDENT * height):
+                prev.text = prev.text[:-1] + b.text if prev.text.endswith("-") else f"{prev.text} {b.text}"
+                prev.keep += b.keep
+                prev.parts += b.parts
+                continue
+        out.append(b)
+    return out
+
+
+def _scan_diagrams(doc, blocks: list[Block], scans: set[int]) -> list[Block]:
+    """The diagrams of scanned pages, cut out of the page picture and put in reading order: right after the
+    last block above it in its column (or before the first one below it). Where they are comes from
+    ChessVisionOFF's detector when the PDF carries its boxes, else from ``scanned.diagram_regions``."""
+    if not scans:
+        return blocks
+    annotated = scanned.annotated_diagrams(doc)
+    by_page: dict[int, list[int]] = {}
+    for i, b in enumerate(blocks):
+        by_page.setdefault(b.page, []).append(i)
+    inserts: list[tuple[int, Block]] = []
+    for pno in sorted(scans):
+        page = doc[pno - 1]
+        lines = [pymupdf.Rect(p.rect) for i in by_page.get(pno, []) for p in blocks[i].parts if p.page == pno]
+        regions = annotated[pno] if pno in annotated else scanned.diagram_regions(page, lines)
+        for k, rect in enumerate(regions):
+            column = [(i, pymupdf.Rect(blocks[i].parts[0].rect)) for i in by_page.get(pno, []) if blocks[i].parts]
+            column = [(i, r) for i, r in column if r.x0 < rect.x1 and r.x1 > rect.x0]
+            above = [i for i, r in column if r.y0 < rect.y0]
+            below = [i for i, r in column if r.y0 >= rect.y0]
+            if above:
+                at = max(above) + 1
+            elif below:
+                at = min(below)
+            else:
+                at = (max(by_page[pno]) + 1 if by_page.get(pno) else
+                      next((i for i, b in enumerate(blocks) if b.page > pno), len(blocks)))
+            inserts.append((at, Block(id=f"s{pno:05d}d{k}", kind="image", text="", page=pno,
+                                      image=scanned.crop(page, rect), image_ext="png", width=round(rect.width))))
+    out = list(blocks)
+    for at, block in sorted(inserts, key=lambda t: t[0], reverse=True):
+        out.insert(at, block)
+    return out
+
+
 DIAGRAM_DPI = 200
 DIAGRAM_REACH = 1.5  # font sizes: board rows and their coordinates within this distance are one diagram
 
@@ -757,7 +888,8 @@ def extract(path) -> Book:
     # Figurine fonts hold few letters, but they set chess notation, not mathematics.
     symbolic = {f for f in symbolic_fonts(all_spans) if not chessfonts.is_figurine_font(f)}
     figurines = chessfonts.lone_piece_fonts(all_spans)
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc), figurines))
+    scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, font_shapes(doc), figurines, scans))
     furniture = _furniture_keys(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
     for r in raw:
@@ -800,14 +932,32 @@ def extract(path) -> Book:
         blocks.append(Block(id=f"b{n:05d}", kind=kind, text=r["text"], page=r["page"], level=level,
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
     _absorb_fragments(blocks)
+    blocks = _column_order(blocks, scans, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
+    blocks = _ocr_paragraphs(blocks, scans)
     blocks = _merge(blocks)
     _picture_diagrams(doc, blocks)
+    # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
+    blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})
 
     title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
-    book = Book(source=str(path), title=title, blocks=blocks)
+    book = Book(source=str(path), title=title, blocks=blocks, scanned_pages=scans)
     meta = doc.metadata or {}
     ocr = chessfonts.ocr_layer({_base_name(f) for f, _ in all_spans},
                                " ".join(filter(None, (meta.get("producer"), meta.get("creator")))))
+    layered = {b.page for b in blocks if b.page in scans and b.translatable}
+    if layered:
+        book.warnings.append(f"{len(layered)} pages are scans with an OCR text layer: the translation is typeset "
+                             "anew (EPUB and a new PDF), because the scanned words cannot be erased")
+    if layered and len(scans) > len(layered):
+        book.warnings.append(f"{len(scans) - len(layered)} scanned pages have no text layer and are left out of the "
+                             "translation")
+    if (meta.get("producer") or "").startswith(scanned.CHESSVISIONOFF):
+        book.warnings.append("the text layer comes from ChessVisionOFF, which writes figurines as English letters "
+                             "(♘ as N): --notation figurine puts the figurines back")
+    elif not any(b.translatable for b in blocks) and any(scanned.picture_cover(p) >= scanned.SCAN_COVER
+                                                         for p in doc):
+        book.warnings.append("this PDF is a scan with no text to translate: give it a text layer first, e.g. with "
+                             "ChessVisionOFF (cvoff-texto-pesquisavel book.pdf --piso 0), and translate that PDF")
     if ocr:
         book.warnings.append(f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
                              "often misread, and the translation keeps those errors")
