@@ -84,3 +84,12 @@ def test_a_spanish_book_gets_the_spanish_terms():
     assert any(a.startswith("rodeo") and b == "flanqueamento" for a, b in terms.items())
     prompt = system_prompt("es", "pt")
     assert "jaque = xeque" in prompt and "English term" not in prompt
+
+
+def test_opening_names_and_equalising_are_in_both_lists():
+    """"Gambito de Rey" came out as "Gambito da Dama", and "las negras igualan" as "as pretas empatam"."""
+    from ratica.engine import glossary
+    en, es = dict(glossary("en", "pt")), dict(glossary("es", "pt"))
+    assert en["King's Gambit"] == es["Gambito de Rey"] == "Gambito do Rei"
+    assert en["Queen's Gambit"] == es["Gambito de Dama"] == "Gambito da Dama"
+    assert any(a.startswith("igualar") and b == "igualar" for a, b in es.items())

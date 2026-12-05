@@ -108,9 +108,9 @@ This fork translates chess books without touching a single move.
 - **The main line stays in bold**, labels such as "Answer:" keep their style, and figurines are set tight against
   the move number.
 - **Chess terms** come from a glossary (`src/ratica/assets/glossary/`): English → Portuguese and Spanish →
-  Portuguese, with the book's own words ("rodeo", "tablas"); a book in another language gets the English list,
-  whose terms name the meaning. In Portuguese, prepositions are joined with their articles after translation
-  ("de as brancas" → "das brancas").
+  Portuguese, with the book's own words ("rodeo", "tablas") and the names of the openings ("Gambito de Rey" →
+  "Gambito do Rei"); a book in another language gets the English list, whose terms name the meaning. In
+  Portuguese, prepositions are joined with their articles after translation ("de as brancas" → "das brancas").
 - **Notation in the output** is as in the book by default; `--notation letters` writes the target language's
   letters (`Nf3` → `Cf3` in Portuguese) and `--notation figurine` writes figurines (`♘f3`). The conversion is done
   without the model. In the app, the same choice is the *Chess moves* row, shown when the book has moves or
