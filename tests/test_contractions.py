@@ -36,3 +36,9 @@ def test_other_languages_are_left_alone():
     assert contract("de as", "es") == "de as"
     assert contract_all({"b1": "de as brancas"}, "en") == {"b1": "de as brancas"}
     assert contract_all({"b1": "de as brancas"}, "pt-BR") == {"b1": "das brancas"}
+
+
+def test_spanish_opening_marks_go_outside_spanish():
+    assert contract("7. Ra5! (¡oposição diagonal!) e ¿por quê?", "pt") == "7. Ra5! (oposição diagonal!) e por quê?"
+    assert contract("¡Hola!", "en") == "Hola!"
+    assert contract("¡Ganan las blancas!", "es") == "¡Ganan las blancas!"

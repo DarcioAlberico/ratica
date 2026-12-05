@@ -86,3 +86,14 @@ def test_a_line_that_ends_in_a_move_number_goes_on_in_the_next():
     from ratica.extract import _split_styles
     solution = [_l("2. ... Kf7 3. Rf8+ Kg6 7. R:d7 h2 8.", 73, 539, "Times-Bold"), _l("Rg7+ and Win.", 259, 353)]
     assert len(_split_styles(solution)) == 1
+
+
+def test_two_centred_lines_of_a_heading_part_even_at_the_same_width():
+    from ratica.extract import _split_styles
+    heading = [_l("Julian Hodgson – Dragan Paunovic", 91, 243, "Times-Bold"),
+               _l("London vs Belgrade, Telex match 1976", 88, 246)]
+    assert len(_split_styles(heading)) == 1  # without the page's measure nothing tells them from a paragraph
+    assert len(_split_styles(heading, measure=228)) == 2
+    prose = [_l("A whole line of the paragraph in bold that is wide", 50, 278, "Times-Bold"),
+             _l("and the plain line under it, as wide as the column", 50, 278)]
+    assert len(_split_styles(prose, measure=228)) == 1
