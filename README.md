@@ -111,7 +111,9 @@ This fork translates chess books without touching a single move.
   their articles after translation ("de as brancas" → "das brancas").
 - **Notation in the output** is as in the book by default; `--notation letters` writes the target language's
   letters (`Nf3` → `Cf3` in Portuguese) and `--notation figurine` writes figurines (`♘f3`). The conversion is done
-  without the model.
+  without the model. In the app, the same choice is the *Chess moves* row, shown when the book has moves or
+  diagrams; the window also shows what was noticed about the PDF (scanned pages, an OCR text layer) and, after the
+  translation, opens the review.
 - **Scanned books**: make a text layer first with
   [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
   (`cvoff-texto-pesquisavel book.pdf --piso 0`). Ratica reads it, takes the diagrams' positions from it, and writes
