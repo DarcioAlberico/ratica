@@ -1149,7 +1149,7 @@ def extract(path) -> Book:
                              "translation")
     if (meta.get("producer") or "").startswith(scanned.CHESSVISIONOFF):
         book.warnings.append("the text layer comes from ChessVisionOFF, which writes figurines as English letters "
-                             "(♘ as N): --notation figurine puts the figurines back")
+                             "(♘ as N): writing the moves as figurines (--notation figurine) puts them back")
     elif not any(b.translatable for b in blocks) and any(scanned.picture_cover(p) >= scanned.SCAN_COVER
                                                          for p in doc):
         book.warnings.append("this PDF is a scan with no text to translate: give it a text layer first, e.g. with "

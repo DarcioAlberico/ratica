@@ -108,3 +108,61 @@ def test_downloaded_files_can_be_removed_from_the_window(qtbot, ready, monkeypat
     monkeypatch.setattr(gui, "load_settings", lambda: None)
     w.remove_downloads()
     assert removed and w.setup_box.isVisibleTo(w)
+
+
+def _chess_pdf(path):
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox(pymupdf.Rect(60, 80, 530, 400),
+                        "After 1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6 5.O-O Be7 6.Re1 b5 7.Bb3 d6 White keeps "
+                        "a small edge, and the bishop on b3 eyes the f7 pawn for a long time to come.",
+                        fontname="tiro", fontsize=11)
+    doc.save(path)
+    return path
+
+
+def test_a_chess_book_offers_the_notation_and_passes_it_on(qtbot, ready, tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_translate(pdf, lang, settings, **kw):
+        seen.update(kw)
+        return {"finished": True, "pdf": tmp_path / "x.pdf", "epub": tmp_path / "x.epub", "seconds": 1,
+                "report": tmp_path / "x.review.html"}
+
+    monkeypatch.setattr(gui, "translate_pdf", fake_translate)
+    monkeypatch.setattr(gui.QSettings, "setValue", lambda *a: None)
+    w = gui.MainWindow(server_url="http://127.0.0.1:1")
+    qtbot.addWidget(w)
+    w.open_pdf(_chess_pdf(tmp_path / "chess.pdf"))
+    assert w.notation.isVisibleTo(w) and "chess book" in w.book_info.text()
+    w.set_target("pt")
+    w.set_notation("figurine")
+    with qtbot.waitSignal(w.job_done, timeout=10000):
+        w.start_button.click()
+    assert seen["notation_style"] == "figurine"
+    assert w.open_review_button.isEnabled()
+
+
+def test_a_book_without_chess_has_no_notation_choice(qtbot, ready, book_pdf):
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.open_pdf(book_pdf)
+    assert not w.notation.isVisibleTo(w)
+    assert w.notation_style() == "original"
+
+
+def test_a_pdf_without_text_says_so_and_its_warnings_show(qtbot, ready, tmp_path):
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 595, 842), False)
+    pix.set_rect(pix.irect, (250, 250, 250))
+    page.insert_image(page.rect, pixmap=pix)
+    doc.save(tmp_path / "scan.pdf")
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.open_pdf(tmp_path / "scan.pdf")
+    assert not w.start_button.isEnabled()
+    assert "no text to translate" in w.estimate.text()
+    assert "⚠" in w.book_info.text()  # the scan's warning: give it a text layer first
