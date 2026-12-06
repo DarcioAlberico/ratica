@@ -117,7 +117,37 @@ def _clean(src: str, out: str) -> str:
         out = out + src[-1]
     if _enclosed(src) and out and out[0] != src[0]:
         out = src[0] + out + src[-1]
+    # "White wins the key pawn." → "as brancas ganham…": the sentence keeps its capital letter.
+    if src[:1].isupper() and out[:1].islower():
+        out = out[0].upper() + out[1:]
     return out
+
+
+# "Is this the only way to gain the initiative?": a bare question the model may take for one put to it, and
+# answer or meet with the words of its instructions. Its translation must still be a question.
+QUESTION_MARKS = {"el": "?;", "ja": ""}  # Greek asks with ";"; Japanese often with "か。" alone: not checked
+QUESTION = re.compile(r"[?？؟][\"”’»)\]]*$")
+
+
+def _lost_question(src: str, out: str, target: str | None) -> bool:
+    marks = QUESTION_MARKS.get(target, "?？؟")
+    return bool(marks and QUESTION.search(src.strip())) and not any(c in out for c in marks)
+
+
+def _unquote(src: str, out: str) -> str:
+    out = out.strip()
+    if out[:1] in OPENING_QUOTES and out[-1:] in CLOSING_QUOTES and src[:1] not in OPENING_QUOTES:
+        out = out[1:-1].strip()
+    return out
+
+
+# "c6?" ends a question, and the move keeps the "?" as its sign: the model then adds a "?" of its own, and
+# "c6??" reads as a blunder. A sign glued to a kept move that the source did not have there is dropped.
+GLUED_SIGN = re.compile(r"(<keep>[^<]*[?!]</keep>)([?!]+)")
+
+
+def _unglue(tagged: str, out: str) -> str:
+    return GLUED_SIGN.sub(lambda m: m.group(0) if m.group(0) in tagged else m.group(1), out)
 
 
 LETTERS_WITH_STOPS = 0x0590  # Latin, Greek and Cyrillic end a sentence with "."; Chinese or Hindi do not
@@ -201,11 +231,21 @@ def _translate(src: str, translate, keep_terms, context: str | None = None) -> t
     # the same change again.
     placeholders, _ = with_placeholders(src, keep_terms)
     with_context = context and getattr(translate, "accepts_context", False)
+    target = getattr(translate, "target", None)
+
+    def call(text: str) -> str:
+        return translate(text, context=context) if with_context else translate(text)
+
     why = ""
     for sent in (tagged, placeholders):
-        out = _clean(src, translate(sent, context=context) if with_context else translate(sent))
+        reply = call(sent)
+        if _lost_question(src, reply, target):  # in quotation marks it reads as a text to translate
+            reply = _unquote(src, call(f"“{sent}”"))
+        out = _clean(src, reply)
         if sent is placeholders:
             out = fill_placeholders(out, spans)
+        if out is not None:
+            out = _unglue(tagged, out)
         if out is None:
             why = LOST_PLACEHOLDERS
         elif not is_intact(out, spans):
