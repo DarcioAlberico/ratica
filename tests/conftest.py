@@ -69,3 +69,18 @@ def fake_llama():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}", seen
     srv.shutdown()
+
+
+def font_copies(path) -> dict[str, int]:
+    """How many times each font is embedded in the PDF at ``path`` (by name, without the subset prefix)."""
+    import collections
+    import re
+
+    import pymupdf
+    doc = pymupdf.open(path)
+    names = collections.Counter()
+    for xref in range(1, doc.xref_length()):
+        obj = doc.xref_object(xref, compressed=True)
+        if "/Type/FontDescriptor" in obj and re.search(r"/FontFile[23]? ", obj):
+            names[re.search(r"/FontName/([^/\s]+)", obj).group(1).split("+")[-1]] += 1
+    return dict(names)

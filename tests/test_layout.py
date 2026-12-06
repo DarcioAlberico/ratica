@@ -1,6 +1,6 @@
 """The translated PDF keeps the original pages: only translated text boxes change."""
 import pymupdf
-from conftest import png_bytes
+from conftest import font_copies, png_bytes
 
 from ratica.extract import extract
 from ratica.layout import OVERLAPS, TOO_SMALL, write_layout_pdf
@@ -486,3 +486,19 @@ def test_a_paragraph_keeps_the_line_spacing_of_the_book():
     boxes = [(72, 90 + 13 * n, 230, 100 + 13 * n) for n in range(3)]
     part = Part(1, (72, 90, 230, 126), size=10, lines=3, boxes=boxes)
     assert layout._leading(part) == 13
+
+
+def test_each_font_is_embedded_once_and_only_with_the_letters_used(tmp_path):
+    # insert_htmlbox embeds its font again for every text it writes: 187 copies in a 13-page book (9 of 10 MB).
+    doc = pymupdf.open()
+    for _ in range(2):
+        page = doc.new_page()
+        for top in (72, 200, 330):
+            page.insert_textbox(pymupdf.Rect(72, top, 400, top + 90), LONG_EN, fontname="tiro", fontsize=11)
+    doc.save(tmp_path / "src.pdf")
+    book = extract(tmp_path / "src.pdf")
+    out = write_layout_pdf(book, translate_all(book, {LONG_EN: LONG_TR}), tmp_path / "out.pdf")
+    copies = font_copies(out)
+    assert copies and all(n == 1 for n in copies.values()), copies
+    assert out.stat().st_size < 100_000
+    assert pymupdf.open(out)[1].get_text().count("anahtar ve değer") == 3

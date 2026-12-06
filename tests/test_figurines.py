@@ -35,7 +35,9 @@ def test_the_rewritten_page_and_the_reflowed_pdf_use_it(tmp_path):
     for out in (write_layout_pdf(book, tr, tmp_path / "l.pdf"), write_pdf(book, tr, tmp_path / "r.pdf", lang="pt")):
         spans = [s for p in pymupdf.open(out) for b in p.get_text("dict")["blocks"] for l in b.get("lines", [])
                  for s in l["spans"]]
-        assert {s["font"] for s in spans if "♗" in s["text"]} == {"RaticaFigurines-Regular"}
+        # subsetting the fonts on save writes the name as "Ratica Figurines Regular"
+        assert {s["font"].replace(" ", "").replace("-", "") for s in spans if "♗" in s["text"]} == {
+            "RaticaFigurinesRegular"}
 
 
 def test_the_epub_carries_the_font(tmp_path):
