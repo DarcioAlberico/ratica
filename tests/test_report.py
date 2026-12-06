@@ -46,3 +46,15 @@ def test_a_font_with_unread_private_characters_is_flagged(tmp_path):
     rows = {r["font"]: r for r in font_table(doc)}
     assert not rows["Helvetica"]["unknown"]
     assert any(r["unknown"] for name, r in rows.items() if name != "Helvetica")
+
+
+def test_a_translation_the_page_could_not_take_is_listed(tmp_path):
+    from ratica.layout import TOO_SMALL
+    tr = {"b0": "As brancas jogam e ganham.", "b1": "Depois de 1.e4 e5 o jogo é aberto.", "b3": "23.axb3 Bc8!?"}
+    statuses = {"b0": "done", "b1": "done", "b3": "done"}
+    out = write_report(_book(tmp_path), tr, statuses, {}, tmp_path / "r.html", "pt", unplaced={"b1": TOO_SMALL})
+    html = out.read_text(encoding="utf-8")
+    assert "no original na página (1)" in html and TOO_SMALL in html and "After 1.e4 e5" in html
+    assert "Páginas para olhar (1)" in html
+    plain = write_report(_book(tmp_path), tr, statuses, {}, tmp_path / "p.html", "pt").read_text(encoding="utf-8")
+    assert "no original na página (" not in plain

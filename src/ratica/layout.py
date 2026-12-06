@@ -275,8 +275,16 @@ def _plan_page(page, items: list[tuple[Part, str, Block]]) -> list[Placement]:
     return [p for p in plans if p.scale >= _min_scale(p.block)]
 
 
-def write_layout_pdf(book: Book, translations: dict[str, str], path) -> Path:
+# Why a translated block stays in the source language on the rewritten page (the EPUB has its translation).
+OVERLAPS = "sobrepõe um texto que fica como está"
+TOO_SMALL = "não cabe no lugar sem ficar pequena demais"
+
+
+def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: dict[str, str] | None = None) -> Path:
+    """``unplaced``, when given, receives the translated blocks the page keeps in the source language, with the
+    reason (``OVERLAPS``, ``TOO_SMALL``)."""
     path = Path(path)
+    unplaced = {} if unplaced is None else unplaced
     doc = pymupdf.open(book.source)
 
     def translated(b):
@@ -298,7 +306,10 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path) -> Path:
 
     per_page: dict[int, list] = defaultdict(list)
     for b in book.blocks:
-        if not translated(b) or overlaps_untouched(b):
+        if not translated(b):
+            continue
+        if overlaps_untouched(b):
+            unplaced[b.id] = OVERLAPS
             continue
         for i, (part, piece) in enumerate(zip(b.parts, split_for_parts(translations[b.id], b.parts))):
             if b.kind == "item" and i == 0 and part.marker_in_box:
@@ -308,6 +319,10 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path) -> Path:
     for pno, items in per_page.items():
         page = doc[pno - 1]
         plans = _plan_page(page, items)
+        placed = {id(p.part) for p in plans}
+        for part, _, b in items:
+            if id(part) not in placed:
+                unplaced.setdefault(b.id, TOO_SMALL)
         for p in plans:
             for box in _boxes(p.part):  # line by line: a label the text wraps under stays
                 box = _to_line_end(box, p.part.size, untouched[pno])

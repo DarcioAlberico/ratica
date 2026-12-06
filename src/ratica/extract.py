@@ -10,6 +10,7 @@ into the original layout.
 """
 import re
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 
 import pymupdf
@@ -340,10 +341,28 @@ def _split_styles(lines: list[dict], shapes=None, measure: float = 0) -> list[li
                                                                                                     measure, size)
         # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win.").
         goes_on = bool(_GOES_ON.search(prev["text"])) or line["text"].lstrip()[:1].islower()
-        if style(prev) != style(line) and apart and not goes_on:
+        if (style(prev) != style(line) and apart and not goes_on) or _size_step(prev, line):
             pieces.append([])
         pieces[-1].append(line)
     return pieces
+
+
+SIZE_STEP = 1.25  # lines whose sizes differ this much are different texts ("№ 28" over "Niva, July 1911")
+
+
+def _line_size(line) -> float:
+    """The size most of the line's characters have (a drop capital or a superscript does not count)."""
+    sizes = Counter()
+    for s in line["spans"]:
+        sizes[round(s["size"], 1)] += len(s["text"].strip())
+    return sizes.most_common(1)[0][0] if sizes else 0.0
+
+
+def _size_step(prev: dict, line: dict) -> bool:
+    """A heading in large type over a smaller line: written in one size, the smaller line would get the large
+    one. A line that starts in lower case goes on with the text above it, whatever its size."""
+    a, b = _line_size(prev), _line_size(line)
+    return bool(a and b) and max(a, b) >= SIZE_STEP * min(a, b) and not line["text"].lstrip()[:1].islower()
 
 
 HEADING_MEASURE = 0.8  # a line narrower than this share of the page's usual line is short
@@ -544,6 +563,28 @@ def _cells(row: dict) -> list[dict]:
             bbox |= _ink_rect(s)
         cells.append({"text": _span_text(run), "bbox": tuple(bbox), "spans": run})
     return cells
+
+
+JUSTIFIED_GAP = 4.0  # a justified line spreads its words at most this many font sizes apart
+SAME_EDGE = 2.0  # points: lines that start and end this close to each other have the same measure
+
+
+def _justified_words(cells: list[dict], row: dict, rows: list[dict], all_cells: list[list[dict]]) -> bool:
+    """A justified line of a paragraph that a PDF stores word by word, the words spread wide ("Another   tempting
+    possibility" over the paragraph's measure): one line of prose, not cells of a table. Its words look alike,
+    stand equally far apart, and the line has the measure of a line of the paragraph that is one cell."""
+    if (len(cells) < 2 or any(NO_WORDS.match(c["text"].strip()) for c in cells)
+            or _diagram_share(row["spans"]) >= DIAGRAM_SHARE):
+        return False
+    first = cells[0]["spans"][0]
+    if any(_looks(c["spans"][0]) != _looks(first) for c in cells):
+        return False
+    gaps = [b["bbox"][0] - a["bbox"][2] for a, b in pairwise(cells)]
+    if max(gaps) > JUSTIFIED_GAP * first["size"] or max(gaps) - min(gaps) > 0.15 * first["size"]:
+        return False
+    x0, x1 = row["bbox"][0], row["bbox"][2]
+    return any(other is not row and len(c) == 1 and abs(other["bbox"][0] - x0) < SAME_EDGE
+               and abs(other["bbox"][2] - x1) < SAME_EDGE for other, c in zip(rows, all_cells))
 
 
 def _wraps_into(seg: list[dict], cell: dict, cells: list[dict], row_x0: float | None = None) -> bool:
@@ -762,6 +803,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                        "formula": not mono and not base["figure"], "size": part.size, "part": part}
                 continue
             cells = [_cells(r) for r in rows]
+            cells = [[r] if _justified_words(c, r, rows, cells) else c for c, r in zip(cells, rows)]
             if any(len(c) > 1 for c in cells):
                 if page_cells is None:
                     page_cells = _page_cells(content)

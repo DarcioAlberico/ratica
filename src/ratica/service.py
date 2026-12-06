@@ -178,11 +178,12 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
         book.title = translations.get(first_heading, book.title)
         pdf_out = out_dir / f"{pdf.stem}.{lang}.pdf"
+        unplaced: dict[str, str] = {}
         if reflow_pdf or book.scanned:  # a scan's words are pixels: writing over them would leave them there
             result["pdf"] = write_pdf(book, translations, pdf_out, lang=lang)
         else:
-            result["pdf"] = write_layout_pdf(book, translations, pdf_out)
+            result["pdf"] = write_layout_pdf(book, translations, pdf_out, unplaced)
         result["epub"] = write_epub(book, translations, out_dir / f"{pdf.stem}.{lang}.epub", lang=lang)
         result["report"] = write_report(book, translations, store.statuses(), store.reasons(),
-                                        out_dir / f"{pdf.stem}.{lang}.review.html", lang)
+                                        out_dir / f"{pdf.stem}.{lang}.review.html", lang, unplaced=unplaced)
     return result
