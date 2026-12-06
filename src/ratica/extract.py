@@ -270,9 +270,29 @@ CASTLING_BROKEN = re.compile(r"(?<!\S)(?:\d+\.(?:\.\.)?)?[O0](?:-[O0])?-$")  # "
 CASTLING_REST = re.compile(r"[O0](?:-[O0])?(?![\w-])")  # … and the "0" or "0-0" that ends it on the next
 
 
+FIGURINES = "♔♕♖♗♘♙♚♛♜♝♞♟"
+
+
+def _capital_after_hyphen(left: str, right: str) -> bool:
+    """``right`` starts with a capital or a figurine after the hyphen that ends a word of ``left``."""
+    return (len(left) > 1 and not left[-2].isspace() and bool(right)
+            and (right[0].isupper() or right[0] in FIGURINES))
+
+
+def _hyphen_before_capital(left: str, right: str) -> bool:
+    """The hyphen belongs before a capital or a figurine ("Caro-Kann", "Le,Q-Bortnyk,O", "Nd1-Ne3"), unless both
+    pieces are capitals: a heading broken in the middle of a word ("INTRO-DUCTION")."""
+    if not _capital_after_hyphen(left, right):
+        return False
+    a, b = BROKEN.search(left).group(1), re.match(r"\S*", right).group(0)
+    return not (a.isalpha() and a.isupper() and b.isalpha() and b.isupper())
+
+
 def join_broken(left: str, right: str, words: Counter | None = None) -> str:
     """``left``, which ends in "-", and the text that continues it on the next line."""
-    return left + right if _keeps_hyphen(left, right, words) else left[:-1] + right
+    if _hyphen_before_capital(left, right) or _keeps_hyphen(left, right, words):
+        return left + right
+    return left[:-1] + right
 
 
 def _join_lines(lines: list[str], words: Counter | None = None) -> str:
@@ -282,7 +302,8 @@ def _join_lines(lines: list[str], words: Counter | None = None) -> str:
         if not line:
             continue
         line = " ".join(line.split())  # runs of blanks used for positioning become one space
-        if text.endswith("-") and (line[:1].islower() or CASTLING_BROKEN.search(text) and CASTLING_REST.match(line)):
+        if text.endswith("-") and (line[:1].islower() or _capital_after_hyphen(text, line)
+                                   or CASTLING_BROKEN.search(text) and CASTLING_REST.match(line)):
             text = join_broken(text, line, words)  # a word hyphenated at the line end, or a compound
         else:
             text = f"{text} {line}" if text else line
