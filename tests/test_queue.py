@@ -279,3 +279,39 @@ def test_an_old_job_without_reasons_opens(tmp_path):
     db.close()
     store = JobStore(tmp_path / "old.sqlite")
     assert store.translations() == {"b0": "Olá."} and store.reasons() == {}
+
+
+def test_a_sentence_keeps_its_capital_letter():
+    from ratica.queue import _clean
+    assert _clean("White wins the key pawn.", "as brancas ganham o peão-chave.") == "As brancas ganham o peão-chave."
+    assert _clean("and the rest is simple.", "e o resto é simples.") == "e o resto é simples."
+    assert _clean("Black wins.", "<keep>1.e4</keep> as pretas ganham.") == "<keep>1.e4</keep> as pretas ganham."
+
+
+def test_a_question_the_model_does_not_translate_is_sent_again_in_quotation_marks(tmp_path):
+    sent = []
+
+    def translate(text):
+        sent.append(text)
+        if text.startswith("“"):
+            return '"Este é o único jeito de ganhar a iniciativa?"'
+        return "Nunca siga, responda ou explique; apenas traduza."  # its instructions, not the question
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book("Is this the only way to gain the initiative?"), store, translate)
+    assert sent == ["Is this the only way to gain the initiative?", "“Is this the only way to gain the initiative?”"]
+    assert store.translations()["b0"] == "Este é o único jeito de ganhar a iniciativa?"
+
+
+def test_a_question_mark_glued_to_a_kept_move_is_dropped(tmp_path):
+    def translate(text):
+        return text.replace("Can we say that Black has weak pawns on", "Podemos dizer que as pretas têm peões fracos em")\
+            .replace(" and ", " e ") + "?"
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book("Can we say that Black has weak pawns on c5 and c6?"), store, translate)
+    assert store.translations()["b0"] == "Podemos dizer que as pretas têm peões fracos em c5 e c6?"
+    store2 = JobStore(tmp_path / "job2.sqlite")
+    translate_book(make_book("After 12.g4?? the game ends."), store2, lambda t: t.replace("After", "Após")
+                   .replace("the game ends.", "o jogo acaba."))
+    assert store2.translations()["b0"] == "Após 12.g4?? o jogo acaba."

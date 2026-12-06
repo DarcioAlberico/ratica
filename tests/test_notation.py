@@ -138,3 +138,17 @@ def test_unknown_target_letters_leave_the_text():
 def test_localise_all_covers_notation_only_blocks():
     out = notation.localise_all({"b0": "23.axb3 Bc8!?", "b1": "O cavalo vai a Nf3."}, "letters", "en", "pt")
     assert out == {"b0": "23.axb3 Bc8!?", "b1": "O cavalo vai a Cf3."}
+
+
+@pytest.mark.parametrize("text, expected, rest", [
+    ("a) 7...♕c7 8.exd6 exd6 17.♖ae1 and White got the upper hand.", ["a) 7...♕c7 8.exd6 exd6 17.♖ae1"],
+     "and White got the upper hand."),
+    ("b2) The knight goes to d5.", ["b2)", "d5"], "The knight goes to d5."),
+    ("A) 1.e4 e5", ["A) 1.e4 e5"], None),
+    ("The a) line is better.", [], None),  # a label opens the text
+])
+def test_the_label_of_a_variation_stays_with_it(text, expected, rest):
+    """Models write "a)" as a word of their language ("a)" → "e)" in Portuguese): the label is kept."""
+    assert [text[a:b] for a, b in spans(text)] == expected
+    cut = leading(text)
+    assert (text[cut:] if cut else None) == rest

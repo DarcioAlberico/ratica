@@ -969,14 +969,35 @@ def _same_place_as_heads(raw):
             r["header"] = any((y + d, size) in places for d in (-1, 0, 1))
 
 
-PAGE_LABEL = re.compile(r"^\d+\s|\s\d+$|^\d+$")  # a page number at the start or end of a short margin line
+PAGE_LABEL = re.compile(r"^(\d+)\s|\s(\d+)$|^(\d+)$")  # a page number at the start or end of a short margin line
+PAGE_LABEL_PAGES = 3  # a page number keeps its distance to the page's place in the file over this many pages
 
 
-def _is_furniture(r, furniture) -> bool:
+def _label_numbers(r) -> list[int]:
+    text = r.get("text") or ""
+    if not r["in_margin"] or len(text) >= 80:
+        return []
+    return [int(g) for m in PAGE_LABEL.findall(text) for g in m if g]
+
+
+def _page_offsets(raw, pages: int) -> set[int]:
+    """Printed page number minus the page's place in the file, for the margin lines that start or end in a number.
+    The page numbers keep one offset over many pages; a game's number ("Game 16") or the year of a tournament at
+    the top of a page does not."""
+    on: dict[int, set[int]] = {}
+    for r in raw:
+        for n in _label_numbers(r):
+            on.setdefault(n - r["page"], set()).add(r["page"])
+    return {k for k, v in on.items() if len(v) >= min(PAGE_LABEL_PAGES, pages)}
+
+
+def _is_furniture(r, furniture, offsets) -> bool:
     if not r["in_margin"]:
         return False
     text = r["text"]
-    return re.sub(r"\d+", "#", text) in furniture or (len(text) < 80 and bool(PAGE_LABEL.search(text)))
+    if re.sub(r"\d+", "#", text) in furniture or text.isdigit():
+        return True
+    return any(n - r["page"] in offsets for n in _label_numbers(r))
 
 
 def _continues(prev: Block, cur: Block) -> bool:
@@ -1219,9 +1240,10 @@ def extract(path) -> Book:
     shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
     raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans))
     furniture = _furniture_keys(raw, len(doc))
+    offsets = _page_offsets(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
     for r in raw:
-        r["header"] = _is_furniture(r, furniture)
+        r["header"] = _is_furniture(r, furniture, offsets)
     _same_place_as_heads(raw)
     raw = [r for r in raw if not (r["header"] and not any(c.isalpha() for c in r["text"]))]
 

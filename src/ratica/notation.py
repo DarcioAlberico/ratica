@@ -116,7 +116,19 @@ def spans(text: str) -> list[tuple[int, int]]:
         if start > 0 and text[start - 1] in "([" and end < len(text) and text[end] in ")]":
             start, end = start - 1, end + 1
         out.append((start, end))
+    label = VARIATION_LABEL.match(text)
+    if label:  # kept, and with the moves that follow it
+        out = [s for s in out if s[0] >= label.end(1)]  # "b2)" is no pawn on b2
+        if out and _GAP.fullmatch(text, label.end(1), out[0][0]):
+            out[0] = (label.start(1), out[0][1])
+        else:
+            out.insert(0, label.span(1))
     return out
+
+
+# "a) 7...♕c7 8.exd6", "b2) The knight…": the label of a variation that opens a text. Models write it as a word
+# of their language ("a)" → "e)" in Portuguese).
+VARIATION_LABEL = re.compile(r"\s*([A-Za-z]\d{0,2}\))(?=\s)")
 
 
 def is_notation_only(text: str) -> bool:

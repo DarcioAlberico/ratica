@@ -162,4 +162,5 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
         return r.json()["choices"][0]["message"]["content"].strip()
 
     translate.accepts_context = True
+    translate.target = target
     return translate
