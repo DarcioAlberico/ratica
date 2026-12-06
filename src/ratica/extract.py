@@ -220,7 +220,58 @@ def _is_mono(span) -> bool:
     return bool(span["flags"] & MONO) or "cour" in name or "mono" in name
 
 
-def _join_lines(lines: list[str]) -> str:
+WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+BROKEN = re.compile(r"(\S*)-$")
+
+
+def book_words(page_dicts) -> Counter:
+    """How often the book writes each word (in lower case): compounds with their hyphen ("pawn-up"), and each
+    of their pieces as a word too ("self" of "self-confidence"). A word broken at the end of a line counts in
+    neither of its pieces."""
+    words = Counter()
+    for content in page_dicts:
+        for b in content["blocks"]:
+            broken = False
+            for line in b.get("lines", []):
+                text = "".join(s["text"] for s in line["spans"]).strip()
+                found = WORD.findall(text)
+                if broken and found and text.startswith(found[0]):
+                    found = found[1:]
+                broken = text.endswith("-") and bool(found) and text[:-1].endswith(found[-1])
+                if broken:
+                    found = found[:-1]
+                words.update(w.lower() for w in found)
+                words.update(p.lower() for w in found if "-" in w for p in w.split("-"))
+    return words
+
+
+def _keeps_hyphen(left: str, right: str, words: Counter | None) -> bool:
+    """Whether the hyphen at the end of ``left`` belongs to the text ("c4-pawn", "b2-b3", "h-pawn", "pawn-up")
+    rather than to a word broken in two ("posi-tion"). Moves, squares and files keep it: a word is never broken
+    after a digit, a symbol or a single letter. For the rest the book's own words decide: the hyphen stays
+    when the book writes the word with it, or both pieces are words of the book and the whole is not."""
+    a = (BROKEN.search(left).group(1) if BROKEN.search(left) else "").lstrip("‘“\"'([")
+    b = re.match(r"\S*", right).group(0)
+    b = re.sub(r"[^\w]+$", "", b)
+    if not a or not b or not a.isalpha() or len(a) == 1 or not b.isalpha():
+        return bool(a)
+    if words is None:
+        return False
+    a, b = a.lower(), b.lower()
+    if words[f"{a}-{b}"] > words[a + b]:
+        return True
+    if words[a + b]:
+        return False
+    # An adverb is a whole word ("properly-educated"); a broken word rarely ends in "ly" ("ear-ly").
+    return (words[a] > 0 and words[b] > 0) or (len(a) > 4 and a.endswith("ly") and words[b] > 0)
+
+
+def join_broken(left: str, right: str, words: Counter | None = None) -> str:
+    """``left``, which ends in "-", and the text that continues it on the next line."""
+    return left + right if _keeps_hyphen(left, right, words) else left[:-1] + right
+
+
+def _join_lines(lines: list[str], words: Counter | None = None) -> str:
     text = ""
     for line in lines:
         line = line.strip()
@@ -228,7 +279,7 @@ def _join_lines(lines: list[str]) -> str:
             continue
         line = " ".join(line.split())  # runs of blanks used for positioning become one space
         if text.endswith("-") and line[:1].islower():
-            text = text[:-1] + line  # re-join a word hyphenated at the line end
+            text = join_broken(text, line, words)  # a word hyphenated at the line end, or a compound
         else:
             text = f"{text} {line}" if text else line
     return text
@@ -824,7 +875,8 @@ def _diagram_share(spans) -> float:
     return board / chars if chars else 0.0
 
 
-def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset()):
+def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset(),
+                words: Counter | None = None):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
@@ -900,7 +952,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                             for styled in _split_styles(moves, shapes, measure)
                             for piece in (_split_indents(styled) if not marker else [styled])]
             for marker, seg in segments:
-                text = _join_lines([l["text"] for l in seg])
+                text = _join_lines([l["text"] for l in seg], words)
                 seg_spans = [s for l in seg for s in l["spans"]]
                 rect = _ink_rect(seg_spans[0])
                 for s in seg_spans[1:]:
@@ -1029,12 +1081,12 @@ def _absorb_fragments(blocks: list[Block]):
                     break
 
 
-def _merge(blocks: list[Block]) -> list[Block]:
+def _merge(blocks: list[Block], words: Counter | None = None) -> list[Block]:
     out = []
     for b in blocks:
         if out and _continues(out[-1], b):
             prev = out[-1]
-            prev.text = prev.text[:-1] + b.text if prev.text.endswith("-") else f"{prev.text} {b.text}"
+            prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
             prev.keep += b.keep
             prev.parts += b.parts
         else:
@@ -1127,7 +1179,7 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
     return first + [x for b in out for x in [b, *follows.get(id(b), [])]]
 
 
-def _ocr_paragraphs(blocks: list[Block], scans: set[int]) -> list[Block]:
+def _ocr_paragraphs(blocks: list[Block], scans: set[int], words: Counter | None = None) -> list[Block]:
     """Join the lines of a scan's OCR layer into paragraphs. OCR programs write each line on its own, in a
     size fitted to its box, so the usual joining (same font, same size) never happens. Lines are joined by
     where they sit instead; a line of moves alone stays apart, as notation."""
@@ -1142,7 +1194,7 @@ def _ocr_paragraphs(blocks: list[Block], scans: set[int]) -> list[Block]:
             height = max(a.height, 1)
             if (-0.3 * height <= c.y0 - a.y1 <= OCR_LINE_GAP * height and c.x0 < a.x1 and c.x1 > a.x0
                     and c.x0 <= left + OCR_INDENT * height):
-                prev.text = prev.text[:-1] + b.text if prev.text.endswith("-") else f"{prev.text} {b.text}"
+                prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
                 prev.keep += b.keep
                 prev.parts += b.parts
                 continue
@@ -1241,7 +1293,8 @@ def extract(path) -> Book:
     figurines = chessfonts.lone_piece_fonts(all_spans)
     scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
     shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans))
+    words = book_words(page_dicts)
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words))
     furniture = _furniture_keys(raw, len(doc))
     offsets = _page_offsets(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
@@ -1287,8 +1340,8 @@ def extract(path) -> Book:
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
     _absorb_fragments(blocks)
     blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
-    blocks = _ocr_paragraphs(blocks, scans)
-    blocks = _merge(blocks)
+    blocks = _ocr_paragraphs(blocks, scans, words)
+    blocks = _merge(blocks, words)
     _mark_centred(blocks, page_dicts)
     blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.

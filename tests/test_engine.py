@@ -107,3 +107,10 @@ def test_a_check_is_a_xeque_not_a_cheque():
     from ratica.engine import glossary
     terms = dict(glossary("en", "pt"))
     assert terms["check (on the king)"] == "xeque" and terms["checks (on the king)"] == "xeques"
+
+
+def test_an_extra_pawn_is_a_peao_a_mais():
+    """"a pawn down" came out "com um peão para baixo", "extra pawn" "peão extra"."""
+    from ratica.engine import glossary
+    terms = dict(glossary("en", "pt"))
+    assert terms["extra pawn"] == "peão a mais" and terms["a pawn down"] == "com um peão a menos"
