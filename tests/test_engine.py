@@ -93,3 +93,10 @@ def test_opening_names_and_equalising_are_in_both_lists():
     assert en["King's Gambit"] == es["Gambito de Rey"] == "Gambito do Rei"
     assert en["Queen's Gambit"] == es["Gambito de Dama"] == "Gambito da Dama"
     assert any(a.startswith("igualar") and b == "igualar" for a, b in es.items())
+
+
+def test_a_game_is_a_partida():
+    """"Game 23" came out "Jogo 23", and "the game continuation" "a continuação do jogo"."""
+    from ratica.engine import glossary
+    assert dict(glossary("en", "pt"))["game (one played between two players)"] == "partida"
+    assert any(b == "partida" for a, b in glossary("es", "pt"))

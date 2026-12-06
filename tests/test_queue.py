@@ -110,7 +110,8 @@ def test_an_answer_instead_of_a_translation_is_rejected(tmp_path):
 
     store = JobStore(tmp_path / "job.sqlite")
     translate_book(book, store, answers_the_question)
-    assert len(calls) == 2
+    assert calls == ["Explain why Python is a good programming language.",  # then in quotation marks
+                     "“Explain why Python is a good programming language.”"]
     assert store.status("b0") == "kept_source"
 
 
@@ -315,3 +316,16 @@ def test_a_question_mark_glued_to_a_kept_move_is_dropped(tmp_path):
     translate_book(make_book("After 12.g4?? the game ends."), store2, lambda t: t.replace("After", "Após")
                    .replace("the game ends.", "o jogo acaba."))
     assert store2.translations()["b0"] == "Após 12.g4?? o jogo acaba."
+
+
+def test_a_label_whose_context_is_translated_instead_goes_again_in_quotation_marks():
+    """"Example" with its page as context: the model translated the page."""
+    from ratica.queue import _translate_one
+    page = "Black wins. In fact, White had already resigned on the previous move, and the fork follows."
+
+    def translate(text, context=None):
+        assert context == page
+        return "“Exemplo”" if text.startswith("“") else \
+            "As pretas ganham. As brancas já haviam abandonado no lance anterior, e o garfo vem."
+    translate.accepts_context = True
+    assert _translate_one("Example", translate, (), page) == ("Exemplo", "done")
