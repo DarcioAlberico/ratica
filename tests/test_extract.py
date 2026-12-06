@@ -563,3 +563,27 @@ def test_a_lone_glyph_takes_no_text_beside_it(tmp_path):
     doc.save(tmp_path / "glyph.pdf")
     kinds = {b.text: b.kind for b in extract(tmp_path / "glyph.pdf").blocks}
     assert kinds["A mistake, after which the advantage passes to Black."] == "paragraph"
+
+
+def test_a_hyphen_of_a_move_square_or_file_at_the_line_end_stays(tmp_path):
+    """"b2-b3", "the c4-pawn" and "the h-pawn" broken at the end of a line are not a word broken in two:
+    "b2b3" would be another move, "hpawn" no word."""
+    text = "White plays b2-\nb3 and then attacks the c4-\npawn, while the h-\npawn waits on its square."
+    block = extract(write_pages(tmp_path / "m.pdf", [[(text, "helv", 11, 90)]])).blocks[0]
+    assert block.text == "White plays b2-b3 and then attacks the c4-pawn, while the h-pawn waits on its square."
+
+
+def test_a_compound_the_book_writes_with_its_hyphen_keeps_it_at_the_line_end(tmp_path):
+    pages = [[("Converting a pawn-up position is an art. Being a pawn-\nup is not yet winning the position.",
+               "helv", 11, 90)]]
+    block = extract(write_pages(tmp_path / "c.pdf", pages)).blocks[0]
+    assert "Being a pawn-up is not yet" in block.text
+
+
+def test_book_words_skip_the_pieces_of_a_broken_word():
+    from ratica.extract import book_words
+    lines = ["The algorithm is deter-", "ministic and a self-made", "rook-and-pawn ending."]
+    content = {"blocks": [{"type": 0, "lines": [{"spans": [{"text": t}]} for t in lines]}]}
+    words = book_words([content])
+    assert not words["deter"] and not words["ministic"]
+    assert words["self-made"] == 1 and words["self"] == 1 and words["rook-and-pawn"] == 1
