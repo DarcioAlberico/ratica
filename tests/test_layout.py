@@ -305,16 +305,20 @@ def test_a_single_line_grows_right_into_free_space_instead_of_wrapping(tmp_path)
     assert len(lines) == 1 and lines[0]["spans"][0]["size"] > 9.5
 
 
-def test_a_single_line_is_not_shrunk_to_match_paragraphs(monkeypatch):
+def test_a_line_of_a_list_is_not_shrunk_to_match_paragraphs(monkeypatch):
     from ratica import layout
     from ratica.docmodel import Block, Part
-    need = {"long": 0.7, "short": 1.0, "line": 1.0}
+    need = {"long": 0.7, "short": 1.0, "line": 1.0, "item": 1.0, "tight": 0.7}
     monkeypatch.setattr(layout, "_needed_scale", lambda body, css, rect: need[body])
     page = pymupdf.open().new_page()
-    items = [(Part(1, (72, 72 + 40 * n, 300, 100 + 40 * n), size=11, lines=lines), text, Block(f"b{n}", "paragraph", text, 1))
-             for n, (text, lines) in enumerate((("long", 3), ("short", 3), ("line", 1)))]
+    rows = (("long", 3, "paragraph"), ("short", 3, "paragraph"), ("line", 1, "paragraph"), ("item", 1, "item"),
+            ("tight", 1, "paragraph"))
+    items = [(Part(1, (72, 72 + 40 * n, 300, 100 + 40 * n), size=11, lines=lines), text, Block(f"b{n}", kind, text, 1))
+             for n, (text, lines, kind) in enumerate(rows)]
     scales = {p.body: p.scale for p in layout._plan_page(page, items)}
-    assert scales == {"long": 0.7, "short": layout.EVEN_SCALE_FLOOR, "line": 1.0}
+    # A one-line paragraph takes the paragraphs' size but does not set it ("tight" does not pull them down).
+    assert scales == {"long": 0.7, "short": layout.EVEN_SCALE_FLOOR, "line": layout.EVEN_SCALE_FLOOR, "item": 1.0,
+                      "tight": 0.7}
 
 
 def test_only_labels_on_the_right_of_the_page_grow_to_the_left(tmp_path):
@@ -449,3 +453,36 @@ def test_a_translation_does_not_grow_over_moves_that_stay_on_its_line():
     assert layout._plan_page(page, items)[0].rect.x1 > moves.x0  # the line alone: it grows over the moves
     plans = layout._plan_page(page, items, [moves])
     assert not plans or plans[0].rect.x1 <= moves.x0
+
+
+def test_a_one_line_translation_keeps_its_size():
+    # A book's line box ends at the foot of its letters (here as tall as the font size), short of the line spacing
+    # the text is set with: the translation used to shrink to about 0.9 to fit that, however short it was.
+    from ratica import layout
+    from ratica.docmodel import Block, Part
+    page = pymupdf.open().new_page()
+    part = Part(1, (200, 285, 296, 300), size=15, serif=True, lines=1)
+    plans = layout._plan_page(page, [(part, "Niva, jul 1911", Block("b", "paragraph", "Niva, July 1911", 1))])
+    assert [p.scale for p in plans] == [1.0]
+
+
+def test_every_letter_of_the_translation_is_written():
+    # MuPDF reports a fit in a box one line and 1 pt tall, and leaves out the second line: the box is measured
+    # again, a little shorter, until all of the text is written.
+    from ratica import layout
+    css = "* { font-family: Times; font-size: 15px; line-height: 18px; margin: 0; padding: 0; }"
+    body = "Qual é o melhor lance para as brancas?"
+    scale, box = layout._fit(body, css, pymupdf.Rect(10, 10, 175, 29))
+    assert 0 < scale < 1
+    page = pymupdf.open().new_page()
+    page.insert_htmlbox(box, body, css=css, scale_low=0)
+    assert page.get_text().split() == body.split()
+
+
+def test_a_paragraph_keeps_the_line_spacing_of_the_book():
+    # From the first line to the last; the box height over the line count comes out tighter (12 here, not 13).
+    from ratica import layout
+    from ratica.docmodel import Part
+    boxes = [(72, 90 + 13 * n, 230, 100 + 13 * n) for n in range(3)]
+    part = Part(1, (72, 90, 230, 126), size=10, lines=3, boxes=boxes)
+    assert layout._leading(part) == 13
