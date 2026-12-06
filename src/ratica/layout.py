@@ -247,8 +247,11 @@ def _min_scale(block: Block) -> float:
     return LABEL_MIN_SCALE if len(block.text.split()) <= 3 else MIN_SCALE
 
 
-def _plan_page(page, items: list[tuple[Part, str, Block]]) -> list[Placement]:
+def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.Rect] = ()) -> list[Placement]:
+    """``stays``: the boxes of the text that is not rewritten. One line of the PDF may hold a translated text and
+    moves that stay ("4. Re8! (rodeo) 4. … Ra7 5. Re7!"): the page's line is one obstacle, these are finer."""
     obs = obstacles_on(page)
+    obs.lines += stays
     labels, items = _inline_labels(items)
     plans = []
     for i, (part, text, block) in enumerate(items):
@@ -331,7 +334,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
 
     for pno, items in per_page.items():
         page = doc[pno - 1]
-        plans = _plan_page(page, items)
+        plans = _plan_page(page, items, untouched[pno])
         placed = {id(p.part) for p in plans}
         for part, _, b in items:
             if id(part) not in placed:
