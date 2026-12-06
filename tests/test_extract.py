@@ -594,3 +594,15 @@ def test_castling_broken_at_the_line_end_is_joined():
     assert _join_lines(["13.♘xe4 0-0-", "0 and Black is fine."]) == "13.♘xe4 0-0-0 and Black is fine."
     assert _join_lines(["12.♗d3 0-", "0-0 wins."]) == "12.♗d3 0-0-0 wins."
     assert _join_lines(["after 8.0-", "0 White"]) == "after 8.0-0 White"
+
+
+def test_a_hyphen_before_a_capital_at_the_line_end_stays_without_a_space():
+    from collections import Counter
+
+    from ratica.extract import _join_lines
+    assert _join_lines(["20.♕c3⩲ Le,Q-", "Bortnyk,O Internet 2020"]) == "20.♕c3⩲ Le,Q-Bortnyk,O Internet 2020"
+    assert _join_lines(["the Caro-", "Kann and the Nimzo-", "Indian"]) == "the Caro-Kann and the Nimzo-Indian"
+    assert _join_lines(["the knight goes ♘d1-", "♘e3 next"]) == "the knight goes ♘d1-♘e3 next"
+    assert _join_lines(["see Chapter 3 -", "The Endgame"]) == "see Chapter 3 - The Endgame"  # a dash, not a hyphen
+    words = Counter({"introduction": 3})
+    assert _join_lines(["INTRO-", "DUCTION"], words) == "INTRODUCTION"  # a heading broken in a word
