@@ -237,9 +237,11 @@ def _translate(src: str, translate, keep_terms, context: str | None = None) -> t
         return translate(text, context=context) if with_context else translate(text)
 
     why = ""
-    for sent in (tagged, placeholders):
+    for sent in dict.fromkeys((tagged, placeholders)):  # with nothing kept, a second try would be the first
         reply = call(sent)
-        if _lost_question(src, reply, target):  # in quotation marks it reads as a text to translate
+        # It translated the page given as context ("Example"), or took the text for something put to it: in
+        # quotation marks it reads as a text to translate.
+        if not looks_like_translation(sent, reply) or _lost_question(src, reply, target):
             reply = _unquote(src, call(f"“{sent}”"))
         out = _clean(src, reply)
         if sent is placeholders:
