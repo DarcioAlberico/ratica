@@ -97,3 +97,50 @@ def test_two_centred_lines_of_a_heading_part_even_at_the_same_width():
     prose = [_l("A whole line of the paragraph in bold that is wide", 50, 278, "Times-Bold"),
              _l("and the plain line under it, as wide as the column", 50, 278)]
     assert len(_split_styles(prose, measure=228)) == 1
+
+
+def _cell(text, x0, x1, y=0, size=10.5, font="Joanna"):
+    span = {"text": text, "font": font, "flags": 0, "size": size, "color": 0, "bbox": (x0, y, x1, y + 13)}
+    return {"text": text, "bbox": (x0, y, x1, y + 13), "spans": [span]}
+
+
+def test_a_justified_line_stored_word_by_word_is_one_line_of_prose():
+    """Sakaev: "Another   tempting   possibility" spread over the measure, each word a line of its own in the
+    PDF. As cells of a table, the paragraph was written in three pieces and did not fit."""
+    from ratica.extract import _cells, _justified_words, _rows
+    words = [_cell("Another ", 62, 105), _cell("tempting ", 121, 168), _cell("possibility ", 184, 236)]
+    lines = [*words, _cell("was 13...0-0. Then, 14.Bg5 (White ", 62, 236, 13),
+             _cell("is promised nothing by either ", 62, 236, 26)]
+    rows = _rows(lines)
+    cells = [_cells(r) for r in rows]
+    assert len(cells[0]) == 3 and _justified_words(cells[0], rows[0], rows, cells)
+    assert not _justified_words(cells[1], rows[1], rows, cells)  # one cell: nothing to join
+
+
+def test_cells_of_a_table_stay_cells():
+    from ratica.extract import _cells, _justified_words, _rows
+    # unequal gaps: columns, not words spread over a line
+    lines = [_cell("Opening ", 62, 105), _cell("Games ", 160, 190), _cell("Score ", 210, 240),
+             _cell("The table lists the openings of the book ", 62, 240, 13)]
+    rows = _rows(lines)
+    cells = [_cells(r) for r in rows]
+    assert len(cells[0]) == 3 and not _justified_words(cells[0], rows[0], rows, cells)
+    # no line of the block has the row's measure
+    rows = _rows(lines[:3] + [_cell("A shorter line ", 62, 180, 13)])
+    cells = [_cells(r) for r in rows]
+    assert not _justified_words(cells[0], rows[0], rows, cells)
+
+
+def test_a_heading_in_large_type_over_a_smaller_line_is_cut_from_it():
+    """150 Endgame Studies: "№ 28" at 30 points over "Niva, July 1911" at 15. As one block, the translation
+    was written at 30 points and did not fit."""
+    from ratica.extract import _split_styles
+    heading = [_cell("№ 28", 273, 339, 149, 30), _cell("Niva, July 1911", 258, 354, 182, 15)]
+    assert [[l["text"] for l in p] for p in _split_styles(heading)] == [["№ 28"], ["Niva, July 1911"]]
+    # a smaller line that starts in lower case goes on with the text above it
+    assert len(_split_styles([_cell("The King's Gambit", 62, 236, 0, 14), _cell("and its ideas", 62, 150, 16, 10)])) == 1
+    # a drop capital does not make its line large
+    drop = _cell("A", 62, 80, 0, 30)
+    drop["spans"].append({**drop["spans"][0], "text": "nother tempting possibility was", "size": 10.5})
+    drop["text"] = "Another tempting possibility was"
+    assert len(_split_styles([drop, _cell("13...0-0. Then, 14.Bg5 is played", 62, 236, 13)])) == 1

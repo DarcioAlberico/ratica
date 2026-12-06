@@ -120,8 +120,9 @@ This fork translates chess books without touching a single move.
   [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
   (`cvoff-texto-pesquisavel book.pdf --piso 0`). Ratica reads it, takes the diagrams' positions from it, and writes
   an EPUB and a new PDF (never over the scanned image). The translation is only as good as the OCR.
-- **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why,
-  the book's fonts and how they were read, and shows each page with a box on every block.
+- **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why
+  (also a translation that the page in the original layout could not take; the EPUB has it), the book's fonts and
+  how they were read, and shows each page with a box on every block.
 
 ```
 ratica translate book.pdf --to pt                       # moves as in the book

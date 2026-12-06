@@ -3,7 +3,7 @@ import pymupdf
 from conftest import png_bytes
 
 from ratica.extract import extract
-from ratica.layout import write_layout_pdf
+from ratica.layout import OVERLAPS, TOO_SMALL, write_layout_pdf
 
 LONG_EN = ("Hash tables store key and value pairs. A hash function maps each key to a bucket, so lookups "
            "take constant time on average.")
@@ -116,9 +116,12 @@ def test_a_block_overlapping_a_formula_is_left_alone(tmp_path):
         Block("b0", "item", "X is n times faster: n =", 1, marker="2.", parts=[Part(1, (72, 90, 300, 104), 11)]),
         Block("b1", "formula", "time / time", 1, parts=[Part(1, (220, 90, 280, 104), 11)]),
     ])
-    out = pymupdf.open(write_layout_pdf(book, {"b0": "X, n kat daha hızlıdır: n ="}, tmp_path / "out.pdf"))[0]
+    unplaced = {}
+    out = pymupdf.open(write_layout_pdf(book, {"b0": "X, n kat daha hızlıdır: n ="}, tmp_path / "out.pdf",
+                                        unplaced))[0]
     assert "time / time" in out.get_text()
     assert "X is n times faster" in out.get_text()
+    assert unplaced == {"b0": OVERLAPS}  # said in the review
 
 
 def test_block_boxes_ignore_trailing_blank_space(tmp_path):
@@ -191,8 +194,10 @@ def test_a_translation_that_cannot_fit_leaves_the_original(tmp_path):
     book = extract(tmp_path / "tight.pdf")
     label = next(b for b in book.blocks if b.text.startswith("Label"))
     tr = {label.id: "Bu etiket çok çok çok uzun bir çeviriye dönüştü ve asla oraya sığmaz " * 3}
-    out = pymupdf.open(write_layout_pdf(book, tr, tmp_path / "out.pdf"))[0]
+    unplaced = {}
+    out = pymupdf.open(write_layout_pdf(book, tr, tmp_path / "out.pdf", unplaced))[0]
     assert "Label" in out.get_text() and "etiket" not in out.get_text()
+    assert unplaced == {label.id: TOO_SMALL}
 
 
 def test_indented_items_may_grow_to_the_column_edge_of_the_text_above(tmp_path):

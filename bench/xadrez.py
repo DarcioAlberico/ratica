@@ -142,10 +142,11 @@ def write_output(book: Book, work: Path, first: int, last: int, lang: str, style
     translations = contract_all(localise_all(JobStore(work / "job.sqlite").translations(), style, source, lang),
                                 lang)
     suffix = "" if style == "original" else f".{style}"
+    unplaced: dict[str, str] = {}
     if book.scanned:  # typeset anew, as Ratica does with scans
         write_pdf(book, translations, work / f"pages.{lang}{suffix}.pdf", lang=lang)
     else:
-        full = write_layout_pdf(book, translations, work / "full.pdf")
+        full = write_layout_pdf(book, translations, work / "full.pdf", unplaced)
         doc = pymupdf.open(full)
         doc.select(list(range(first - 1, last)))
         doc.save(work / f"pages.{lang}{suffix}.pdf", garbage=3, deflate=True)
@@ -154,7 +155,8 @@ def write_output(book: Book, work: Path, first: int, last: int, lang: str, style
     write_epub(book, translations, work / f"pages.{lang}{suffix}.epub", lang=lang)
     store = JobStore(work / "job.sqlite")
     write_report(book, translations, store.statuses(), store.reasons(), work / f"review.{lang}{suffix}.html", lang,
-                 pages=set(range(first, last + 1)))
+                 pages=set(range(first, last + 1)), unplaced=unplaced)
+    return {"unplaced": len(unplaced)}
 
 
 def main():
@@ -185,7 +187,7 @@ def main():
             work = out_dir / a.label / re.sub(r"\W+", "_", pdf.stem[:40]).strip("_")
             row["online"] = online(book, work, a.to, a.source)
             if a.write:
-                write_output(book, work, first, last, a.to, a.notation, a.source)
+                row["online"].update(write_output(book, work, first, last, a.to, a.notation, a.source))
         report["books"][pdf.stem[:60]] = row
         print_row(pdf.stem[:45], row)
     path = out_dir / f"{a.label}.json"
@@ -206,6 +208,8 @@ def print_row(name: str, r: dict):
         print(f"  tradução: {o['translated']} traduzidos, {o['kept_source']} no original, {o['seconds']}s")
         print(f"  lances alterados nos traduzidos: {o['tokens_missing']}/{o['tokens_in_translated']} "
               f"{pct(o['tokens_missing'], o['tokens_in_translated'])}")
+        if "unplaced" in o:
+            print(f"  traduzidos que ficam no original na página: {o['unplaced']}")
 
 
 if __name__ == "__main__":

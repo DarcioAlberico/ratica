@@ -31,21 +31,24 @@ PAGE_DPI = 60
 PRIVATE_USE = re.compile("[-]")
 
 COLOURS = {
-    "translated": "#2e7d32", "notation": "#1565c0", "kept_source": "#c62828", "suspect": "#ef6c00",
-    "other": "#9e9e9e",
+    "translated": "#2e7d32", "notation": "#1565c0", "kept_source": "#c62828", "unplaced": "#6a1b9a",
+    "suspect": "#ef6c00", "other": "#9e9e9e",
 }
 LABELS = {
     "translated": "traduzido", "notation": "notação, como está", "kept_source": "no original",
+    "unplaced": "traduzido, mas no original na página",
     "suspect": "não traduzido, parece prosa", "other": "não traduzido (diagrama, fórmula, rótulo…)",
 }
 KINDS = {"formula": "fórmula", "diagram": "diagrama", "mark": "rótulo", "code": "código", "figure": "figura",
          "header": "cabeçalho", "image": "imagem"}
 
 
-def _state(block, translations: dict, statuses: dict) -> str:
+def _state(block, translations: dict, statuses: dict, unplaced: dict) -> str:
     if block.translatable:
         if statuses.get(block.id) == "kept_source":
             return "kept_source"
+        if block.id in unplaced:
+            return "unplaced"
         if is_notation_only(block.text):
             return "notation"
         return "translated"
@@ -87,12 +90,14 @@ def font_table(doc) -> list[dict]:
 
 
 def write_report(book: Book, translations: dict[str, str], statuses: dict[str, str], reasons: dict[str, str],
-                 path, lang: str, pages=None) -> Path:
+                 path, lang: str, pages=None, unplaced: dict[str, str] | None = None) -> Path:
     """Write the review report of ``book`` to ``path``. ``statuses`` and ``reasons`` come from the job
-    (``JobStore``); ``pages`` limits the report to those pages (1-based)."""
+    (``JobStore``); ``pages`` limits the report to those pages (1-based); ``unplaced`` are the translated blocks
+    the rewritten page keeps in the source language, and why (``layout.write_layout_pdf``)."""
     path = Path(path)
+    unplaced = unplaced or {}
     blocks = [b for b in book.blocks if pages is None or b.page in pages]
-    states = {b.id: _state(b, translations, statuses) for b in blocks}
+    states = {b.id: _state(b, translations, statuses, unplaced) for b in blocks}
     count = Counter(states.values())
     doc = pymupdf.open(book.source)
 
@@ -102,7 +107,7 @@ def write_report(book: Book, translations: dict[str, str], statuses: dict[str, s
            f" · {html.escape(Path(book.source).name)}</p>"]
 
     out.append("<h2>Resumo</h2><table class='sum'>")
-    for state in ("translated", "notation", "kept_source", "suspect", "other"):
+    for state in ("translated", "notation", "kept_source", "unplaced", "suspect", "other"):
         out.append(f"<tr><td><span class='dot' style='background:{COLOURS[state]}'></span>{LABELS[state]}</td>"
                    f"<td class='n'>{count.get(state, 0)}</td></tr>")
     out.append("</table>")
@@ -135,6 +140,17 @@ def write_report(book: Book, translations: dict[str, str], statuses: dict[str, s
     else:
         out.append("<p class='note'>Nenhum.</p>")
 
+    off_page = [b for b in blocks if states[b.id] == "unplaced"]
+    if off_page:  # only the PDF in the original layout has them
+        out.append(f"<h2>Traduzidos, mas no original na página ({len(off_page)})</h2>"
+                   "<p class='note'>O PDF com o leiaute original deixa estes blocos como estão; o EPUB e o PDF "
+                   "refeito (--reflow) trazem a tradução.</p>"
+                   "<table><tr><th>pág.</th><th>motivo</th><th>texto</th></tr>")
+        for b in off_page:
+            out.append(f"<tr><td>{b.page}</td><td>{html.escape(unplaced[b.id])}</td>"
+                       f"<td>{html.escape(b.text[:400])}</td></tr>")
+        out.append("</table>")
+
     suspect = [b for b in blocks if states[b.id] == "suspect"]
     out.append(f"<h2>Não traduzidos que parecem prosa ({len(suspect)})</h2>")
     if suspect:
@@ -146,7 +162,7 @@ def write_report(book: Book, translations: dict[str, str], statuses: dict[str, s
     else:
         out.append("<p class='note'>Nenhum.</p>")
 
-    to_see = sorted({b.page for b in kept + suspect})
+    to_see = sorted({b.page for b in kept + off_page + suspect})
     out.append(f"<h2>Páginas para olhar ({len(to_see)})</h2>")
     if len(to_see) > PAGES_SHOWN:
         out.append(f"<p class='note'>Mostradas as {PAGES_SHOWN} primeiras.</p>")
