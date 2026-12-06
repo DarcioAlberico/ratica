@@ -411,3 +411,25 @@ def test_erasing_reaches_the_line_end_but_not_text_that_stays():
     assert _to_line_end(box, 10, []).x1 > 202  # a trailing blank and a zero-width mark go with the line
     stays = [pymupdf.Rect(201, 100, 230, 112)]
     assert _to_line_end(box, 10, stays).x1 < 201
+
+
+PROSE = ("Hash tables store key and value pairs. A hash function maps each key to a bucket, so lookups take "
+         "constant time on average, and the table grows when it fills up beyond a chosen share of its buckets, "
+         "which keeps the chains short and the lookups fast.")
+
+
+def test_a_centred_caption_is_translated_on_the_same_middle(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(72, 72, 540, 200), PROSE + " " + PROSE, fontname="tiro", fontsize=11, align=3)
+    page.insert_textbox(pymupdf.Rect(72, 300, 540, 320), "White to move", fontname="tiro", fontsize=11, align=1)
+    doc.save(tmp_path / "src.pdf")
+    book = extract(tmp_path / "src.pdf")
+    caption = next(b for b in book.blocks if b.text == "White to move")
+    assert caption.parts[0].centred
+    assert not next(b for b in book.blocks if b.text.startswith("Hash")).parts[0].centred
+    middle = (caption.parts[0].rect[0] + caption.parts[0].rect[2]) / 2
+    for translation in ("Brancas jogam", "As brancas jogam e ganham material"):  # shorter and longer
+        out = write_layout_pdf(book, {caption.id: translation}, tmp_path / "out.pdf")
+        hit = pymupdf.open(out)[0].search_for(translation)
+        assert hit and abs((hit[0].x0 + hit[-1].x1) / 2 - middle) < 2

@@ -125,3 +125,11 @@ def test_epub_shows_a_diagram_as_its_picture(tmp_path):
         html = "".join(z.read(n).decode() for n in names if n.endswith(".xhtml") and "chap" in n)
     assert any(n.endswith("b1.png") for n in names)
     assert html.count("<img") == 1 and "+oWm" not in html and "a b c d" not in html
+
+
+def test_a_text_the_book_centres_is_centred_in_the_epub():
+    from ratica.docmodel import Part
+    from ratica.render import _block_html
+    caption = Block("b9", "paragraph", "White to move", 1, parts=[Part(page=1, rect=(0, 0, 1, 1), centred=True)])
+    assert _block_html(caption, "Brancas jogam") == '<p class="centre">Brancas jogam</p>'
+    assert _block_html(BOOK.blocks[1], "x") == "<p>x</p>"
