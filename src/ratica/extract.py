@@ -1168,11 +1168,13 @@ DIAGRAM_DPI = 200
 DIAGRAM_REACH = 1.5  # font sizes: board rows and their coordinates within this distance are one diagram
 
 
-def _picture_diagrams(doc, blocks: list[Block]):
+def _picture_diagrams(doc, blocks: list[Block]) -> list[Block]:
     """Give each diagram a picture of itself, for the reflowed books: as text a board is rows of glyphs.
 
-    The rows of a board (often blocks of their own) and the coordinates along its edges become one picture,
-    kept by the first of its blocks in reading order."""
+    The rows of a board (often blocks of their own, or even one block per square) and the coordinates along its
+    edges become one picture and one block: the first of its rows in reading order takes the others in."""
+    order = {id(b): n for n, b in enumerate(blocks)}
+    taken: set[int] = set()
     by_page: dict[int, list[Block]] = {}
     for b in blocks:
         if b.kind in ("diagram", "mark") and b.parts:
@@ -1189,13 +1191,19 @@ def _picture_diagrams(doc, blocks: list[Block]):
             boards.append([rect, [b] + [x for g in near for x in g[1]]])
         for rect, members in boards:
             reach = DIAGRAM_REACH * members[0].parts[0].size
-            for m in (b for b in found if b.kind == "mark"):
-                if (rect + (-reach, -reach, reach, reach)).contains(pymupdf.Rect(m.parts[0].rect)):
-                    rect |= pymupdf.Rect(m.parts[0].rect)
+            marks = [m for m in found if m.kind == "mark" and id(m) not in taken
+                     and (rect + (-reach, -reach, reach, reach)).contains(pymupdf.Rect(m.parts[0].rect))]
+            for m in marks:
+                rect |= pymupdf.Rect(m.parts[0].rect)
             rect = (rect + (-3, -3, 3, 3)) & doc[pno - 1].rect
-            first = min(members, key=blocks.index)
+            first = min(members, key=lambda b: order[id(b)])
             first.image = doc[pno - 1].get_pixmap(clip=rect, dpi=DIAGRAM_DPI).tobytes("png")
             first.image_ext, first.width = "png", round(rect.width)
+            whole = sorted(members + marks, key=lambda b: order[id(b)])
+            first.parts = [p for b in whole for p in b.parts]
+            first.text = "\n".join(b.text for b in whole if b.text)
+            taken |= {id(b) for b in whole if b is not first}
+    return [b for b in blocks if id(b) not in taken]
 
 
 def extract(path) -> Book:
@@ -1257,7 +1265,7 @@ def extract(path) -> Book:
     blocks = _ocr_paragraphs(blocks, scans)
     blocks = _merge(blocks)
     _mark_centred(blocks, page_dicts)
-    _picture_diagrams(doc, blocks)
+    blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
     blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})
 
