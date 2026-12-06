@@ -277,3 +277,21 @@ def test_a_dash_that_wraps_to_the_start_of_a_line_is_no_list_marker():
     assert [m for m, _ in _split_items(listed)] == ["", "–", "–"]
     after_colon = [_cell("Two ideas:", 62, 150), _cell("– a pawn break", 62, 140, 13)]
     assert [m for m, _ in _split_items(after_colon)] == ["", "–"]
+
+
+def test_a_subtitle_set_apart_under_a_title_ending_in_a_colon_is_cut_from_it():
+    """No estudies aperturas: "… da igual tu nivel de juego:" in bold, then, a little further down,
+    "El Gambito Schilling-Kostić." in italics. The colon kept them together and the subtitle was set in bold."""
+    from ratica.extract import _split_styles
+    def line(text, x1, y, font):
+        cell = _cell(text, 72, x1, y, 15, font)
+        cell["spans"][0]["flags"] = 20 if "Bold" in font else 6
+        cell["bbox"] = (72, y, x1, y + 15)
+        return cell
+    title = [line("Gambitos para divertirte que deberías jugar muy pocas veces en tu vida,", 539.7, 523.4, "Serif-Bold"),
+             line("son tan malos que da igual tu nivel de juego:", 355.6, 540.6, "Serif-Bold")]
+    subtitle = line("El Gambito Schilling-Kostić.", 245.6, 563.1, "Serif-Italic")
+    assert [len(p) for p in _split_styles([*title, subtitle])] == [2, 1]
+    # right under it, the colon still leads on: "Answer:" over the answer in another style
+    close = line("El Gambito Schilling-Kostić.", 245.6, 557.8, "Serif-Italic")
+    assert len(_split_styles([*title, close])) == 1

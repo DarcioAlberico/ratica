@@ -361,19 +361,25 @@ def _split_styles(lines: list[dict], shapes=None, measure: float = 0) -> list[li
 
     left = min(l["bbox"][0] for l in lines)
     right = max(l["bbox"][2] for l in lines)
+    spacing = min(b["bbox"][1] - a["bbox"][3] for a, b in pairwise(lines))  # between the block's lines
     pieces = [[lines[0]]]
-    for prev, line in zip(lines, lines[1:]):
+    for prev, line in pairwise(lines):
         size = line["spans"][0]["size"]
         apart = prev["bbox"][2] < right - size or line["bbox"][0] > left + size or _centred_heading(prev, line,
                                                                                                     measure, size)
-        # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win.").
+        # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win."). A colon
+        # does not hold on to a line in capitals set further down: "… da igual tu nivel de juego:" (bold) over
+        # "*El Gambito Schilling-Kostić.*" is a title and its subtitle.
         goes_on = bool(_GOES_ON.search(prev["text"])) or line["text"].lstrip()[:1].islower()
+        if goes_on and prev["text"].rstrip().endswith(":") and line["text"].lstrip()[:1].isupper():
+            goes_on = line["bbox"][1] - prev["bbox"][3] < spacing + SET_APART * size
         if (style(prev) != style(line) and apart and not goes_on) or _size_step(prev, line):
             pieces.append([])
         pieces[-1].append(line)
     return pieces
 
 
+SET_APART = 0.25  # font sizes of extra space between two lines: a new text starts
 SIZE_STEP = 1.25  # lines whose sizes differ this much are different texts ("№ 28" over "Niva, July 1911")
 
 
