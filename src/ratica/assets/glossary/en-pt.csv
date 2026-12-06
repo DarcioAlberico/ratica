@@ -15,6 +15,9 @@ fork,garfo
 skewer,espeto
 discovered attack,ataque descoberto
 discovered check,xeque descoberto
+check (on the king),xeque
+checks (on the king),xeques
+to give check,dar xeque
 double check,xeque duplo
 perpetual check,xeque perpétuo
 battery,bateria
