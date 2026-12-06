@@ -14,6 +14,9 @@ Only then is the original text of the planned blocks removed (images and drawing
 the translations are written with a matching font, size, line spacing and colour. Blocks
 that are not translated, such as code and formulas, are never touched.
 """
+import html
+import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,6 +36,7 @@ INSET = 0.8  # points; keeps the removal from touching neighbouring text
 # beside the translation: the erasing goes this far past the box (in font sizes), short of text that stays.
 TRAIL = 0.35
 GAP = 2.0  # points kept free around other content
+MEASURES, SHORTER = 8, 0.5  # tries, and points taken off the box each time, when MuPDF leaves out lines (_fit)
 BODY_KINDS = {"paragraph", "item"}
 
 
@@ -53,8 +57,11 @@ def split_for_parts(text: str, parts: list[Part]) -> list[str]:
 
 
 def _leading(part: Part) -> float:
-    """The original line spacing, from the box height and line count."""
-    if part.lines > 1:
+    """The original line spacing: from the first line to the last, or else from the box height and line count
+    (which comes out tighter: the last line's box ends at the foot of its letters, short of a line's spacing)."""
+    if part.lines > 1 and len(part.boxes) == part.lines:
+        leading = (part.boxes[-1][1] - part.boxes[0][1]) / (part.lines - 1)
+    elif part.lines > 1:
         leading = (part.rect[3] - part.rect[1]) / part.lines
     else:
         leading = part.size * 1.2
@@ -78,20 +85,42 @@ _fonts = pymupdf.Archive()
 _fonts.add(figurines.font_bytes(), figurines.FONT_FILE)
 
 
-def _needed_scale(body: str, css: str, rect: pymupdf.Rect) -> float:
-    """How much the text must shrink to fit ``rect`` (1.0 = not at all).
+def _chars(text: str) -> int:
+    """Letters and signs, not spaces; the PDF's text has its ligatures ("ﬁ") taken apart again."""
+    return len("".join(unicodedata.normalize("NFKC", text).split()))
 
-    Measured by writing on a throwaway page with the very call used for the real page;
-    Story.fit_scale over-estimates the height of short texts.
+
+def _fit(body: str, css: str, rect: pymupdf.Rect) -> tuple[float, pymupdf.Rect]:
+    """How much the text must shrink to fit ``rect`` (1.0 = not at all, 0.0 = it does not fit), and the box to
+    write it in.
+
+    Measured by writing on a throwaway page with the very call used for the real page; Story.fit_scale
+    over-estimates the height of short texts. Now and then MuPDF reports a fit and leaves out the last lines (a
+    box about one line and 1 pt tall): every letter is checked, and the box is made a little shorter until all
+    of them are written.
     """
-    if rect.is_empty:
-        return 0.0
-    page = _scratch.new_page(width=rect.x1 + 10, height=rect.y1 + 10)
-    try:
-        spare, scale = page.insert_htmlbox(rect, body, css=css, scale_low=0, archive=_fonts)
-    finally:
-        _scratch.delete_page(-1)
-    return scale if spare >= 0 else 0.0
+    want = _chars(html.unescape(re.sub(r"<[^>]+>", "", body)))
+    rect = pymupdf.Rect(rect)
+    for _ in range(MEASURES):
+        if rect.is_empty or rect.height < 1:
+            break
+        page = _scratch.new_page(width=rect.x1 + 10, height=rect.y1 + 10)
+        try:
+            spare, scale = page.insert_htmlbox(rect, body, css=css, scale_low=0, archive=_fonts)
+            whole = _chars(page.get_text()) >= want
+        finally:
+            _scratch.delete_page(-1)
+        if spare < 0:
+            break
+        if whole:
+            return scale, rect
+        rect.y1 -= SHORTER
+    return 0.0, rect
+
+
+def _needed_scale(body: str, css: str, rect: pymupdf.Rect) -> float:
+    """How much the text must shrink to fit ``rect`` (1.0 = not at all)."""
+    return _fit(body, css, rect)[0]
 
 
 _baselines: dict[str, float] = {}
@@ -243,6 +272,14 @@ def _inline_labels(items):
     return labels, items
 
 
+def _own_box(part: Part) -> pymupdf.Rect:
+    """The box the text had, as tall as its lines at their spacing. The box of a single line ends at the foot of
+    its letters, short of the line spacing the translation is set with: the text would shrink to fit only that."""
+    box = pymupdf.Rect(part.rect) + (0, 0, 1, 2)  # a little air below: line heights differ between fonts
+    box.y1 = max(box.y1, part.rect[1] + part.lines * _leading(part) + 1)
+    return box
+
+
 def _min_scale(block: Block) -> float:
     return LABEL_MIN_SCALE if len(block.text.split()) <= 3 else MIN_SCALE
 
@@ -259,7 +296,7 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
         if i in labels:  # written whole on its line; the text beside it moves over
             plans.append(Placement(part, block, body, labels[i], 1.0))
             continue
-        own = pymupdf.Rect(part.rect) + (0, 0, 1, 2)  # a little air below: line heights differ between fonts
+        own = _own_box(part)
         css = _css(part, block)
         need = _needed_scale(body, css, own)
         rect = own
@@ -279,13 +316,18 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
                 need, rect, align = left_need, left, "right"
         plans.append(Placement(part, block, body, rect, need, align))
 
-    # One size for all paragraphs of the same style on the page (down to EVEN_SCALE_FLOOR).
+    # One size for all paragraphs of the same style on the page (down to EVEN_SCALE_FLOOR). A one-line paragraph
+    # takes the same size but does not set it; the lines of a list stay as they are.
     groups = defaultdict(list)
-    for p in plans:
-        if p.block.kind in BODY_KINDS and p.part.lines >= 2 and p.scale >= MIN_SCALE:  # lines of a list stay
+    for i, p in enumerate(plans):
+        apart = p.part.lines == 1 and (p.block.kind != "paragraph" or i in labels)  # a line of a list, a label
+        if p.block.kind in BODY_KINDS and p.scale >= MIN_SCALE and not apart:
             groups[(round(p.part.size, 1), p.part.serif, p.part.bold)].append(p)
     for members in groups.values():
-        even = max(EVEN_SCALE_FLOOR, min(p.scale for p in members))
+        paragraphs = [p.scale for p in members if p.part.lines >= 2]
+        if not paragraphs:
+            continue
+        even = max(EVEN_SCALE_FLOOR, min(paragraphs))
         for p in members:
             p.scale = min(p.scale, even)
     return [p for p in plans if p.scale >= _min_scale(p.block)]
@@ -348,7 +390,8 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
             css = _css(p.part, p.block, p.scale, p.align)
             # Put the first line on the original baseline (fonts differ in how high they sit in their box).
             dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
-            page.insert_htmlbox(p.rect + (0, dy, 0, dy), p.body, css=css, scale_low=0, archive=_fonts)
+            _, box = _fit(p.body, css, p.rect + (0, dy, 0, dy))
+            page.insert_htmlbox(box, p.body, css=css, scale_low=0, archive=_fonts)
 
     doc.set_metadata({**doc.metadata, "producer": "Ratica"})
     doc.save(path, garbage=3, deflate=True)
