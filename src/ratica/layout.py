@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import figurines
+from . import figurines, glyph_images
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import Block, Book, Part
 
@@ -338,6 +338,22 @@ OVERLAPS = "sobrepõe um texto que fica como está"
 TOO_SMALL = "não cabe no lugar sem ficar pequena demais"
 
 
+def _sign_pictures(page, erased: list[pymupdf.Rect], known: dict) -> list[tuple[bool, pymupdf.Rect]]:
+    """The figurines and signs drawn as pictures inside the lines being rewritten (see ``glyph_images``): the
+    text read them as characters, so the translation carries them, and the pictures must go. Each with
+    whether no other picture lies under it."""
+    glyphs = [g for g in glyph_images.glyphs_in(page.get_text("dict"), known)
+              if any(box.contains(g.rect.tl + (g.rect.br - g.rect.tl) / 2) for box in erased)]
+    if not glyphs:
+        return []
+    others = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+    found = []
+    for g in glyphs:
+        inner = g.picture + (1, 1, -1, -1)  # touching its neighbour's edge is not lying under it
+        found.append((sum(1 for o in others if o.intersects(inner)) <= 1, inner))
+    return found
+
+
 def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: dict[str, str] | None = None) -> Path:
     """``unplaced``, when given, receives the translated blocks the page keeps in the source language, with the
     reason (``OVERLAPS``, ``TOO_SMALL``)."""
@@ -374,6 +390,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                 piece = f"{b.marker} {piece}"
             per_page[part.page].append((part, piece, b))
 
+    known = {}
     for pno, items in per_page.items():
         page = doc[pno - 1]
         plans = _plan_page(page, items, untouched[pno])
@@ -381,11 +398,22 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
         for part, _, b in items:
             if id(part) not in placed:
                 unplaced.setdefault(b.id, TOO_SMALL)
+        erased = []
         for p in plans:
             for box in _boxes(p.part):  # line by line: a label the text wraps under stays
                 box = _to_line_end(box, p.part.size, untouched[pno])
                 page.add_redact_annot(box + (0, INSET, 0, -INSET), fill=False)
+                erased.append(box)
+        pictures = _sign_pictures(page, erased, known)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+        if pictures:
+            for alone, rect in pictures:
+                page.add_redact_annot(rect, fill=False)
+            # A picture with nothing else under it goes; over another picture (a page drawn as one), only its
+            # pixels do.
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE if all(a for a, _ in pictures)
+                                  else pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_NONE, text=pymupdf.PDF_REDACT_TEXT_NONE)
         for p in plans:
             css = _css(p.part, p.block, p.scale, p.align)
             # Put the first line on the original baseline (fonts differ in how high they sit in their box).

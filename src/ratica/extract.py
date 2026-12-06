@@ -16,7 +16,7 @@ from statistics import median
 
 import pymupdf
 
-from . import chessfonts, notation, scanned
+from . import chessfonts, glyph_images, notation, scanned
 from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -777,7 +777,7 @@ def drop_accents(spans: list[dict]) -> list[dict]:
     kept = []
     for i, s in enumerate(spans):
         mark = s["text"].strip()
-        if len(mark) == 1 and not mark.isalnum():
+        if len(mark) == 1 and not mark.isalnum() and not s.get("glyph"):
             x0, x1 = s["bbox"][0], s["bbox"][2]
             width = max(x1 - x0, 0.1)
             over = [min(x1, n["bbox"][2]) - max(x0, n["bbox"][0]) for n in (spans[i - 1:i] + spans[i + 1:i + 2])
@@ -1231,6 +1231,9 @@ def extract(path) -> Book:
     path = Path(path)
     doc = pymupdf.open(path)
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
+    known = {}  # figurines and signs drawn as pictures inside the text become characters again
+    for content in page_dicts:
+        glyph_images.put_in_lines(content, glyph_images.glyphs_in(content, known))
     all_spans = [(s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
                  for l in b.get("lines", []) for s in l["spans"]]
     # Figurine fonts hold few letters, but they set chess notation, not mathematics.

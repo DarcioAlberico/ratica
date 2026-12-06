@@ -100,3 +100,10 @@ def test_a_game_is_a_partida():
     from ratica.engine import glossary
     assert dict(glossary("en", "pt"))["game (one played between two players)"] == "partida"
     assert any(b == "partida" for a, b in glossary("es", "pt"))
+
+
+def test_a_check_is_a_xeque_not_a_cheque():
+    """"useless checks" came out "cheques inúteis": a "cheque" is paid at a bank."""
+    from ratica.engine import glossary
+    terms = dict(glossary("en", "pt"))
+    assert terms["check (on the king)"] == "xeque" and terms["checks (on the king)"] == "xeques"
