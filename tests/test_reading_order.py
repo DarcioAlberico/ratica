@@ -178,3 +178,33 @@ def test_a_page_without_prose_takes_the_column_of_the_books_pages_on_its_side():
     from ratica.extract import _centred
     assert not _centred(_part((258, 354), size=15), [], [])
     assert _centred(_part((258, 354), size=15), [], COLUMN)
+
+
+def test_a_line_of_the_paragraphs_measure_cut_only_where_the_style_changes_is_prose():
+    """Manual de finales: "… oposición a distancia.  Es bastante sencillo y consiste …" in bold, roman and bold,
+    the word space after the full stop widened by the justification. As cells, the paragraph came out in three
+    pieces, one of them starting mid-line, and did not fit."""
+    from ratica.extract import _cells, _justified_words, _rows
+    lines = [_cell("oposición a distancia. ", 77, 224, 0, 15, "Liberation-Bold"),
+             _cell("Es bastante sencillo y ", 233, 379, 0, 15),
+             _cell("consiste en usar una", 388, 534, 0, 15, "Liberation-Bold"),
+             _cell("maniobra de rodeo para convertir la oposición", 77, 533.3, 17, 15, "Liberation-Bold")]
+    rows = _rows(lines)
+    cells = [_cells(r) for r in rows]
+    assert len(cells[0]) == 2 and _justified_words(cells[0], rows[0], rows, cells)
+    # a label set far from its text stays a cell of its own
+    lines = [_cell("Rook endings ", 77, 160, 0, 15, "Liberation-Bold"), _cell("are the most common ones", 200, 534, 0, 15),
+             _cell("maniobra de rodeo para convertir la oposición", 77, 533.3, 17, 15)]
+    rows = _rows(lines)
+    cells = [_cells(r) for r in rows]
+    assert len(cells[0]) == 2 and not _justified_words(cells[0], rows[0], rows, cells)
+
+
+def test_a_small_first_line_indent_starts_a_paragraph():
+    """No estudies aperturas: paragraphs indented by 0.7 of the font size, set without space between them."""
+    from ratica.extract import _split_indents
+    lines = [_cell("Este gambito se da en la apertura italiana tras", 82.5, 539, 0, 15),
+             _cell("3.Ac4 Cd4!?", 72, 149, 17, 15),
+             _cell("La idea de las negras es muy simple: tentar a", 82.5, 540, 34, 15),
+             _cell("que permite la trampa táctica …Dg5 con amenazas", 72, 539, 51, 15)]
+    assert [len(p) for p in _split_indents(lines)] == [2, 2]

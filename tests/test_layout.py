@@ -433,3 +433,19 @@ def test_a_centred_caption_is_translated_on_the_same_middle(tmp_path):
         out = write_layout_pdf(book, {caption.id: translation}, tmp_path / "out.pdf")
         hit = pymupdf.open(out)[0].search_for(translation)
         assert hit and abs((hit[0].x0 + hit[-1].x1) / 2 - middle) < 2
+
+
+def test_a_translation_does_not_grow_over_moves_that_stay_on_its_line():
+    """Manual de finales: one line of the PDF holds "4. Re8! (rodeo)" and the moves "4… Ra7 5. Re7! Ra8", which
+    stay. The page knows the line as one, so the moves have to be an obstacle of their own."""
+    from ratica import layout
+    from ratica.docmodel import Block, Part
+    page = pymupdf.open().new_page()
+    page.insert_text((87, 100), "4. Re8! (rodeo) 4... Ra7 5. Re7! Ra8 6. Rd6!", fontname="tiro", fontsize=15)
+    own, moves = page.search_for("4. Re8! (rodeo)")[0], page.search_for("4... Ra7 5. Re7! Ra8 6. Rd6!")[0]
+    part = Part(1, tuple(own), size=15, serif=True, boxes=[tuple(own)])
+    text = "4. Re8! (flanqueamento definitivo)"
+    items = [(part, text, Block("b1", "paragraph", text, 1, parts=[part]))]
+    assert layout._plan_page(page, items)[0].rect.x1 > moves.x0  # the line alone: it grows over the moves
+    plans = layout._plan_page(page, items, [moves])
+    assert not plans or plans[0].rect.x1 <= moves.x0

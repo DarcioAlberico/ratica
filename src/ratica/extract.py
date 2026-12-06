@@ -537,7 +537,7 @@ def _is_vertical(line) -> bool:
 LABEL_GAP = 1.5  # a gap wider than this many font sizes separates cells of a row (table, contents, label)
 STYLE_GAP = 0.45  # a narrower gap is enough when the style changes too ("xiv ■ Contents", "Monday  The…")
 WORD_GAP = 0.15  # spans further apart than this many font sizes have a space between them
-INDENT = 0.8  # a first line indented this many font sizes starts a new paragraph
+INDENT = 0.6  # a first line indented this many font sizes starts a new paragraph
 # Text with nothing to translate: symbols, numbers, page references ("A-12", "R-1"), roman page numbers.
 NO_WORDS = re.compile(r"^[\W\d_]*$|^[ivxlc]{1,7}$|^[A-Z]{1,2}[-.]\d+(\.\d+)*$")
 
@@ -617,16 +617,19 @@ SAME_EDGE = 2.0  # points: lines that start and end this close to each other hav
 
 def _justified_words(cells: list[dict], row: dict, rows: list[dict], all_cells: list[list[dict]]) -> bool:
     """A justified line of a paragraph that a PDF stores word by word, the words spread wide ("Another   tempting
-    possibility" over the paragraph's measure): one line of prose, not cells of a table. Its words look alike,
-    stand equally far apart, and the line has the measure of a line of the paragraph that is one cell."""
+    possibility" over the paragraph's measure): one line of prose, not cells of a table. Its words look alike
+    and stand equally far apart, or it was cut only where the style changes, at a word space the justification
+    widened ("… a distancia.  Es bastante sencillo y  consiste …", bold, roman, bold); and the line has the
+    measure of a line of the paragraph that is one cell."""
     if (len(cells) < 2 or any(NO_WORDS.match(c["text"].strip()) for c in cells)
             or _diagram_share(row["spans"]) >= DIAGRAM_SHARE):
         return False
     first = cells[0]["spans"][0]
-    if any(_looks(c["spans"][0]) != _looks(first) for c in cells):
-        return False
     gaps = [b["bbox"][0] - a["bbox"][2] for a, b in pairwise(cells)]
-    if max(gaps) > JUSTIFIED_GAP * first["size"] or max(gaps) - min(gaps) > 0.15 * first["size"]:
+    if any(_looks(c["spans"][0]) != _looks(first) for c in cells):
+        if max(gaps) > LABEL_GAP * first["size"]:
+            return False
+    elif max(gaps) > JUSTIFIED_GAP * first["size"] or max(gaps) - min(gaps) > 0.15 * first["size"]:
         return False
     x0, x1 = row["bbox"][0], row["bbox"][2]
     return any(other is not row and len(c) == 1 and abs(other["bbox"][0] - x0) < SAME_EDGE
