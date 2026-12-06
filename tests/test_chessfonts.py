@@ -133,3 +133,26 @@ def test_a_diagram_gets_one_picture_of_its_board_and_coordinates(tmp_path, monke
     assert len(pictures) == 1 and pictures[0].kind == "diagram" and pictures[0].image[:4] == b"\x89PNG"
     picture = pymupdf.Pixmap(pictures[0].image)
     assert picture.width > 70 * 200 / 72  # the whole board, at least
+
+
+def test_a_board_set_square_by_square_is_one_diagram():
+    # Some books set every square as a text of its own: 64 blocks, with the coordinates along the edges.
+    from ratica.docmodel import Block, Part
+    from ratica.extract import _picture_diagrams
+    doc = pymupdf.open()
+    doc.new_page(width=595, height=842)
+    blocks = [Block("p0", "paragraph", "White to move.", 1, parts=[Part(1, (72, 100, 300, 112), size=11)])]
+    for i, row in enumerate(BOARD):
+        for j, square in enumerate(row):
+            x, y = 80 + 16 * j, 130 + 16 * i
+            blocks.append(Block(f"s{i}{j}", "diagram", square, 1, parts=[Part(1, (x, y, x + 16, y + 16), size=16)]))
+        rank = Part(1, (70, 134 + 16 * i, 76, 142 + 16 * i), size=8)
+        blocks.append(Block(f"r{i}", "mark", str(8 - i), 1, parts=[rank]))
+    blocks.append(Block("p1", "paragraph", "The attack breaks through.", 1,
+                        parts=[Part(1, (72, 290, 300, 302), size=11)]))
+
+    out = _picture_diagrams(doc, blocks)
+    assert [b.id for b in out] == ["p0", "s00", "p1"]
+    board = out[1]
+    assert board.image[:4] == b"\x89PNG" and len(board.parts) == 64 + 8 and board.text.startswith("t\n+\n")
+
