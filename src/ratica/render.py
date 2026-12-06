@@ -13,6 +13,7 @@ from ebooklib import epub
 from . import figurines
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import ONLY_IN_PAGE_LAYOUT, Book
+from .pdfsave import rewrite_compact
 
 PAGE = pymupdf.Rect(0, 0, 504, 684)  # 7 x 9.5 inches, a common technical-book trim
 MARGIN = 54
@@ -113,8 +114,7 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str) -> Path
     doc = pymupdf.open(path)
     doc.set_toc(toc)
     doc.set_metadata({"title": book.title, "producer": "Ratica"})
-    doc.saveIncr()
-    doc.close()
+    rewrite_compact(doc, path)
     return path
 
 

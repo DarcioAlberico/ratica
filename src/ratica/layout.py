@@ -26,6 +26,7 @@ import pymupdf
 from . import figurines, glyph_images
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import Block, Book, Part
+from .pdfsave import save_compact
 
 MIN_SCALE = 0.6  # below this the text would be too small to read: keep the original instead
 LABEL_MIN_SCALE = 0.5  # a short label (table or chart) may get a little smaller than that
@@ -422,6 +423,6 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
             page.insert_htmlbox(box, p.body, css=css, scale_low=0, archive=_fonts)
 
     doc.set_metadata({**doc.metadata, "producer": "Ratica"})
-    doc.save(path, garbage=3, deflate=True)
+    save_compact(doc, path)
     doc.close()
     return path

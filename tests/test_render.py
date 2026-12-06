@@ -1,7 +1,7 @@
 import zipfile
 
 import pymupdf
-from conftest import png_bytes
+from conftest import font_copies, png_bytes
 
 from ratica.docmodel import Block, Book
 from ratica.render import write_epub, write_pdf
@@ -133,3 +133,10 @@ def test_a_text_the_book_centres_is_centred_in_the_epub():
     caption = Block("b9", "paragraph", "White to move", 1, parts=[Part(page=1, rect=(0, 0, 1, 1), centred=True)])
     assert _block_html(caption, "Brancas jogam") == '<p class="centre">Brancas jogam</p>'
     assert _block_html(BOOK.blocks[1], "x") == "<p>x</p>"
+
+
+def test_reflowed_pdf_embeds_only_the_letters_it_uses(tmp_path):
+    out = write_pdf(BOOK, TR, tmp_path / "out.pdf", lang="tr")
+    assert all(n == 1 for n in font_copies(out).values())
+    assert out.stat().st_size < 150_000  # the whole fonts made it 1.4 MB
+    assert len(pymupdf.open(out).get_toc()) == 2
