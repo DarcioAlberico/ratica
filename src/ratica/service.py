@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from . import hardware, install, paths
+from . import boardfonts, hardware, install, paths
 from .docmodel import Book
 from .engine import Engine, EngineConfig, make_translator
 from .extract import extract
@@ -142,13 +142,18 @@ def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
 
 def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None, source: str = "en",
                   server_url: str | None = None, keep_terms=(), on_progress=None, should_stop=None,
-                  reflow_pdf: bool = False, notation_style: str = "original") -> dict:
+                  reflow_pdf: bool = False, notation_style: str = "original", diagram_font: str = "") -> dict:
     """Translate one PDF. Returns {"finished", "pdf", "epub", "seconds"}; paused jobs resume on the next call.
 
     The PDF keeps the original page layout unless ``reflow_pdf`` asks for a newly typeset book;
     the EPUB is always reflowed. ``notation_style`` writes the moves' pieces as in the book ("original"), in the
     target language's letters ("letters") or as figurines ("figurine"); see ``notation.localise``.
+    ``diagram_font`` (a font name such as "merida", or a font file) sets the diagrams whose position is known in
+    that diagram font in the EPUB and the reflowed PDF, instead of as pictures; see ``boardfonts``.
     """
+    board = boardfonts.find(diagram_font) if diagram_font else None
+    if diagram_font and board is None:
+        raise ValueError(f"diagram font not found: {diagram_font}")
     pdf = Path(pdf)
     out_dir = Path(out_dir) if out_dir else pdf.parent
     work = work_dir(pdf, out_dir, lang)
@@ -180,10 +185,10 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         pdf_out = out_dir / f"{pdf.stem}.{lang}.pdf"
         unplaced: dict[str, str] = {}
         if reflow_pdf or book.scanned:  # a scan's words are pixels: writing over them would leave them there
-            result["pdf"] = write_pdf(book, translations, pdf_out, lang=lang)
+            result["pdf"] = write_pdf(book, translations, pdf_out, lang=lang, board=board)
         else:
             result["pdf"] = write_layout_pdf(book, translations, pdf_out, unplaced)
-        result["epub"] = write_epub(book, translations, out_dir / f"{pdf.stem}.{lang}.epub", lang=lang)
+        result["epub"] = write_epub(book, translations, out_dir / f"{pdf.stem}.{lang}.epub", lang=lang, board=board)
         result["report"] = write_report(book, translations, store.statuses(), store.reasons(),
                                         out_dir / f"{pdf.stem}.{lang}.review.html", lang, unplaced=unplaced)
     return result

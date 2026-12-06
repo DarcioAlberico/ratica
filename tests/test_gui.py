@@ -144,12 +144,35 @@ def test_a_chess_book_offers_the_notation_and_passes_it_on(qtbot, ready, tmp_pat
     assert w.open_review_button.isEnabled()
 
 
+def test_a_chess_book_offers_the_diagram_fonts_found_and_passes_the_choice_on(qtbot, ready, tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_translate(pdf, lang, settings, **kw):
+        seen.update(kw)
+        return {"finished": True, "pdf": tmp_path / "x.pdf", "epub": tmp_path / "x.epub", "seconds": 1,
+                "report": tmp_path / "x.review.html"}
+
+    monkeypatch.setattr(gui, "translate_pdf", fake_translate)
+    monkeypatch.setattr(gui.QSettings, "setValue", lambda *a: None)
+    monkeypatch.setattr(gui.boardfonts, "installed", lambda: {"Chess Merida": tmp_path / "m.ttf"})
+    w = gui.MainWindow(server_url="http://127.0.0.1:1")
+    qtbot.addWidget(w)
+    w.open_pdf(_chess_pdf(tmp_path / "chess.pdf"))
+    assert w.diagrams.isVisibleTo(w) and w.diagrams.count() == 2
+    w.set_target("pt")
+    w.set_diagrams("Chess Merida")
+    w.pdf_kind.setCurrentIndex(w.pdf_kind.findData("reflow"))
+    with qtbot.waitSignal(w.job_done, timeout=10000):
+        w.start_button.click()
+    assert seen["diagram_font"] == "Chess Merida" and seen["reflow_pdf"] is True
+
+
 def test_a_book_without_chess_has_no_notation_choice(qtbot, ready, book_pdf):
     w = gui.MainWindow()
     qtbot.addWidget(w)
     w.open_pdf(book_pdf)
-    assert not w.notation.isVisibleTo(w)
-    assert w.notation_style() == "original"
+    assert not w.notation.isVisibleTo(w) and not w.diagrams.isVisibleTo(w)
+    assert w.notation_style() == "original" and w.diagram_font() == ""
 
 
 def test_a_pdf_without_text_says_so_and_its_warnings_show(qtbot, ready, tmp_path):

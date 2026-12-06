@@ -10,7 +10,7 @@ from pathlib import Path
 import pymupdf
 from ebooklib import epub
 
-from . import figurines
+from . import boardfonts, figurines
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import ONLY_IN_PAGE_LAYOUT, Book
 from .pdfsave import rewrite_compact
@@ -40,6 +40,34 @@ pre { font-family: mono; font-size: 8.5pt; line-height: 1.3; background-color: #
 CONTENT_WIDTH = PAGE.width - 2 * MARGIN
 
 
+BOARD_FAMILY = "board"
+BOARD_LINES = 10  # a board in a diagram font: 8 ranks between the top and bottom edges of its frame
+
+
+def _board_css(font, url_dir: str = "") -> str:
+    return (f"@font-face {{ font-family: {BOARD_FAMILY}; src: url({url_dir}{font.file_name}); }}\n"
+            f"p.board {{ font-family: {BOARD_FAMILY}; line-height: 1; white-space: pre; text-align: center; "
+            f"margin: 4pt 0 10pt 0; text-indent: 0; }}\n"
+            "p.board-label { font-weight: bold; text-align: center; margin: 8pt 0 0 0; text-indent: 0; }\n")
+
+
+def _as_board(block, font) -> bool:
+    """A diagram drawn in the diagram font ``font`` rather than as its picture."""
+    return font is not None and block.kind == "diagram" and bool(block.fen)
+
+
+def _board_html(block, font, size: str) -> str:
+    rows = "<br/>".join(html.escape(row, quote=False) for row in boardfonts.rows(block.fen, font.coordinates))
+    label = f'<p class="board-label">{html.escape(block.board_label)}</p>' if block.board_label else ""
+    return f'{label}<p class="board" style="font-size: {size}" role="img" aria-label="{block.fen}">{rows}</p>'
+
+
+def _board_size(block, unit: str) -> str:
+    """As wide as the book prints it (at most the text width): the frame is ten characters across."""
+    width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
+    return f"{width / BOARD_LINES:.1f}pt" if unit == "pt" else f"{width / BOARD_LINES / 10.5:.2f}em"
+
+
 def _image_name(block) -> str:
     return f"{block.id}.{block.image_ext or 'png'}"
 
@@ -49,7 +77,9 @@ def _is_picture(block) -> bool:
     return block.kind == "image" or (block.kind == "diagram" and bool(block.image))
 
 
-def _block_html(block, text: str, image_dir: str = "") -> str:
+def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "pt") -> str:
+    if _as_board(block, board):
+        return _board_html(block, board, _board_size(block, unit))
     if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
@@ -65,27 +95,42 @@ def _block_html(block, text: str, image_dir: str = "") -> str:
     return f'<p class="centre">{t}</p>' if centred else f"<p>{t}</p>"
 
 
-def _reflowable(book: Book):
+def _reflowable(book: Book, board=None):
     """Blocks that belong in a reflowed book: not running headers or text inside figures; a diagram as its
-    picture."""
-    return [b for b in book.blocks if b.kind not in ONLY_IN_PAGE_LAYOUT or _is_picture(b)]
+    picture, or in the diagram font ``board`` when its position is known."""
+    return [b for b in book.blocks if b.kind not in ONLY_IN_PAGE_LAYOUT or _is_picture(b) or _as_board(b, board)]
+
+
+def _used(book: Book, board):
+    """``board`` if some diagram of the book is drawn in it, else None: a font nobody uses stays out of the file."""
+    return board if board is not None and any(_as_board(b, board) for b in book.blocks) else None
+
+
+def _pictures(book: Book, board=None):
+    """The blocks whose picture goes into the reflowed book."""
+    return [b for b in book.blocks if _is_picture(b) and not _as_board(b, board)]
 
 
 def _text(block, translations) -> str:
     return translations.get(block.id, block.text)
 
 
-def write_pdf(book: Book, translations: dict[str, str], path, lang: str) -> Path:
-    path = Path(path)
+def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=None) -> Path:
+    """The reflowed PDF. ``board`` (a ``boardfonts.BoardFont``) sets the diagrams whose position is known in
+    that diagram font instead of as pictures."""
+    path, board = Path(path), _used(book, board)
     archive = pymupdf.Archive()
     for fname, font in FONTS.items():
         archive.add(pymupdf.Font(font).buffer, fname)
     archive.add(figurines.font_bytes(), figurines.FONT_FILE)
-    for b in book.blocks:
-        if _is_picture(b):
-            archive.add(b.image, _image_name(b))
-    body = "".join(_block_html(b, _text(b, translations)) for b in _reflowable(book))
-    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=CSS + figurines.CSS + MOVE_CSS, archive=archive)
+    css = CSS + figurines.CSS + MOVE_CSS
+    if board is not None:
+        archive.add(board.data, board.file_name)
+        css += _board_css(board)
+    for b in _pictures(book, board):
+        archive.add(b.image, _image_name(b))
+    body = "".join(_block_html(b, _text(b, translations), board=board) for b in _reflowable(book, board))
+    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=css, archive=archive)
 
     headings = []
 
@@ -118,8 +163,10 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str) -> Path
     return path
 
 
-def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Path:
-    path = Path(path)
+def write_epub(book: Book, translations: dict[str, str], path, lang: str, board=None) -> Path:
+    """The EPUB. ``board`` (a ``boardfonts.BoardFont``) sets the diagrams whose position is known in that
+    diagram font, embedded once, instead of as pictures."""
+    path, board = Path(path), _used(book, board)
     ebook = epub.EpubBook()
     ebook.set_identifier(f"ratica-{Path(book.source).stem}-{lang}")
     ebook.set_title(book.title)
@@ -127,7 +174,7 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Pat
 
     # One chapter per top-level heading; anything before the first heading opens the book.
     chapters, current = [], None
-    for b in _reflowable(book):
+    for b in _reflowable(book, board):
         if current is None or (b.kind == "heading" and b.level == 1 and current["blocks"]):
             current = {"title": None, "blocks": []}
             chapters.append(current)
@@ -139,20 +186,24 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Pat
                           content="pre { white-space: pre-wrap; font-family: monospace; } "
                                   ".centre { text-align: center; } p.item.centre { margin-left: 0; text-indent: 0; } "
                                   + MOVE_CSS + " "
-                                  + figurines.CSS.replace("url(", "url(../fonts/"))
+                                  + figurines.CSS.replace("url(", "url(../fonts/")
+                                  + (_board_css(board, "../fonts/") if board is not None else ""))
     ebook.add_item(style)
+    if board is not None:
+        ebook.add_item(epub.EpubItem(uid="board-font", file_name=f"fonts/{board.file_name}",
+                                     media_type="font/ttf", content=board.data))
     ebook.add_item(epub.EpubItem(uid="figurines", file_name=f"fonts/{figurines.FONT_FILE}",
                                  media_type="font/otf", content=figurines.font_bytes()))
-    for b in book.blocks:
-        if _is_picture(b):
-            ext = b.image_ext or "png"
-            ebook.add_item(epub.EpubImage(uid=f"img-{b.id}", file_name=f"images/{_image_name(b)}",
-                                          media_type=f"image/{'jpeg' if ext in ('jpg', 'jpeg') else ext}",
-                                          content=b.image))
+    for b in _pictures(book, board):
+        ext = b.image_ext or "png"
+        ebook.add_item(epub.EpubImage(uid=f"img-{b.id}", file_name=f"images/{_image_name(b)}",
+                                      media_type=f"image/{'jpeg' if ext in ('jpg', 'jpeg') else ext}",
+                                      content=b.image))
     items = []
     for n, ch in enumerate(chapters, start=1):
         item = epub.EpubHtml(title=ch["title"] or book.title, file_name=f"chap_{n:03d}.xhtml", lang=lang)
-        item.content = "".join(_block_html(b, _text(b, translations), image_dir="images/") for b in ch["blocks"])
+        item.content = "".join(_block_html(b, _text(b, translations), image_dir="images/", board=board, unit="em")
+                               for b in ch["blocks"])
         item.add_item(style)
         ebook.add_item(item)
         items.append(item)

@@ -3,6 +3,7 @@
     ratica setup                      download the engine and model, run the speed test
     ratica translate book.pdf --to tr translate (sets itself up on first use)
     ratica info                       hardware and settings, for bug reports
+    ratica fonts                      the chess diagram fonts found on this computer
 
 Work is saved as it goes, so running the same translate command again continues where it stopped.
 """
@@ -12,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, hardware, lifeline, paths
+from . import __version__, boardfonts, hardware, lifeline, paths
 from .detect import detect_language
 from .engine import language_name
 from .extract import extract
@@ -75,10 +76,25 @@ def info_command(a) -> int:
     return 0
 
 
+def fonts_command(a) -> int:
+    found = boardfonts.installed()
+    if not found:
+        print("No chess diagram font found. Install one (Chess Merida, for example) or give a font file with "
+              "--diagram-font.")
+        return 0
+    for name, path in found.items():
+        print(f"{name}  ({path})")
+    return 0
+
+
 def translate_command(a) -> int:
     pdf = Path(a.pdf)
     if not pdf.exists():
         _err(f"error: {pdf} not found")
+        return 2
+    if a.diagram_font and boardfonts.find(a.diagram_font) is None:
+        names = ", ".join(boardfonts.installed()) or "none installed"
+        _err(f"error: no chess diagram font '{a.diagram_font}' (found: {names})")
         return 2
     keep = [t.strip() for t in a.keep.split(",")] if a.keep else []
     book = extract(pdf)
@@ -106,7 +122,7 @@ def translate_command(a) -> int:
 
     result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
                            keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
-                           notation_style=a.notation)
+                           notation_style=a.notation, diagram_font=a.diagram_font or "")
     _err("")
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     if result.get("report"):
@@ -121,6 +137,7 @@ def main(argv=None) -> int:
 
     sub.add_parser("setup", help="download the engine and model and measure this computer's speed")
     sub.add_parser("info", help="show hardware and settings (useful for bug reports)")
+    sub.add_parser("fonts", help="list the chess diagram fonts found on this computer")
 
     t = sub.add_parser("translate", help="translate a PDF into PDF + EPUB")
     t.add_argument("pdf")
@@ -134,6 +151,10 @@ def main(argv=None) -> int:
     t.add_argument("--notation", choices=NOTATION_STYLES, default="original",
                    help="chess books: write the pieces of the moves as in the book (default), in the target "
                         "language's letters (Nf3 -> Cf3) or as figurines (Nf3 -> ♘f3)")
+    t.add_argument("--diagram-font", metavar="FONT",
+                   help="chess books: in the EPUB and the reflowed PDF, set the diagrams in this diagram font "
+                        "(merida, leipzig… or a .ttf file) instead of pictures: the files get much smaller. "
+                        "`ratica fonts` lists the fonts found")
     adv = t.add_argument_group("advanced: use your own engine")
     adv.add_argument("--server-url", help="URL of a running llama-server")
     adv.add_argument("--llama-server", help="path to a llama-server executable")
@@ -143,7 +164,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.command in ("setup", "translate"):
         lifeline.kill_orphans(paths.engines_dir())  # engines left behind by an earlier crash
-    return {"setup": setup_command, "info": info_command, "translate": translate_command}[a.command](a)
+    return {"setup": setup_command, "info": info_command, "fonts": fonts_command,
+            "translate": translate_command}[a.command](a)
 
 
 if __name__ == "__main__":
