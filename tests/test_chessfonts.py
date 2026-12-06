@@ -133,6 +133,20 @@ def test_a_diagram_gets_one_picture_of_its_board_and_coordinates(tmp_path, monke
     assert len(pictures) == 1 and pictures[0].kind == "diagram" and pictures[0].image[:4] == b"\x89PNG"
     picture = pymupdf.Pixmap(pictures[0].image)
     assert picture.width > 70 * 200 / 72  # the whole board, at least
+    assert picture.n == 1  # a black and white board is saved in gray: half the size in the EPUB
+
+
+def test_a_diagram_with_color_keeps_its_color(tmp_path, monkeypatch):
+    monkeypatch.setattr(chessfonts, "DIAGRAM_NAME", re.compile("times"))
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for i, row in enumerate(BOARD):
+        page.insert_text((72, 150 + 14 * i), row, fontname="tiro", fontsize=14)
+    page.draw_line((80, 240), (150, 160), color=(0.85, 0.1, 0.1), width=1.5)  # a red arrow over the board
+    doc.save(tmp_path / "c.pdf")
+
+    board = next(b for b in extract(tmp_path / "c.pdf").blocks if b.image)
+    assert pymupdf.Pixmap(board.image).n == 3
 
 
 def test_a_board_set_square_by_square_is_one_diagram():
