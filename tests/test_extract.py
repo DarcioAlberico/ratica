@@ -587,3 +587,10 @@ def test_book_words_skip_the_pieces_of_a_broken_word():
     words = book_words([content])
     assert not words["deter"] and not words["ministic"]
     assert words["self-made"] == 1 and words["self"] == 1 and words["rook-and-pawn"] == 1
+
+
+def test_castling_broken_at_the_line_end_is_joined():
+    from ratica.extract import _join_lines
+    assert _join_lines(["13.♘xe4 0-0-", "0 and Black is fine."]) == "13.♘xe4 0-0-0 and Black is fine."
+    assert _join_lines(["12.♗d3 0-", "0-0 wins."]) == "12.♗d3 0-0-0 wins."
+    assert _join_lines(["after 8.0-", "0 White"]) == "after 8.0-0 White"
