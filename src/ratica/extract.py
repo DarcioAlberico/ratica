@@ -16,7 +16,7 @@ from statistics import median
 
 import pymupdf
 
-from . import chessfonts, glyph_images, notation, pictures, scanned
+from . import chessfonts, glyph_images, notation, pictures, positions, scanned
 from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -1306,6 +1306,9 @@ def _picture_diagrams(doc, blocks: list[Block]) -> list[Block]:
             rect = (rect + (-3, -3, 3, 3)) & doc[pno - 1].rect
             first = min(members, key=lambda b: order[id(b)])
             first.image = pictures.png(doc[pno - 1], rect, DIAGRAM_DPI)
+            reading = positions.read(doc[pno - 1], rect)
+            if reading:
+                first.fen, first.board_label = reading
             first.image_ext, first.width = "png", round(rect.width)
             whole = sorted(members + marks, key=lambda b: order[id(b)])
             first.parts = [p for b in whole for p in b.parts]

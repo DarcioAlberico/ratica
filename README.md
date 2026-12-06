@@ -116,6 +116,13 @@ This fork translates chess books without touching a single move.
   without the model. In the app, the same choice is the *Chess moves* row, shown when the book has moves or
   diagrams; the window also shows what was noticed about the PDF (scanned pages, an OCR text layer) and, after the
   translation, opens the review.
+- **Diagrams in a chess font**: `--diagram-font merida` sets the diagrams in the EPUB and in the newly typeset PDF
+  (`--reflow`) as text in that diagram font instead of pictures: about 300 bytes a diagram instead of 30–70 KB, and
+  sharp at any size. Ratica uses the diagram fonts installed on the computer (Chess Merida, Leipzig, Cases, Kingdom
+  and the others of Marroquin's layout; `ratica fonts` lists them) or a font file given by path; it does not ship
+  them. It works for the diagrams the book itself sets in a font (Chess Merida, SkakNew, New In Chess layouts),
+  whose position is read square by square and kept only when every square has its board color; a diagram that is a
+  picture in the book stays a picture. In the app, these are the *Diagrams* and *PDF* rows.
 - **Scanned books**: make a text layer first with
   [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
   (`cvoff-texto-pesquisavel book.pdf --piso 0`). Ratica reads it, takes the diagrams' positions from it, and writes
@@ -127,6 +134,8 @@ This fork translates chess books without touching a single move.
 ```
 ratica translate book.pdf --to pt                       # moves as in the book
 ratica translate book.pdf --to pt --notation figurine   # moves with figurines
+ratica translate book.pdf --to pt --reflow --diagram-font merida   # small EPUB and PDF, diagrams in Chess Merida
+ratica fonts                                            # the chess diagram fonts found on this computer
 ```
 
 ## How fast is it?

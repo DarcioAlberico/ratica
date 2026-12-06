@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGr
                                QLineEdit,
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
-from . import __version__, lifeline, notation, paths
+from . import __version__, boardfonts, lifeline, notation, paths
 from .detect import detect_language
 from .engine import LANGUAGES
 from .extract import extract
@@ -26,6 +26,8 @@ ISSUES_URL = "https://github.com/kaanncavdar/ratica/issues"
 NOTATION_CHOICES = (("original", "As in the book"), ("letters", "Letters of the target language (Nf3 → Cf3)"),
                     ("figurine", "Figurines (Nf3 → ♘f3)"))
 CHESS_MOVES = 10  # moves a book needs to count as a chess book
+PICTURES = ""  # the diagram choice that keeps the book's pictures
+PDF_CHOICES = (("layout", "Original page layout"), ("reflow", "New pages, typeset again (smaller with a diagram font)"))
 
 
 def is_chess_book(book) -> bool:
@@ -164,8 +166,22 @@ class MainWindow(QMainWindow):
         self.notation_label = QLabel("Chess moves")
         grid.addWidget(self.notation_label, 3, 0)
         grid.addWidget(self.notation, 3, 1)
-        for w in (self.notation_label, self.notation):
+        self.diagrams = QComboBox()
+        self.diagrams.addItem("Pictures, as in the book", PICTURES)
+        for name in boardfonts.installed():
+            self.diagrams.addItem(f"{name} font (small files)", name)
+        self.diagrams.setToolTip("In the EPUB and the newly typeset PDF, draw the diagrams whose position can be "
+                                 "read with this chess font instead of pictures")
+        self.diagrams_label = QLabel("Diagrams")
+        grid.addWidget(self.diagrams_label, 4, 0)
+        grid.addWidget(self.diagrams, 4, 1)
+        for w in (self.notation_label, self.notation, self.diagrams_label, self.diagrams):
             w.setVisible(False)  # shown for a chess book
+        self.pdf_kind = QComboBox()
+        for code, label in PDF_CHOICES:
+            self.pdf_kind.addItem(label, code)
+        grid.addWidget(QLabel("PDF"), 5, 0)
+        grid.addWidget(self.pdf_kind, 5, 1)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
         outer.addWidget(book_box)
@@ -222,6 +238,9 @@ class MainWindow(QMainWindow):
         self.set_source("en")
         self.set_target(default if default in LANGUAGES and default != "en" else "es")
         self.set_notation(prefs.value("notation", "original"))
+        self.set_diagrams(prefs.value("diagram_font", PICTURES))
+        idx = self.pdf_kind.findData(prefs.value("pdf", "layout"))
+        self.pdf_kind.setCurrentIndex(max(idx, 0))
         self._refresh()
 
     # --- state -------------------------------------------------------------------------------------------------
@@ -251,6 +270,17 @@ class MainWindow(QMainWindow):
         idx = self.notation.findData(code)
         if idx >= 0:
             self.notation.setCurrentIndex(idx)
+
+    def diagram_font(self) -> str:
+        return self.diagrams.currentData() if self.diagrams.isVisibleTo(self) else PICTURES
+
+    def set_diagrams(self, name: str):
+        idx = self.diagrams.findData(name)
+        if idx >= 0:
+            self.diagrams.setCurrentIndex(idx)
+
+    def reflow(self) -> bool:
+        return self.pdf_kind.currentData() == "reflow"
 
     def _done_ids(self) -> set[str]:
         if not self.pdf:
@@ -322,7 +352,7 @@ class MainWindow(QMainWindow):
         # What the extraction noticed (scanned pages, a text layer from OCR) is the reader's to know too.
         info += "".join(f"<br>⚠ {html.escape(w[:1].upper() + w[1:])}" for w in self.book.warnings)
         self.book_info.setText(info)
-        for w in (self.notation_label, self.notation):
+        for w in (self.notation_label, self.notation, self.diagrams_label, self.diagrams):
             w.setVisible(chess)
         sample = " ".join(b.text for b in self.book.blocks if b.translatable)[:20000]
         detected = detect_language(sample)
@@ -363,8 +393,11 @@ class MainWindow(QMainWindow):
         prefs = QSettings("Ratica", "Ratica")
         prefs.setValue("target", self.target())
         style = self.notation_style()
+        diagram_font, reflow = self.diagram_font(), self.reflow()
         if self.notation.isVisibleTo(self):
             prefs.setValue("notation", style)
+            prefs.setValue("diagram_font", diagram_font)
+        prefs.setValue("pdf", self.pdf_kind.currentData())
         self._run_first = None
         self.progress.setVisible(True)
         self.pause_button.setVisible(True)
@@ -378,7 +411,8 @@ class MainWindow(QMainWindow):
             try:
                 result = translate_pdf(pdf, lang, settings, source=source, server_url=url, keep_terms=keep,
                                        on_progress=lambda d, t: self.bridge.progress.emit(d, t),
-                                       should_stop=lambda: self.pause_requested, notation_style=style)
+                                       should_stop=lambda: self.pause_requested, notation_style=style,
+                                       reflow_pdf=reflow, diagram_font=diagram_font)
                 self.bridge.done.emit(("translate", result))
             except Exception as e:
                 (paths.logs_dir() / "last-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
