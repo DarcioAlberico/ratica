@@ -105,8 +105,8 @@ This fork translates chess books without touching a single move.
   descriptive notation (`P-K4`, `Kt-KB3`, `QxP ch`). A paragraph that is only moves is not sent to the model at all.
 - **Chess fonts are read**: figurine fonts (ChessBase, Quality Chess, SkakNew and others), diagram fonts and the
   New in Chess evaluation signs. Diagrams stay on the page, and become pictures in the EPUB.
-- **The main line stays in bold**, labels such as "Answer:" keep their style, and figurines are set tight against
-  the move number.
+- **The main line stays in bold**, labels such as "Answer:" keep their style, figurines are set tight against
+  the move number, and what the book centres (a diagram's caption, a study's source) stays centred.
 - **Chess terms** come from a glossary (`src/ratica/assets/glossary/`): English → Portuguese and Spanish →
   Portuguese, with the book's own words ("rodeo", "tablas") and the names of the openings ("Gambito de Rey" →
   "Gambito do Rei"); a book in another language gets the English list, whose terms name the meaning. In

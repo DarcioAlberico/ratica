@@ -29,6 +29,8 @@ h2 { font-size: 14pt; margin: 14pt 0 8pt 0; }
 h3, h4, h5, h6 { font-size: 11.5pt; margin: 12pt 0 6pt 0; }
 p { margin: 0 0 7pt 0; }
 p.item { margin: 0 0 4pt 16pt; text-indent: -12pt; }
+.centre { text-align: center; }
+p.item.centre { margin-left: 0; text-indent: 0; }
 pre { font-family: mono; font-size: 8.5pt; line-height: 1.3; background-color: #f3f4f6; padding: 6pt; margin: 0 0 8pt 0;
       white-space: pre-wrap; }
 """
@@ -51,14 +53,15 @@ def _block_html(block, text: str, image_dir: str = "") -> str:
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
     t = text_html(text, block.parts[0].lead if block.parts else "")
+    centred = bool(block.parts) and all(p.centred for p in block.parts)  # as the book sets it
     if block.kind == "heading":
         n = min(max(block.level, 1), 6)
-        return f"<h{n}>{t}</h{n}>"
+        return f'<h{n} class="centre">{t}</h{n}>' if centred else f"<h{n}>{t}</h{n}>"
     if block.kind == "code":
         return f"<pre>{t}</pre>"
     if block.kind == "item":
-        return f'<p class="item">{html.escape(block.marker)} {t}</p>'
-    return f"<p>{t}</p>"
+        return f'<p class="item{" centre" if centred else ""}">{html.escape(block.marker)} {t}</p>'
+    return f'<p class="centre">{t}</p>' if centred else f"<p>{t}</p>"
 
 
 def _reflowable(book: Book):
@@ -133,7 +136,9 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str) -> Pat
         current["blocks"].append(b)
 
     style = epub.EpubItem(uid="style", file_name="style/book.css", media_type="text/css",
-                          content="pre { white-space: pre-wrap; font-family: monospace; } " + MOVE_CSS + " "
+                          content="pre { white-space: pre-wrap; font-family: monospace; } "
+                                  ".centre { text-align: center; } p.item.centre { margin-left: 0; text-indent: 0; } "
+                                  + MOVE_CSS + " "
                                   + figurines.CSS.replace("url(", "url(../fonts/"))
     ebook.add_item(style)
     ebook.add_item(epub.EpubItem(uid="figurines", file_name=f"fonts/{figurines.FONT_FILE}",

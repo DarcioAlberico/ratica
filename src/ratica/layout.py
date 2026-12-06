@@ -64,7 +64,9 @@ def _leading(part: Part) -> float:
 def _css(part: Part, block: Block, scale: float = 1.0, align: str = "") -> str:
     rgb = f"#{part.color:06x}"
     family = "Times" if part.serif else "sans-serif"  # Times sets ~9% narrower than the default serif
-    align = align or ("justify" if block.kind == "paragraph" and part.lines >= 3 and part.justified else "left")
+    if not align:
+        justify = block.kind == "paragraph" and part.lines >= 3 and part.justified
+        align = "center" if part.centred else "justify" if justify else "left"
     return (f"{figurines.CSS} {MOVE_CSS} * {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
             f"line-height: {_leading(part) * scale:.2f}px; color: {rgb}; "
             f"font-weight: {'bold' if part.bold else 'normal'}; font-style: {'italic' if part.italic else 'normal'}; "
@@ -142,10 +144,11 @@ def room_to_the_left(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect
 
 
 def room_for(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect, lines: int = 2,
-             grow_down: bool = True) -> pymupdf.Rect:
+             grow_down: bool = True, centred: bool = False) -> pymupdf.Rect:
     """The largest box that starts at ``rect`` and grows right to its column edge, then down into empty
     space, without touching any other content or leaving a box it sits in. A single line may grow right
-    into any free space, so it stays one line."""
+    into any free space, so it stays one line. A centred text grows as far to the left as to the right, so
+    it keeps its middle."""
     page_area = page_rect.get_area()
     # Shapes that contain the text are its background (a coloured box): stay inside the smallest one.
     containers = [s for s in obs.shapes if s.contains(rect) and s.get_area() < 0.9 * page_area]
@@ -167,13 +170,22 @@ def room_for(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect, lines:
         if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1 and o.x0 >= rect.x1 - 1:
             right = min(right, o.x0 - GAP)
     right = max(right, rect.x1)
+    left = rect.x0
+    if centred:
+        left = limit.x0
+        for o in others:  # nor into something before us
+            if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1 and o.x1 <= rect.x0 + 1:
+                left = max(left, o.x1 + GAP)
+        middle = (rect.x0 + rect.x1) / 2
+        half = max(min(middle - left, right - middle), rect.width / 2)
+        left, right = middle - half, middle + half
     # Down: until the next thing that shares any horizontal space, or the bottom margin.
     bottom = limit.y1
     for o in others:
-        if o.y0 >= rect.y1 - 1 and o.x1 > rect.x0 and o.x0 < right:
+        if o.y0 >= rect.y1 - 1 and o.x1 > left and o.x0 < right:
             bottom = min(bottom, o.y0 - GAP)
     bottom = max(bottom, rect.y1) if grow_down else rect.y1
-    return pymupdf.Rect(rect.x0, rect.y0, right, bottom)
+    return pymupdf.Rect(left, rect.y0, right, bottom)
 
 
 # --- planning and writing ---------------------------------------------------------------------------------------
@@ -250,12 +262,13 @@ def _plan_page(page, items: list[tuple[Part, str, Block]]) -> list[Placement]:
         rect = own
         align = ""
         if need < 0.999 and part.lines == 1:  # a single line: rather stay one line, a little smaller
-            room = room_for(pymupdf.Rect(part.rect), obs, page.rect, 1, grow_down=False) | own
+            room = room_for(pymupdf.Rect(part.rect), obs, page.rect, 1, grow_down=False, centred=part.centred) | own
             need, rect = max((need, rect), (_needed_scale(body, css, room), room), key=lambda c: c[0])
         if need < (ONE_LINE_SCALE if part.lines == 1 else 0.999):  # too long: use free space around it first
-            room = room_for(pymupdf.Rect(part.rect), obs, page.rect, part.lines) | own
+            room = room_for(pymupdf.Rect(part.rect), obs, page.rect, part.lines, centred=part.centred) | own
             need, rect = _needed_scale(body, css, room), room
-        left = room_to_the_left(pymupdf.Rect(part.rect), obs, page.rect) if need < 0.999 and part.lines == 1 else None
+        label = need < 0.999 and part.lines == 1 and not part.centred
+        left = room_to_the_left(pymupdf.Rect(part.rect), obs, page.rect) if label else None
         if left is not None:  # a right-aligned label: grow to the left instead
             left |= own
             left_need = _needed_scale(body, _css(part, block, align="right"), left)

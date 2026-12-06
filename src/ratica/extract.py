@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
+from statistics import median
 
 import pymupdf
 
@@ -363,6 +364,51 @@ def _size_step(prev: dict, line: dict) -> bool:
     one. A line that starts in lower case goes on with the text above it, whatever its size."""
     a, b = _line_size(prev), _line_size(line)
     return bool(a and b) and max(a, b) >= SIZE_STEP * min(a, b) and not line["text"].lstrip()[:1].islower()
+
+
+CENTRED = 0.3  # font sizes: lines whose middles are this close sit on one middle
+COLUMN_MIDDLE = 0.5  # font sizes: a caption is centred on its diagram, a little off its column's middle
+PROSE_LINE_WORDS = 5
+SAME_MIDDLE_LINES = 3  # lines of prose around a text that tell where its column's middle is
+
+
+def _mark_centred(blocks: list[Block], page_dicts) -> None:
+    """Mark the parts the book centres, so the translation is centred on the same middle. A centred text
+    starts away from its column's left edge, ends away from its right one and has its middle on the
+    column's; the column is that of the page's lines of prose around it, or of the book's on pages of the
+    same side when the page has few (a page of studies: "№ 28" / "Niva, July 1911" / "White to move")."""
+    prose = {pno: [(l["bbox"][0], l["bbox"][2]) for b in d["blocks"] if b["type"] == 0 for l in b["lines"]
+                   if len("".join(s["text"] for s in l["spans"]).split()) >= PROSE_LINE_WORDS]
+             for pno, d in enumerate(page_dicts, start=1)}
+    side: dict[int, list] = {0: [], 1: []}
+    for pno, lines in prose.items():
+        side[pno % 2] += lines
+    for b in blocks:
+        for p in b.parts:
+            if p.boxes and _centred(p, prose.get(p.page, []), side[p.page % 2]):
+                p.centred, p.indent = True, 0.0
+
+
+def _centred(part: Part, page_lines, book_lines) -> bool:
+    boxes, size = part.boxes, part.size
+    middles = [(x0 + x1) / 2 for x0, _, x1, _ in boxes]
+    if max(middles) - min(middles) >= CENTRED * size:
+        return False
+    widths = [x1 - x0 for x0, _, x1, _ in boxes]
+    if len(boxes) >= 2 and max(widths) - min(widths) > 2 * size and not (len(boxes) >= 3 and part.justified):
+        return True  # ragged at both ends around one middle
+    middle = sum(middles) / len(middles)
+    for lines in (page_lines, book_lines):
+        around = [(a, z) for a, z in lines if a < middle < z]
+        if len(around) >= SAME_MIDDLE_LINES:
+            break
+    else:
+        return False
+    left, right = median(a for a, _ in around), median(z for _, z in around)
+    x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
+    if sum(abs(a - x0) < 1 for a, _ in around) >= 2:  # it starts where the column's paragraphs are indented
+        return False
+    return x0 > left + size and x1 < right - size and abs(middle - (left + right) / 2) < COLUMN_MIDDLE * size
 
 
 HEADING_MEASURE = 0.8  # a line narrower than this share of the page's usual line is short
@@ -1173,6 +1219,7 @@ def extract(path) -> Book:
     blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
     blocks = _ocr_paragraphs(blocks, scans)
     blocks = _merge(blocks)
+    _mark_centred(blocks, page_dicts)
     _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
     blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})

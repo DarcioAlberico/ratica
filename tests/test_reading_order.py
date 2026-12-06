@@ -144,3 +144,37 @@ def test_a_heading_in_large_type_over_a_smaller_line_is_cut_from_it():
     drop["spans"].append({**drop["spans"][0], "text": "nother tempting possibility was", "size": 10.5})
     drop["text"] = "Another tempting possibility was"
     assert len(_split_styles([drop, _cell("13...0-0. Then, 14.Bg5 is played", 62, 236, 13)])) == 1
+
+
+def _part(*boxes, size=10.0, justified=True):
+    from ratica.docmodel import Part
+    return Part(page=1, rect=(0, 0, 0, 0), size=size, lines=len(boxes), justified=justified,
+                boxes=[(x0, 0, x1, 10) for x0, x1 in boxes])
+
+
+COLUMN = [(72, 540)] * 3 + [(84, 540)] * 2  # lines of prose, two of them indented by 12 points
+
+
+def test_a_caption_centred_under_its_column_is_centred():
+    from ratica.extract import _centred
+    assert _centred(_part((260, 352)), COLUMN, [])  # "White to move", middle 306 like the column's
+    assert not _centred(_part((72, 200)), COLUMN, [])  # a short line from the left edge
+    assert not _centred(_part((84, 520)), COLUMN, [])  # starts where paragraphs are indented
+    assert not _centred(_part((300, 520)), COLUMN, [])  # inset, but its middle is not the column's
+
+
+def test_lines_ragged_at_both_ends_around_one_middle_are_centred():
+    from ratica.extract import _centred
+    assert _centred(_part((84, 528), (291, 321)), [], [])  # "1. Rc8 Q:c8 … Nb6+" / "and Win."
+    # an indented first line over a full one: their middles are apart by half the indent
+    assert not _centred(_part((94, 512), (72, 519), size=15), [], [])
+    # a justified paragraph whose short last line happens to sit in the middle stays justified
+    assert not _centred(_part((72, 540), (72, 540), (250, 362)), [], [])
+    assert _centred(_part((72, 540), (100, 512), (250, 362), justified=False), [], [])
+
+
+def test_a_page_without_prose_takes_the_column_of_the_books_pages_on_its_side():
+    """150 Endgame Studies: a page holds "№ 28", "Niva, July 1911" and "White to move and Win." only."""
+    from ratica.extract import _centred
+    assert not _centred(_part((258, 354), size=15), [], [])
+    assert _centred(_part((258, 354), size=15), [], COLUMN)
