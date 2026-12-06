@@ -235,19 +235,45 @@ def _join_lines(lines: list[str]) -> str:
 
 
 BULLETS = "•◦▪‣∙*–■□●○◆►-"
+DASHES = "–-"
 ITEM = re.compile(r"^\s*([•◦▪‣∙*–■□●○◆►-]|[a-z]\.|\d{1,2}\s?\.)\s+")
 
 
-def _split_items(lines: list[dict]):
-    """Split a block's lines into (marker, lines) segments at bullet or enumerator line starts.
+DOT_SIZE = (1.5, 8.0)  # points: a list marker drawn as a filled shape ("■", "●") is this big
+DOT_GAP = 1.5  # font sizes: at most this far before the line it marks
 
-    A marker drawn as a span of its own is left out of the item's spans, so the item's box starts at
-    its text and the original marker stays on the page untouched."""
+
+def drawn_dots(page) -> list[pymupdf.Rect]:
+    """Small filled shapes, roughly as wide as high: list markers some books draw instead of typing them."""
+    low, high = DOT_SIZE
+    return [d["rect"] for d in page.get_drawings() if d.get("fill") is not None
+            and low <= d["rect"].width <= high and low <= d["rect"].height <= high
+            and 0.5 <= d["rect"].width / d["rect"].height <= 2]
+
+
+def _dot_before(line: dict, dots) -> bool:
+    x0, y0, _, y1 = line["bbox"]
+    size = line["spans"][0]["size"] if line["spans"] else 10.0
+    return any(d.x1 <= x0 and x0 - d.x1 < DOT_GAP * size and y0 < (d.y0 + d.y1) / 2 < y1 for d in dots)
+
+
+def _split_items(lines: list[dict], dots=()):
+    """Split a block's lines into (marker, lines) segments at bullet or enumerator line starts, or at a marker
+    drawn as a shape before the line (``dots``; Manual de finales draws "■" as a filled square).
+
+    A marker drawn as a span of its own, or as a shape, is left out of the item's spans, so the item's box
+    starts at its text and the original marker stays on the page untouched."""
     segments = [["", []]]
     for i, line in enumerate(lines):
+        if dots and not ITEM.match(line["text"]) and _dot_before(line, dots):
+            segments.append(["•", [{**line, "own_marker": True}]])
+            continue
         m = ITEM.match(line["text"])
-        # "36. place" right after a line that did not end its sentence is a wrapped line, not item 36.
-        if m and m.group(1)[0].isdigit() and i and not re.search(r"[.:!?)]\s*$", lines[i - 1]["text"]):
+        # "36. place" right after a line that did not end its sentence is a wrapped line, not item 36; so is a dash
+        # ("… for a bad bishop / – this is, psychologically, …"), unless the block already lists with that dash.
+        open_sentence = i and not re.search(r"[.:!?)]\s*$", lines[i - 1]["text"])
+        listed = {e.group(1) for l in lines[:i] if (e := ITEM.match(l["text"]))}
+        if m and open_sentence and (m.group(1)[0].isdigit() or (m.group(1) in DASHES and m.group(1) not in listed)):
             m = None
         if m:
             marker = m.group(1).replace(" ", "")
@@ -798,6 +824,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
         height = page.rect.height
         page_cells = None
         measure = None
+        dots = drawn_dots(page)
         for b in content["blocks"]:
             if b["type"] == 1:
                 x0, y0, x1, y1 = b["bbox"]
@@ -862,7 +889,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                     measure = _measure(content)
                 segments = [(marker, piece) for whole in _split_board_lines([c[0] for c in cells])
                             for group in _split_disjoint(whole)
-                            for marker, seg in _split_items(group)
+                            for marker, seg in _split_items(group, dots)
                             for moves in _split_move_lines(seg, shapes)
                             for styled in _split_styles(moves, shapes, measure)
                             for piece in (_split_indents(styled) if not marker else [styled])]
@@ -947,8 +974,9 @@ def _is_furniture(r, furniture) -> bool:
 
 
 def _continues(prev: Block, cur: Block) -> bool:
-    """True when ``cur`` is the rest of a paragraph that ``prev`` left unfinished."""
-    if not (prev.kind == cur.kind == "paragraph" and prev.parts and cur.parts):
+    """True when ``cur`` is the rest of a paragraph, or of a list item, that ``prev`` left unfinished (on the next
+    page, or in the next column)."""
+    if not (prev.kind in ("paragraph", "item") and cur.kind == "paragraph" and prev.parts and cur.parts):
         return False
     a, b = prev.parts[-1], cur.parts[0]
     return (not re.search(r"[.!?:;\"”')\]]$", prev.text) and cur.text[:1].islower()

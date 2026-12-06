@@ -208,3 +208,72 @@ def test_a_small_first_line_indent_starts_a_paragraph():
              _cell("La idea de las negras es muy simple: tentar a", 82.5, 540, 34, 15),
              _cell("que permite la trampa táctica …Dg5 con amenazas", 72, 539, 51, 15)]
     assert [len(p) for p in _split_indents(lines)] == [2, 2]
+
+
+def test_a_list_marker_drawn_as_a_shape_starts_an_item():
+    """Manual de finales draws "■" as a filled square before each item. The second item ("Tampoco sirve…") was
+    read as the first one's last line, and its marker stayed alone on the page."""
+    import pymupdf
+
+    from ratica.extract import _split_items
+    lines = [_cell("Las negras ganarían la oposición después de 2. Rg2? Rg4", 107, 533, 0, 15),
+             _cell("+.", 107, 119, 17, 15),
+             _cell("Tampoco sirve 2. Rh2? Rg4 3. f5 R×f5! 4. Rg3 Rg5–+.", 107, 439, 34, 15)]
+    dots = [pymupdf.Rect(93, 4.8, 97.5, 9.2), pymupdf.Rect(93, 38.8, 97.5, 43.2)]
+    items = _split_items(lines, dots)
+    assert [(m, [l["text"] for l in seg]) for m, seg in items] == [
+        ("•", [lines[0]["text"], "+."]), ("•", [lines[2]["text"]])]
+    assert all(seg[0]["own_marker"] for _, seg in items)  # the drawn marker stays on the page as it is
+    assert len(_split_items(lines)) == 1
+    # a shape far from the line, or beside another line, marks nothing
+    assert len(_split_items(lines, [pymupdf.Rect(40, 38.8, 44.5, 43.2), pymupdf.Rect(93, 60, 97.5, 64)])) == 1
+
+
+def test_items_with_drawn_markers_are_read_from_the_page(tmp_path):
+    import pymupdf
+
+    from ratica.extract import extract
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y, text in ((100, "The first item of the list, which is long enough"), (115, "and goes on here."),
+                    (130, "The second item of the list.")):
+        page.insert_text((107, y), text, fontname="tiro", fontsize=11)
+    for y in (96, 126):
+        page.draw_rect(pymupdf.Rect(93, y - 2.2, 97.5, y + 2.2), color=None, fill=(0, 0, 0))
+    doc.save(tmp_path / "dots.pdf")
+    items = [b for b in extract(tmp_path / "dots.pdf").blocks if b.kind == "item"]
+    assert [b.text for b in items] == ["The first item of the list, which is long enough and goes on here.",
+                                      "The second item of the list."]
+    assert not any(p.marker_in_box for b in items for p in b.parts)
+
+
+def test_a_list_item_goes_on_on_the_next_page():
+    """No estudies aperturas: "… Con iniciativa y poco" at the foot of a page, "reloj, quien …" at the top of the
+    next. Read as an item and a paragraph, the item stopped mid-sentence."""
+    from ratica.docmodel import Block, Part
+    from ratica.extract import _merge
+    part = Part(page=36, rect=(0, 0, 1, 1), size=12)
+    item = Block("b1", "item", "La presión de tiempo favorece a quien ataca. Con iniciativa y poco", 36, marker="•",
+                 parts=[part])
+    rest = Block("b2", "paragraph", "reloj, quien tiene que defender se ahoga más fácilmente.", 37,
+                 parts=[Part(page=37, rect=(0, 0, 1, 1), size=12)])
+    merged = _merge([item, rest])
+    assert len(merged) == 1 and merged[0].kind == "item" and merged[0].text.endswith("poco reloj, quien tiene que "
+                                                                                     "defender se ahoga más fácilmente.")
+    # a finished item does not take the paragraph after it
+    done = Block("b3", "item", "Son partidas más divertidas.", 36, marker="•", parts=[part])
+    assert len(_merge([done, rest])) == 2
+
+
+def test_a_dash_that_wraps_to_the_start_of_a_line_is_no_list_marker():
+    """Lakdawala: "… swapping a good knight for a bad bishop / – this is, psychologically, virtually …". Read as a
+    list item, the rest of the sentence was set apart from its start."""
+    from ratica.extract import _split_items
+    lines = [_cell("swapping a good knight for a bad bishop", 344, 581), _cell("– this is, psychologically, virtually", 344, 545, 19),
+             _cell("impossible for a human.", 344, 500, 38)]
+    assert [m for m, _ in _split_items(lines)] == [""]
+    # a list with that dash goes on, even without full stops
+    listed = [_cell("The pieces:", 62, 150), _cell("– the king", 62, 120, 13), _cell("– the queen", 62, 125, 26)]
+    assert [m for m, _ in _split_items(listed)] == ["", "–", "–"]
+    after_colon = [_cell("Two ideas:", 62, 150), _cell("– a pawn break", 62, 140, 13)]
+    assert [m for m, _ in _split_items(after_colon)] == ["", "–"]
