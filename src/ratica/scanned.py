@@ -15,6 +15,8 @@ from collections import deque
 
 import pymupdf
 
+from . import pictures
+
 SCAN_COVER = 0.6  # a picture over this share of the page makes it a scanned page …
 INVISIBLE_SHARE = 0.9  # … when nearly all its text is invisible (or it has none)
 CHESSVISIONOFF = "ChessVisionOFF"  # the start of the producer of every PDF ChessVisionOFF writes
@@ -145,4 +147,4 @@ def diagram_regions(page, text_rects=()) -> list[pymupdf.Rect]:
 
 def crop(page, rect) -> bytes:
     """The picture of ``rect`` of the page, as PNG."""
-    return page.get_pixmap(clip=(rect + (-2, -2, 2, 2)) & page.rect, dpi=CROP_DPI).tobytes("png")
+    return pictures.png(page, (rect + (-2, -2, 2, 2)) & page.rect, CROP_DPI)
