@@ -266,6 +266,10 @@ def _keeps_hyphen(left: str, right: str, words: Counter | None) -> bool:
     return (words[a] > 0 and words[b] > 0) or (len(a) > 4 and a.endswith("ly") and words[b] > 0)
 
 
+CASTLING_BROKEN = re.compile(r"(?<!\S)(?:\d+\.(?:\.\.)?)?[O0](?:-[O0])?-$")  # "12.0-0-" at the end of a line …
+CASTLING_REST = re.compile(r"[O0](?:-[O0])?(?![\w-])")  # … and the "0" or "0-0" that ends it on the next
+
+
 def join_broken(left: str, right: str, words: Counter | None = None) -> str:
     """``left``, which ends in "-", and the text that continues it on the next line."""
     return left + right if _keeps_hyphen(left, right, words) else left[:-1] + right
@@ -278,7 +282,7 @@ def _join_lines(lines: list[str], words: Counter | None = None) -> str:
         if not line:
             continue
         line = " ".join(line.split())  # runs of blanks used for positioning become one space
-        if text.endswith("-") and line[:1].islower():
+        if text.endswith("-") and (line[:1].islower() or CASTLING_BROKEN.search(text) and CASTLING_REST.match(line)):
             text = join_broken(text, line, words)  # a word hyphenated at the line end, or a compound
         else:
             text = f"{text} {line}" if text else line
@@ -511,6 +515,16 @@ def _measure(content) -> float:
     widths = sorted(l["bbox"][2] - l["bbox"][0] for b in content["blocks"] if b["type"] == 0 for l in b["lines"]
                     if len("".join(s["text"] for s in l["spans"]).split()) >= 5)
     return widths[int(len(widths) * 0.8) - 1] if len(widths) >= 5 else 0.0
+
+
+BOARD_TEXT_CHARS = 20  # text lines of at least this many characters in a board's block are not part of it
+
+
+def _text_by_board(lines: list[dict]) -> bool:
+    """A block that holds a board and lines of text too (Sakaev: "26.c5! axb4 27.cxd6 c5 / Even worse is
+    27...cxd6…" in the board's block): the text is read as text, not kept with the board as a diagram."""
+    text = " ".join(l["text"] for l in lines if l["spans"] and _diagram_share(l["spans"]) < DIAGRAM_SHARE)
+    return len(text.strip()) >= BOARD_TEXT_CHARS and bool(re.search(r"[^\W\d_]{3,}", text))
 
 
 def _split_board_lines(lines: list[dict]) -> list[list[dict]]:
@@ -917,7 +931,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
             y0, y1 = b["bbox"][1], b["bbox"][3]
             base = {"mono": mono, "page": pno, "in_margin": y1 < height * MARGIN or y0 > height * (1 - MARGIN),
                     "figure": any(_is_vertical(l) for l in b["lines"]), "diagram": False}
-            if _diagram_share(spans) >= DIAGRAM_SHARE or (
+            if (_diagram_share(spans) >= DIAGRAM_SHARE and not _text_by_board(lines)) or (
                     math_chars >= FORMULA_SHARE * chars
                     and chessfonts.looks_like_board(" ".join(l["text"] for l in lines))):
                 text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())

@@ -156,3 +156,20 @@ def test_a_board_set_square_by_square_is_one_diagram():
     board = out[1]
     assert board.image[:4] == b"\x89PNG" and len(board.parts) == 64 + 8 and board.text.startswith("t\n+\n")
 
+
+
+def test_text_in_the_block_of_a_board_is_read_as_text(tmp_path, monkeypatch):
+    """Sakaev: the moves and the comment under a board were in the board's block, and all of it became the
+    diagram, the comment untranslated."""
+    monkeypatch.setattr(chessfonts, "DIAGRAM_NAME", re.compile("times"))
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for i, row in enumerate(BOARD):
+        page.insert_text((72, 150 + 14 * i), row, fontname="tiro", fontsize=14)
+    page.insert_text((72, 150 + 14 * 8), "26.c5! axb4 27.cxd6 c5", fontname="helv", fontsize=11)
+    page.insert_text((72, 150 + 14 * 9), "Even worse is 27...cxd6", fontname="helv", fontsize=11)
+    doc.save(tmp_path / "b.pdf")
+
+    kinds = {b.text.split("\n")[0]: b.kind for b in extract(tmp_path / "b.pdf").blocks}
+    assert {k for t, k in kinds.items() if t in BOARD} == {"diagram"}
+    assert kinds["26.c5! axb4 27.cxd6 c5 Even worse is 27...cxd6"] == "paragraph"
