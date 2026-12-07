@@ -63,7 +63,7 @@ def font_table(doc) -> list[dict]:
     spans = [(s["font"], s["text"]) for page in doc for b in page.get_text("dict")["blocks"]
              for l in b.get("lines", []) for s in l["spans"]]
     symbolic = symbolic_fonts(spans)
-    lone = chessfonts.lone_piece_fonts(spans)
+    lone = chessfonts.lone_piece_fonts(spans) | chessfonts.chessbase_fonts(spans)
     chars, odd, sample = Counter(), Counter(), {}
     for font, text in spans:
         n = len(text.strip())

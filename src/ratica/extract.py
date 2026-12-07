@@ -920,7 +920,7 @@ def _even_sizes(spans: list[dict]) -> None:
 
 
 def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset(),
-                words: Counter | None = None):
+                words: Counter | None = None, chessbase=()):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
@@ -942,7 +942,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 continue
             lines = []
             for l in b["lines"]:
-                line_spans = [_recognise(page, chessfonts.decode_span(sp, figurines), symbolic) for sp in drop_accents(l["spans"])]
+                line_spans = [_recognise(page, chessfonts.decode_span(sp, figurines, chessbase), symbolic)
+                              for sp in drop_accents(l["spans"])]
                 if pno in scans:
                     _even_sizes(line_spans)
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
@@ -1344,13 +1345,15 @@ def extract(path) -> Book:
         glyph_images.put_in_lines(content, glyph_images.glyphs_in(content, known))
     all_spans = [(s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
                  for l in b.get("lines", []) for s in l["spans"]]
-    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
-    symbolic = {f for f in symbolic_fonts(all_spans) if not chessfonts.is_figurine_font(f)}
     figurines = chessfonts.lone_piece_fonts(all_spans)
+    chessbase = chessfonts.chessbase_fonts(all_spans)
+    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
+    symbolic = {f for f in symbolic_fonts(all_spans)
+                if not chessfonts.is_figurine_font(f)} - {_base_name(f) for f in chessbase}
     scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
     shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
     words = book_words(page_dicts)
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words))
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase))
     furniture = _furniture_keys(raw, len(doc))
     offsets = _page_offsets(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.

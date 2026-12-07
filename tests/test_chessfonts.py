@@ -22,9 +22,85 @@ from ratica.extract import extract
     ("NICHelveticaCOMYBUtf-8", "30.♗xg5⩱", "30.♗xg5⩲"),  # NIC fonts print ⩲ at U+2A71 …
     ("NICJoannaNova-Book", "b6⩲", "b6⩱"),  # … and ⩱ at U+2A72
     ("TimesNewRomanPSMT", "N", "N"),  # other fonts pass as they came
+    ("FiggeorgNormal", "²³µ©„ƒ™", "⩲⩱∓⯹⇄↑□"),  # Informator's sign font keeps ChessBase's codes …
+    ("FiggeorgBold", "!µ", "!∓"),
+    ("FiggeorgNormal", "‹†ºª¼‡", "≤⊕⯼∟⯽⊞"),  # … and the signs of its key: worse is, time, doubled pawns, with…
+    ("FiggeorgNormal", "!N", "!N"),  # … but its N is a novelty, not a knight
+    ("FiggeorgNormal", "R", "R"),  # and its R "various moves"
 ])
 def test_decode(font, text, expected):
     assert decode(font, text) == expected
+
+
+def test_figgeorg_is_a_sign_font_not_a_diagram():
+    assert is_figurine_font("FiggeorgNormal") and not is_diagram_font("FiggeorgNormal")
+
+
+# Playing the Stonewall Dutch: ChessBase's figurines and signs in Type3 fonts with no name ("8.Ne5²"), some with
+# pieces and signs, some with signs only.
+STONEWALL = [("Times", "8."), ("Type3 (380 0 R)", "N"), ("Times", "e5"), ("Type3 (380 0 R)", "²"),
+             ("Times", " is one good option. 11.e5? "), ("Type3 (380 0 R)", "N"), ("Times", "g4 13."),
+             ("Type3 (380 0 R)", "N"), ("Times", "f4 "), ("Type3 (380 0 R)", "N"), ("Times", "h6"),
+             ("Type3 (386 0 R)", "µ"), ("Times", " leaves White overextended. 16."), ("Type3 (380 0 R)", "Q"),
+             ("Times", "f3"), ("Type3 (380 0 R)", "©"), ("Times", " and 9...0-0 10.a3 "), ("Type3 (380 0 R)", "R"),
+             ("Times", "c8 11."), ("Type3 (380 0 R)", "R"), ("Times", "b1 "), ("Type3 (380 0 R)", "N"),
+             ("Times", "h5"), ("Type3 (386 0 R)", "„"), ("Times", " Black has play. 18."), ("Type3 (380 0 R)", "Q"),
+             ("Times", "xe3"), ("Type3 (386 0 R)", "ƒ"), ("Times", " and 21."), ("Type3 (380 0 R)", "N"),
+             ("Times", "e4"), ("Type3 (380 0 R)", "÷")]
+
+
+def test_unnamed_fonts_with_chessbase_codes_are_found():
+    found = chessfonts.chessbase_fonts(STONEWALL)
+    assert found == {"Type3 (380 0 R)", "Type3 (386 0 R)"}
+    assert decode("Type3 (380 0 R)", "²", chessbase=found) == "⩲"
+    assert decode("Type3 (380 0 R)", "N", chessbase=found) == "♘"
+    assert decode("Type3 (386 0 R)", "µ", chessbase=found) == "∓"
+    assert decode("Times", "e5", chessbase=found) == "e5"
+
+
+def test_type3_fonts_with_a_sign_or_two_each_count_together():
+    # One Type3 font per page or chapter (Stonewall, Jiganchine): one sign each, and the key to the symbols, where
+    # no move comes before the sign.
+    spans = [("Times", "16.Bb2 Ndf6"), ("Type3 (181 0 R)", "„"), ("Times", " 18.N3h2"), ("Type3 (137 0 R)", "²"),
+             ("Times", " and 41.Qxb5"), ("Type3 (449 0 R)", "²"), ("Times", "Key to symbols used"),
+             ("Type3 (56 0 R)", "²"), ("Times", "White is slightly better"), ("Type3 (56 0 R)", "©"),
+             ("Times", "with compensation"), ("Times", "© 2018 by the author")]
+    assert chessfonts.chessbase_fonts(spans) == {"Type3 (181 0 R)", "Type3 (137 0 R)", "Type3 (449 0 R)",
+                                                 "Type3 (56 0 R)"}
+    assert chessfonts.chessbase_fonts(spans[:4]) == set()  # two signs: too few to tell
+
+
+def test_a_text_font_that_only_carries_the_signs_is_found():
+    # The Portuguese Sakaev: its prose is in FreeSans, and Times sets nothing but ChessBase's sign codes.
+    spans = [("FreeSans", "7.gxh5 Nh6 8. Nge2"), ("TimesNewRomanPSMT", "²"), ("FreeSans", ", Tischbierek-Weiss."),
+             ("FreeSans", "Em 21. Rxf1, teria ocorrido 21... Nxc2"), ("TimesNewRomanPSMT", "µ"),
+             ("FreeSans", ", com a vantagem. 23. Rad1"), ("TimesNewRomanPSMT", "ƒ"),
+             ("FreeSans", ", com uma forte iniciativa. 19. Re3 "), ("TimesNewRomanPSMT", "‚"),
+             ("FreeSans", " e o ataque. 6.Nd4 Bc5"), ("TimesNewRomanPSMT", "°"),  # a sign with no Unicode one
+             ("FreeSans", ".")] * 5 + [("FreeSans", "21. Ne4 permitiria"), ("TimesNewRomanPSMT", "e4")]
+    found = chessfonts.chessbase_fonts(spans)
+    assert found == {"TimesNewRomanPSMT"}
+    assert decode("TimesNewRomanPSMT", "²", chessbase=found) == "⩲"
+    assert decode("TimesNewRomanPSMT", "e4", chessbase=found) == "e4"
+    assert decode("TimesNewRomanPSMT", "°", chessbase=found) == "°"
+
+
+@pytest.mark.parametrize("spans", [
+    # © and µ in prose: a copyright line and a unit, in the font of the text
+    [("Times", "© 2017 Quality Chess"), ("Times", "a grain of 5 µm"), ("Times", "11.e5 Ng4 12.Nf4²"),
+     ("Times", "is the main line.")] * 3,
+    # a font that sets only the copyright sign, before a year, not after a move
+    [("Symbol", "©"), ("Times", " 2019 by the author. All rights reserved.")] * 5,
+    # signs after a move, but in a font that sets text too
+    [("Times", "13.Nf4"), ("Arial", "µ"), ("Arial", " Black is better and wins."),
+     ("Times", "15.Ne4"), ("Arial", "²"), ("Arial", " White is a little better, see the next game.")] * 3,
+    # too few to tell
+    [("Type3 (9 0 R)", "8.Ne5"), ("Type3 (12 0 R)", "²")],
+    # the ellipsis of Black's move numbers, set alone in a bold font after a move (Keres: "d2+ 8 …")
+    [("Type3 (5 0 R)", "8.Rd2+"), ("Type3 (7 0 R)", "8 …"), ("Type3 (5 0 R)", "Kb3")] * 5,
+])
+def test_prose_with_the_same_characters_is_left_alone(spans):
+    assert chessfonts.chessbase_fonts(spans) == set()
 
 
 def test_font_kinds():
@@ -105,6 +181,24 @@ def test_unnamed_figurine_font_is_read_as_figurines(tmp_path):
     doc.save(tmp_path / "f.pdf")
     text = " ".join(b.text for b in extract(tmp_path / "f.pdf").blocks)
     assert "18.♕d6+" in text and "19.♔e8" in text and "20.♘f3" in text
+
+
+def test_unnamed_chessbase_font_reads_its_signs(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    helv, tiro = pymupdf.Font("helv"), pymupdf.Font("tiro")  # Times plays a Type3 copy of SemFig
+    lines = [("8.", "N", "e5", "²", " is one good option."), ("13.", "N", "h6", "µ", " leaves White overextended."),
+             ("16.", "Q", "f3", "©", " with play for the pawn."), ("21.", "N", "e4", "÷", " is unclear.")]
+    for i, (num, piece, square, sign, rest) in enumerate(lines):
+        y, x = 100 + 14 * i, 72.0
+        for text, font in ((f"Then {num}", helv), (piece, tiro), (square, helv), (sign, tiro), (rest, helv)):
+            tw.append((x, y), text, font=font, fontsize=11)
+            x += font.text_length(text, 11)
+    tw.write_text(page)
+    doc.save(tmp_path / "s.pdf")
+    text = " ".join(b.text for b in extract(tmp_path / "s.pdf").blocks)
+    assert "8.♘e5⩲ is" in text and "13.♘h6∓ leaves" in text and "16.♕f3⯹ with" in text and "21.♘e4∞ is" in text
 
 
 def test_bold_moves_on_their_own_line_stay_apart_from_the_comment(tmp_path):

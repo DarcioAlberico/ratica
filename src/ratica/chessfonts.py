@@ -2,7 +2,8 @@
 
 * **Figurine fonts** draw a piece where the text says a letter or a symbol: in ChessBase's SemFig the "N"
   is a knight and "²" is ⩲. Their text is decoded to Unicode (♘, ⩲) so it reads as notation and is never
-  taken for mathematics.
+  taken for mathematics. A font whose name says nothing (a Type3 font) is known by what it sets: lone piece
+  letters, or ChessBase's codes right after the moves.
 * **Publisher text fonts** that keep evaluation signs in private code points (New in Chess: U+E302 is +−).
 * **Diagram fonts** set a whole board as rows of glyphs ("t+v+lV*T"): such text is a diagram, not prose.
 * **OCR layers**: a PDF whose text came out of a factory OCR (Acrobat ClearScan, FineReader…) has
@@ -10,7 +11,7 @@
 
 Every table was measured on real books: a character that is not in a table passes as it came. The
 figurine tables and the OCR markers come from PyBoxEditor (``core/pdf_nativo.py``); the New in Chess one was
-read from glyph crops of a NIC book.
+read from glyph crops of a NIC book, the Figgeorg one from the key of signs of three Informator-style books.
 """
 import re
 from collections import Counter
@@ -41,6 +42,15 @@ SKAKNEW = {
     "h": "+–", "i": "–+", "j": "=", "k": "∞", "l": "—", "m": "#", "n": "⯹", "o": "◪",
     "q": "○-○", "r": "♁", "s": "▚", "t": "↻", "u": "○○", "v": "∟", "x": "✕", "y": "◯",
 }
+# Informator's sign font (FiggeorgNormal, FiggeorgBold), read from the "system of signs" page of Barlov, Zlatanovic
+# and the Arkhangelsk book and from glyph crops of their text: ChessBase's codes for the evaluation signs, the other
+# signs of the key (‹ worse is, ‡ centre, ¸ « kingside and queenside, ¬ endgame, º doubled pawns, ¼ passed pawn,
+# † time, ª with, ¦ the rook of "¦ 3/b"), and letters that are letters: "N" is a novelty, "R" "various moves". "®"
+# and "¯" (bishops of opposite and of the same colour) have no Unicode sign and pass as they came.
+FIGGEORG = {
+    "²": "⩲", "³": "⩱", "µ": "∓", "©": "⯹", "‰": "⟳", "‚": "→", "ƒ": "↑", "„": "⇄", "™": "□", "¹": "⌓",
+    "‹": "≤", "‡": "⊞", "¸": "⟫", "«": "⟪", "¬": "⊥", "º": "⯼", "¼": "⯽", "†": "⊕", "ª": "∟", "¦": "♖",
+}
 # Any other figurine font: only the capitals are pieces.
 FIGURINE = {"K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙"}
 # New in Chess text fonts (NICJoannaNova, NICHelvetica…): evaluation signs in private code points, two signs
@@ -60,6 +70,7 @@ _FONT_TABLES = (
     ("figurinecbtimesp", CHESSBASE_SP),
     ("figurinecbariessp", CHESSBASE_SP),
     ("skaknewfigurine", SKAKNEW),
+    ("figgeorg", FIGGEORG),
     ("figurine", FIGURINE),
 )
 _TEXT_FONT_TABLES = (("nic", NEW_IN_CHESS),)  # matched at the start of the name only
@@ -112,12 +123,52 @@ def lone_piece_fonts(spans) -> set[str]:
     return {f for f, n in pieces.items() if n >= MIN_LONE_PIECES and f not in other and not figurine_table(f)}
 
 
-def decode(font: str, text: str, figurines=()) -> str:
+# A font with no telling name that sets ChessBase's codes: the Type3 copies of SemFig in a converted book ("8.Ne5²",
+# the ² drawn as ⩲), or a text font that carries nothing but the signs (a translated Sakaev that lost SemFig prints
+# the ² of "Nge2²" as a superscript two). Nearly every span of such a font is made of pieces, signs and the plain
+# marks, and its signs come right after a move. Prose has © and µ too, but in spans with words, or not after a move.
+# "°" is a ChessBase sign too (∞ over =: Grivas, the Portuguese Sakaev), with no Unicode sign: it stays as it came.
+# "…" (Δ) is left out: it is also the ellipsis of "19…h5", which bold fonts set alone ("d2+ 8 …").
+SIGN_CODES = "²³µ™„©ƒ‚÷¹‰"
+_CODED = re.compile(rf"^[KQRBN{SIGN_CODES}°±+\-–−=#!?\d\s]+$")
+_AFTER_MOVE = re.compile(r"(?:[a-h][1-8]|[O0]-[O0](?:-[O0])?)[+#†!?]*\s*$")
+CODED_SHARE = 0.95
+MIN_SIGNS = 3
+
+
+def chessbase_fonts(spans) -> set[str]:
+    """Fonts of ``spans`` ((font, text) pairs, in reading order) that set ChessBase's figurines and signs."""
+    total, coded, signs, after_move = Counter(), Counter(), Counter(), Counter()
+    before = ""
+    for font, text in spans:
+        stripped = text.strip()
+        if stripped:
+            total[font] += 1
+            if _CODED.match(stripped):
+                coded[font] += 1
+                if any(c in SIGN_CODES for c in stripped):
+                    signs[font] += 1
+                    after_move[font] += bool(_AFTER_MOVE.search(before))
+        before = (before + text)[-12:]
+    candidates = {f for f in signs if coded[f] >= CODED_SHARE * total[f] and not figurine_table(f)
+                  and not is_diagram_font(f)}
+    found = {f for f in candidates if after_move[f] >= MIN_SIGNS}
+    # A converted book cuts SemFig into a Type3 font per chapter or page, often with one or two signs each
+    # ("Ndf6„"; the key to the symbols, where no move comes before): their signs are counted together.
+    type3 = {f for f in candidates if f.startswith("Type3")}
+    if sum(after_move[f] for f in type3) >= MIN_SIGNS:
+        found |= type3
+    return found
+
+
+def decode(font: str, text: str, figurines=(), chessbase=()) -> str:
     """The text of a span as it reads on the page: figurines and evaluation signs as Unicode.
 
-    ``figurines`` are fonts known to be figurine fonts although their name does not say so."""
+    ``figurines`` are fonts known to be figurine fonts although their name does not say so; ``chessbase`` are fonts
+    known to set ChessBase's codes (``chessbase_fonts``), of which only the spans made of codes are read."""
     key = _key(font)
-    table = (figurine_table(font) or (FIGURINE if font in figurines else None)
+    table = (figurine_table(font) or (CHESSBASE if font in chessbase and _CODED.match(text) else None)
+             or (FIGURINE if font in figurines else None)
              or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None))
     if not table:
         return text
@@ -128,8 +179,8 @@ def decode(font: str, text: str, figurines=()) -> str:
     return "".join(out)
 
 
-def decode_span(span: dict, figurines=()) -> dict:
-    text = decode(span["font"], span["text"], figurines)
+def decode_span(span: dict, figurines=(), chessbase=()) -> dict:
+    text = decode(span["font"], span["text"], figurines, chessbase)
     return span if text == span["text"] else {**span, "text": text}
 
 

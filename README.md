@@ -104,7 +104,10 @@ This fork translates chess books without touching a single move.
   long algebraic (`e2-e4`), castling, promotion, annotation and evaluation signs (`!?`, `±`, `⩲`), results and old
   descriptive notation (`P-K4`, `Kt-KB3`, `QxP ch`). A paragraph that is only moves is not sent to the model at all.
 - **Chess fonts are read**: figurine fonts (ChessBase, Quality Chess, SkakNew and others), diagram fonts and the
-  evaluation signs of ChessBase and New in Chess fonts. Diagrams stay on the page, and become pictures in the EPUB.
+  evaluation signs of ChessBase, Informator (Figgeorg) and New in Chess fonts. A ChessBase font the PDF does not
+  name (a converted book's Type3 fonts, or a text font left with nothing but the signs) is known by what it sets:
+  its codes, right after the moves (`8.Ne5²` reads `8.♘e5⩲`). Diagrams stay on the page, and become pictures in
+  the EPUB.
 - **The main line stays in bold**, labels such as "Answer:" keep their style, figurines are set tight against
   the move number, and what the book centres (a diagram's caption, a study's source) stays centred.
 - **Chess terms** come from a glossary (`src/ratica/assets/glossary/`): English → Portuguese and Spanish →
