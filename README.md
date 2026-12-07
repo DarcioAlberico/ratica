@@ -139,7 +139,11 @@ This fork translates chess books without touching a single move.
   [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
   (`cvoff-texto-pesquisavel book.pdf --piso 0`). Either way Ratica takes the diagrams from the page picture and
   writes an EPUB and a new PDF (never over the scanned image). The translation is only as good as the OCR: prose is
-  read almost without error, chess notation less well (a figurine read as a letter).
+  read almost without error, chess notation less well. Tesseract has no figurines (it reads ♕ as "W", ♖ and ♗ as
+  "2"); with ChessVisionOFF's glyph model (`char_classifier.pt` and `char_meta.json`, put in the same `models`
+  folder) Ratica looks again at every word with a digit, and writes the figurines and the move it is sure of
+  (in measured books, a few in a hundred notation characters stay wrong instead of about half). `ratica fonts`
+  says whether the model is there.
 - **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why
   (also a translation that the page in the original layout could not take; the EPUB has it), the book's fonts and
   how they were read, and shows each page with a box on every block.
@@ -193,7 +197,7 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 ## Known limitations
 
 - Scanned PDFs (pages that are images) are read with Tesseract, which must be installed (see *Chess books*); the
-  moves in them are read less surely than the prose.
+  moves in them are read less surely than the prose, the figurines only with ChessVisionOFF's glyph model.
 - Text inside images stays in the original language.
 - Formulas are kept exactly as they are, so a sentence that is part of a formula stays in the original language.
 - Pages rotated sideways (wide tables) stay in the original language.

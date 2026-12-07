@@ -28,9 +28,9 @@ def _weights(seed=0):
     return state
 
 
-def _save_like_torch(state, path, extra_global=None):
+def _save_like_torch(state, path, extra_global=None, plain=False):
     """A checkpoint laid out as ``torch.save`` writes it, made without torch: stand-in ``torch`` modules give
-    the pickle the same global names."""
+    the pickle the same global names. ``plain``: the state dict alone, as ``torch.save(model.state_dict())``."""
     torch, utils = types.ModuleType("torch"), types.ModuleType("torch._utils")
 
     class FloatStorage:
@@ -62,6 +62,8 @@ def _save_like_torch(state, path, extra_global=None):
     saved = {"model_state": OrderedDict((k, Tensor(v)) for k, v in state.items()),
              "metadata": {"arch_version": "cnn-gray-64-linear", "class_names": ["empty", *"PNBRQKpnbrqk"]},
              "temperature": 1.0}
+    if plain:
+        saved = saved["model_state"]
     if extra_global is not None:
         saved["extra"] = extra_global
     buffer = io.BytesIO()

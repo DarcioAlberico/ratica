@@ -1425,9 +1425,12 @@ def extract(path) -> Book:
                              "ChessVisionOFF (cvoff-texto-pesquisavel book.pdf --piso 0), and translate that PDF")
     read_here = textocr.reading(doc)
     if read_here:
-        book.warnings.append(f"the scanned pages were read here with Tesseract ({read_here.get('lingua')}): chess "
-                             "notation read from a scan is often wrong (a figurine read as a letter, 1 as l), and "
-                             "the translation keeps those errors")
+        figurines = ("its figurines were read again with ChessVisionOFF's glyph model, but some moves may still "
+                     "be wrong" if read_here.get("glifos") else
+                     "chess notation read from a scan is often wrong (a figurine read as a letter, 1 as l: put "
+                     "ChessVisionOFF's glyph model in Ratica's models folder to read the figurines)")
+        book.warnings.append(f"the scanned pages were read here with Tesseract ({read_here.get('lingua')}): "
+                             f"{figurines}, and the translation keeps those errors")
     elif ocr:
         book.warnings.append(f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
                              "often misread, and the translation keeps those errors")

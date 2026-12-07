@@ -1,7 +1,7 @@
 import pymupdf
 import pytest
 
-from ratica import scanned, textocr
+from ratica import glyph_ocr, scanned, textocr
 from ratica.docmodel import Block, Part
 from ratica.extract import _continues, _even_sizes, _ocr_paragraphs, extract
 
@@ -88,12 +88,21 @@ def test_the_diagrams_are_hidden_from_tesseract(tmp_path):
     assert ink(60, 85, 400, 190) > 50  # the prose: as printed
 
 
-def _framed_board_page(tmp_path, prose_box=False):
+def _framed_board_page(tmp_path, prose_box=False, caption=False, tint=None, band=False, files_caption=False,
+                       boxed=False):
     """A board as modern books print it: a thick frame, the dark squares lightly hatched, files and ranks
-    printed beside it, and prose right under it; or a square box of prose, framed the same way."""
+    printed beside it, and prose right under it; or a square box of prose, framed the same way. ``caption``:
+    no files below, but the moves that led to it printed close under the frame; ``tint``: paper of that grey;
+    ``band``: the files printed on a grey band joined to the frame, and the moves under it; ``files_caption``:
+    the files, and the moves close under them; ``boxed``: the board in a tinted box on white paper."""
     printed = pymupdf.open()
     page = printed.new_page(width=595, height=842)
+    if tint is not None:
+        page.draw_rect(page.rect, color=None, fill=(tint, tint, tint))
     x, y, size = 200, 100, 192
+    if boxed:
+        page.draw_rect(pymupdf.Rect(x - 40, y - 40, x + size + 40, y + size + 40), color=None,
+                       fill=(0.9, 0.9, 0.9))
     sq = size / 8
     page.draw_rect(pymupdf.Rect(x, y, x + size, y + size), color=(0, 0, 0), width=4)
     if prose_box:
@@ -108,15 +117,25 @@ def _framed_board_page(tmp_path, prose_box=False):
                         t = k * sq / 8
                         page.draw_line((x0 + max(0, t - sq), y0 + min(t, sq)), (x0 + min(t, sq), y0 + max(0, t - sq)),
                                        color=(0.75, 0.75, 0.75), width=0.4)
+        if band:
+            page.draw_rect(pymupdf.Rect(x, y + size, x + size, y + size + 14), color=None, fill=(0.6, 0.6, 0.6))
         for k in range(8):
-            page.insert_text((x + (k + 0.35) * sq, y + size + 13), "abcdefgh"[k], fontname="helv", fontsize=9)
+            if band:
+                page.insert_text((x + (k + 0.35) * sq, y + size + 11), "ABCDEFGH"[k], fontname="helv", fontsize=9,
+                                 color=(1, 1, 1))
+            elif not caption:
+                page.insert_text((x + (k + 0.35) * sq, y + size + 13), "abcdefgh"[k], fontname="helv", fontsize=9)
             page.insert_text((x - 12, y + (k + 0.65) * sq), "87654321"[k], fontname="helv", fontsize=9)
+        if caption or band or files_caption:  # its letters spaced out, as some books print them
+            for i, ch in enumerate("25...Axg2+ 26.Dxg2"):
+                page.insert_text((x + 4 + 9 * i, y + size + (13 if caption else 26 if band else 24)), ch,
+                                 fontname="hebo", fontsize=9)
     page.insert_text((60, y + size + 40), "The prose goes on right under the diagram.", fontname="tiro", fontsize=11)
     picture = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
     doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     page.insert_image(page.rect, pixmap=picture)
-    name = tmp_path / f"framed{int(prose_box)}.pdf"
+    name = tmp_path / f"framed{int(prose_box)}{int(caption)}{tint}{int(band)}{int(files_caption)}{int(boxed)}.pdf"
     doc.save(name)
     return pymupdf.open(name)[0]
 
@@ -126,6 +145,35 @@ def test_a_framed_board_is_found_with_its_coordinates(tmp_path):
     assert board.x0 < 200 - 8 and board.y1 > 100 + 192 + 8  # the ranks on the left, the files below
     assert abs(board.x1 - 394) < 4 and abs(board.y0 - 98) < 4  # nothing printed on the other two sides
     assert board.y1 < 100 + 192 + 28  # the prose under it is not hidden
+
+
+def test_a_caption_close_under_a_board_is_not_taken_for_its_coordinates(tmp_path):
+    (board,) = textocr.board_regions(_framed_board_page(tmp_path, caption=True))
+    assert board.x0 < 200 - 8  # the ranks are still the board's
+    assert board.y1 < 100 + 192 + 5  # the moves under it are read
+
+
+def test_coordinates_printed_on_a_band_under_the_frame_are_the_boards(tmp_path):
+    (board,) = textocr.board_regions(_framed_board_page(tmp_path, band=True))
+    assert board.y1 > 100 + 192 + 12  # the band and its letters are hidden
+    assert board.y1 < 100 + 192 + 18  # the moves under it are read
+
+
+def test_coordinates_end_where_a_blank_row_parts_them_from_a_caption(tmp_path):
+    (board,) = textocr.board_regions(_framed_board_page(tmp_path, files_caption=True))
+    assert 100 + 192 + 8 < board.y1 < 100 + 192 + 17
+
+
+def test_coordinates_are_found_in_a_tinted_box(tmp_path):
+    (board,) = textocr.board_regions(_framed_board_page(tmp_path, boxed=True))
+    assert board.x0 < 200 - 8 and board.y1 > 100 + 192 + 8
+    assert abs(board.x1 - 394) < 4 and abs(board.y0 - 98) < 4
+
+
+def test_coordinates_are_found_on_tinted_paper_too(tmp_path):
+    (board,) = textocr.board_regions(_framed_board_page(tmp_path, tint=0.92))
+    assert board.x0 < 200 - 8 and board.y1 > 100 + 192 + 8
+    assert board.y1 < 100 + 192 + 28 and abs(board.x1 - 394) < 4
 
 
 def test_a_framed_box_of_prose_is_not_a_board(tmp_path):
@@ -180,6 +228,7 @@ def test_a_digital_book_is_not_copied(tmp_path, home):
 
 def test_a_scanned_book_is_read_and_translated_from_the_copy(tmp_path, home, monkeypatch):
     _tesseract_with("eng")
+    monkeypatch.setattr(glyph_ocr, "load", lambda: None)  # whatever models this computer has
     pdf = _scanned_book(tmp_path, 2)
     assert textocr.pending(pdf) == 2
     seen = []
@@ -198,7 +247,7 @@ def test_a_scanned_book_is_read_and_translated_from_the_copy(tmp_path, home, mon
         assert sum(w in got.text.split() for w in words) >= 0.9 * len(words)
     images = [b for b in book.blocks if b.kind == "image"]
     assert len(images) == 2  # the diagram of each page, cut out of the picture, and no letters read in it
-    assert any("Tesseract (eng)" in w for w in book.warnings)
+    assert any("Tesseract (eng)" in w and "put ChessVisionOFF's glyph model" in w for w in book.warnings)
 
     # Read once: the copy is used again, Tesseract or not.
     monkeypatch.setattr(textocr, "find_tesseract", lambda: None)
@@ -247,3 +296,38 @@ def test_no_ocr_leaves_the_scan_unread(tmp_path, home, fake_llama, capsys):
     assert main(["translate", str(pdf), "--to", "tr", "--server-url", url, "--no-ocr"]) == 2
     assert "no text to translate" in capsys.readouterr().err
     assert not (home / "ocr").exists()
+
+
+def test_with_the_glyph_model_the_words_tesseract_read_are_put_right(tmp_path, home, monkeypatch):
+    _tesseract_with("eng")
+    seen = []
+
+    def fix(layer, hocr, gray, model):  # stands in for the network: "knight" is the word it reads otherwise
+        seen.append((model, "knight" in hocr, gray.shape))
+        old, new = ("knight ".encode("utf-16-be").hex().upper().encode(),
+                    "KNIGHT ".encode("utf-16-be").hex().upper().encode())
+        with pymupdf.open("pdf", layer) as doc:  # Tesseract's page stream is compressed
+            (xref,) = doc[0].get_contents()
+            stream = doc.xref_stream(xref)
+            doc.update_stream(xref, stream.replace(old, new))
+            return doc.tobytes(), stream.count(old)
+
+    monkeypatch.setattr(glyph_ocr, "load", lambda: "model")
+    monkeypatch.setattr(glyph_ocr, "fix_figurines", fix)
+    copy = textocr.readable(_scanned_book(tmp_path))
+    assert seen == [("model", True, (3509, 2480))]  # the page Tesseract read, at its 300 dpi
+    book = extract(copy)
+    assert "KNIGHT" in " ".join(b.text for b in book.blocks)
+    assert any("figurines were read again with ChessVisionOFF's glyph model" in w for w in book.warnings)
+    info = textocr.reading(pymupdf.open(copy))
+    assert info["glifos"] and info["figurinhas"] == 1
+
+
+def test_a_glyph_model_put_in_later_reads_the_book_again(tmp_path, home):
+    pdf = _scanned_book(tmp_path)
+    before = textocr.cache_path(pdf)
+    model, meta = glyph_ocr.model_paths()
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"weights")
+    meta.write_text("{}", encoding="utf-8")
+    assert textocr.cache_path(pdf) != before
