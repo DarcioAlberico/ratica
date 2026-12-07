@@ -16,7 +16,7 @@ from statistics import median
 
 import pymupdf
 
-from . import chessfonts, glyph_images, notation, pictures, positions, scanned
+from . import chessfonts, glyph_images, notation, pictures, positions, scanned, textocr
 from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -910,6 +910,15 @@ def _diagram_share(spans) -> float:
     return board / chars if chars else 0.0
 
 
+def _even_sizes(spans: list[dict]) -> None:
+    """An OCR layer sizes each word to its own ink (Tesseract sets "1." smaller than "DxPj?"), which reads as a
+    change of style in the middle of a line: give the whole line one size, its characters' median."""
+    sizes = sorted(s["size"] for s in spans for ch in s["text"] if not ch.isspace())
+    if sizes:
+        for s in spans:
+            s["size"] = sizes[len(sizes) // 2]
+
+
 def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset(),
                 words: Counter | None = None):
     """Yield one dict per text segment or image, with its text, style and position."""
@@ -934,6 +943,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
             lines = []
             for l in b["lines"]:
                 line_spans = [_recognise(page, chessfonts.decode_span(sp, figurines), symbolic) for sp in drop_accents(l["spans"])]
+                if pno in scans:
+                    _even_sizes(line_spans)
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
                               "spans": [s for s in line_spans if s["text"].strip()]})
             spans = [s for l in lines for s in l["spans"]]
@@ -947,8 +958,9 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
             misencoded = any(MISENCODED_MATH.search(s["text"]) or UNMAPPED.search(s["text"]) for s in math_spans)
             if any(s.get("recognised") for s in spans) and sum(len(l["text"].split()) for l in lines) < PROSE_WORDS:
                 misencoded = True  # a recognised symbol in a short text: an equation, keep it as it is
-            mono = all(_is_mono(s) for s in spans)
-            keep = [] if mono else [s["text"].strip() for s in spans if _is_mono(s)]
+            # An OCR layer's font (Tesseract's GlyphLessFont is fixed pitch) says nothing of the printed type.
+            mono = pno not in scans and all(_is_mono(s) for s in spans)
+            keep = [] if mono or pno in scans else [s["text"].strip() for s in spans if _is_mono(s)]
             y0, y1 = b["bbox"][1], b["bbox"][3]
             base = {"mono": mono, "page": pno, "in_margin": y1 < height * MARGIN or y0 > height * (1 - MARGIN),
                     "figure": any(_is_vertical(l) for l in b["lines"]), "diagram": False}
@@ -1087,14 +1099,16 @@ def _is_furniture(r, furniture, offsets) -> bool:
     return any(n - r["page"] in offsets for n in _label_numbers(r))
 
 
-def _continues(prev: Block, cur: Block) -> bool:
+def _continues(prev: Block, cur: Block, scans=frozenset()) -> bool:
     """True when ``cur`` is the rest of a paragraph, or of a list item, that ``prev`` left unfinished (on the next
-    page, or in the next column)."""
+    page, or in the next column). On scanned pages the sizes only come near: OCR sizes each line to its ink."""
     if not (prev.kind in ("paragraph", "item") and cur.kind == "paragraph" and prev.parts and cur.parts):
         return False
     a, b = prev.parts[-1], cur.parts[0]
-    return (not re.search(r"[.!?:;\"”')\]]$", prev.text) and cur.text[:1].islower()
-            and (a.size, a.serif, a.bold, a.italic) == (b.size, b.serif, b.bold, b.italic))
+    same_size = a.size == b.size or (a.page in scans and b.page in scans
+                                     and abs(a.size - b.size) <= OCR_SIZE * max(a.size, b.size))
+    return (not re.search(r"[.!?:;\"”')\]]$", prev.text) and cur.text[:1].islower() and same_size
+            and (a.serif, a.bold, a.italic) == (b.serif, b.bold, b.italic))
 
 
 def _absorb_fragments(blocks: list[Block]):
@@ -1116,10 +1130,10 @@ def _absorb_fragments(blocks: list[Block]):
                     break
 
 
-def _merge(blocks: list[Block], words: Counter | None = None) -> list[Block]:
+def _merge(blocks: list[Block], words: Counter | None = None, scans=frozenset()) -> list[Block]:
     out = []
     for b in blocks:
-        if out and _continues(out[-1], b):
+        if out and _continues(out[-1], b, scans):
             prev = out[-1]
             prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
             prev.keep += b.keep
@@ -1131,6 +1145,7 @@ def _merge(blocks: list[Block], words: Counter | None = None) -> list[Block]:
 
 OCR_LINE_GAP = 0.9  # line heights: OCR lines this close under each other are one paragraph …
 OCR_INDENT = 0.8  # … unless the next one is indented this much (line heights): a new paragraph starts
+OCR_SIZE = 0.15  # OCR sizes of the same type differ by up to this share
 
 
 GUTTER_MIN = 6  # points of empty width between two columns
@@ -1224,7 +1239,10 @@ def _ocr_paragraphs(blocks: list[Block], scans: set[int], words: Counter | None 
         if (prev and b.page in scans and prev.page == b.page and prev.kind == b.kind == "paragraph"
                 and prev.parts and b.parts and not notation.is_notation_only(prev.text)
                 and not notation.is_notation_only(b.text)):
-            a, c = pymupdf.Rect(prev.parts[-1].rect), pymupdf.Rect(b.parts[0].rect)
+            # Its last line and this one's first: Tesseract's layer holds a whole paragraph in one block.
+            last, first = prev.parts[-1], b.parts[0]
+            a = pymupdf.Rect(last.boxes[-1] if last.boxes else last.rect)
+            c = pymupdf.Rect(first.boxes[0] if first.boxes else first.rect)
             left = min(pymupdf.Rect(p.rect).x0 for p in prev.parts)
             height = max(a.height, 1)
             if (-0.3 * height <= c.y0 - a.y1 <= OCR_LINE_GAP * height and c.x0 < a.x1 and c.x1 > a.x0
@@ -1379,7 +1397,7 @@ def extract(path) -> Book:
     _absorb_fragments(blocks)
     blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
     blocks = _ocr_paragraphs(blocks, scans, words)
-    blocks = _merge(blocks, words)
+    blocks = _merge(blocks, words, scans)
     _mark_centred(blocks, page_dicts)
     blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
@@ -1402,9 +1420,15 @@ def extract(path) -> Book:
                              "(♘ as N): writing the moves as figurines (--notation figurine) puts them back")
     elif not any(b.translatable for b in blocks) and any(scanned.picture_cover(p) >= scanned.SCAN_COVER
                                                          for p in doc):
-        book.warnings.append("this PDF is a scan with no text to translate: give it a text layer first, e.g. with "
+        book.warnings.append("this PDF is a scan with no text to translate: install Tesseract (the free OCR "
+                             "program) and Ratica reads its pages itself, or give it a text layer first, e.g. with "
                              "ChessVisionOFF (cvoff-texto-pesquisavel book.pdf --piso 0), and translate that PDF")
-    if ocr:
+    read_here = textocr.reading(doc)
+    if read_here:
+        book.warnings.append(f"the scanned pages were read here with Tesseract ({read_here.get('lingua')}): chess "
+                             "notation read from a scan is often wrong (a figurine read as a letter, 1 as l), and "
+                             "the translation keeps those errors")
+    elif ocr:
         book.warnings.append(f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
                              "often misread, and the translation keeps those errors")
     return book

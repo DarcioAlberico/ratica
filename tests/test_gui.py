@@ -175,8 +175,9 @@ def test_a_book_without_chess_has_no_notation_choice(qtbot, ready, book_pdf):
     assert w.notation_style() == "original" and w.diagram_font() == ""
 
 
-def test_a_pdf_without_text_says_so_and_its_warnings_show(qtbot, ready, tmp_path):
+def test_a_pdf_without_text_says_so_and_its_warnings_show(qtbot, ready, tmp_path, monkeypatch):
     import pymupdf
+    monkeypatch.setattr(gui.textocr, "find_tesseract", lambda: None)  # nothing to read the scan with
     doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 595, 842), False)
@@ -189,3 +190,28 @@ def test_a_pdf_without_text_says_so_and_its_warnings_show(qtbot, ready, tmp_path
     assert not w.start_button.isEnabled()
     assert "no text to translate" in w.estimate.text()
     assert "⚠" in w.book_info.text()  # the scan's warning: give it a text layer first
+
+
+def test_a_scan_is_read_in_the_background_then_opened(qtbot, ready, book_pdf, tmp_path, monkeypatch):
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(book_pdf.read_bytes())
+    calls = []
+
+    def readable(pdf, on_progress=None, should_stop=None):
+        if on_progress:  # the reading itself, in the worker thread
+            calls.append(pdf)
+            on_progress(1, 3)
+            read[0] = True
+        return book_pdf if read[0] else pdf
+
+    read = [False]
+    monkeypatch.setattr(gui.textocr, "pending", lambda pdf: 0 if read[0] else 3)
+    monkeypatch.setattr(gui.textocr, "readable", readable)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.open_pdf(scan)
+    assert "Tesseract" in w.book_info.text() and "3 pages" in w.book_info.text()
+    assert not w.start_button.isEnabled()
+    qtbot.waitUntil(lambda: w.book is not None, timeout=5000)
+    assert calls == [scan] and w.pdf == scan  # the translation is still named after the scan
+    assert "3 pages" in w.book_info.text() and w.start_button.isEnabled()

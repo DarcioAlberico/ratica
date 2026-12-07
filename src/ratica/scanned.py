@@ -21,6 +21,7 @@ SCAN_COVER = 0.6  # a picture over this share of the page makes it a scanned pag
 INVISIBLE_SHARE = 0.9  # … when nearly all its text is invisible (or it has none)
 CHESSVISIONOFF = "ChessVisionOFF"  # the start of the producer of every PDF ChessVisionOFF writes
 CHESSVISIONOFF_DIAGRAMS = "chessvisionoff-diagramas.json"  # the file in the PDF with its diagram boxes
+RATICA_DIAGRAMS = "ratica-diagrams.json"  # the same, in the copy Ratica gives a text layer (see ``textocr``)
 
 # Diagrams on a scanned page: a dense, nearly square patch of ink that is not text.
 FIND_DPI = 30
@@ -67,9 +68,10 @@ def annotated_diagrams(doc) -> dict[int, list[pymupdf.Rect]]:
     ``{"unidade": "pt", "paginas": {"<0-based page>": [{"bbox": [x0, y0, x1, y1], ...}]}}``. A page it read
     and found no diagram on is there with no box; a page it did not read is not there."""
     try:
-        if CHESSVISIONOFF_DIAGRAMS not in doc.embfile_names():
+        name = next((n for n in (CHESSVISIONOFF_DIAGRAMS, RATICA_DIAGRAMS) if n in doc.embfile_names()), None)
+        if name is None:
             return {}
-        data = json.loads(doc.embfile_get(CHESSVISIONOFF_DIAGRAMS))
+        data = json.loads(doc.embfile_get(name))
         if data.get("unidade", "pt") != "pt":
             return {}
         out = {}
@@ -83,14 +85,15 @@ def annotated_diagrams(doc) -> dict[int, list[pymupdf.Rect]]:
         return {}  # a damaged or foreign file: look for the diagrams as without it
 
 
-def diagram_regions(page, text_rects=()) -> list[pymupdf.Rect]:
+def diagram_regions(page, text_rects=(), ink_level: int = INK, dpi: int = FIND_DPI) -> list[pymupdf.Rect]:
     """Boxes of the diagrams printed on a scanned page: patches of ink that are dense, nearly square and
-    large, once the lines of the text layer (``text_rects``) are wiped out."""
-    pix = page.get_pixmap(dpi=FIND_DPI, colorspace=pymupdf.csGRAY)
+    large, once the lines of the text layer (``text_rects``) are wiped out. Pixels darker than ``ink_level``
+    are ink; the page is looked at drawn at ``dpi``."""
+    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
     w, h = pix.width, pix.height
     sx, sy = w / page.rect.width, h / page.rect.height
     data = pix.samples
-    ink = bytearray(1 if v < INK else 0 for v in data[: w * h]) if pix.n == 1 else bytearray(w * h)
+    ink = bytearray(1 if v < ink_level else 0 for v in data[: w * h]) if pix.n == 1 else bytearray(w * h)
     for r in text_rects:
         x0, y0 = max(0, int(r.x0 * sx) - 1), max(0, int(r.y0 * sy) - 1)
         x1, y1 = min(w, int(r.x1 * sx) + 2), min(h, int(r.y1 * sy) + 2)

@@ -129,10 +129,17 @@ This fork translates chess books without touching a single move.
   each board twice at two scales, and keeps a position only when both readings agree, every square is read with at
   least 99% certainty and the position is possible; any other board stays a picture. `ratica fonts` says whether
   the model is installed. In the app, these are the *Diagrams* and *PDF* rows.
-- **Scanned books**: make a text layer first with
+- **Scanned books**: a scan with no text layer is read by Ratica itself with
+  [Tesseract](https://github.com/tesseract-ocr/tesseract), the free OCR program, when it is installed (on Windows,
+  the UB Mannheim installer, with the data of the book's language; elsewhere the `tesseract-ocr` package, or name
+  the program in `RATICA_TESSERACT`). The pages are read once, in the book's language (told from a few pages read
+  first, or `--source`), with the diagrams hidden from the OCR; the copy with the text layer is kept in Ratica's data
+  folder, under `ocr/`, and used again. `--no-ocr` leaves the scan as it is; `ratica fonts` says whether Tesseract
+  was found. A scan can also come with a text layer already made, for example by
   [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
-  (`cvoff-texto-pesquisavel book.pdf --piso 0`). Ratica reads it, takes the diagrams' positions from it, and writes
-  an EPUB and a new PDF (never over the scanned image). The translation is only as good as the OCR.
+  (`cvoff-texto-pesquisavel book.pdf --piso 0`). Either way Ratica takes the diagrams from the page picture and
+  writes an EPUB and a new PDF (never over the scanned image). The translation is only as good as the OCR: prose is
+  read almost without error, chess notation less well (a figurine read as a letter).
 - **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why
   (also a translation that the page in the original layout could not take; the EPUB has it), the book's fonts and
   how they were read, and shows each page with a box on every block.
@@ -185,8 +192,8 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 
 ## Known limitations
 
-- Scanned PDFs (pages that are images) need a text layer made by an OCR program first (see *Chess books*); Ratica
-  has no OCR of its own.
+- Scanned PDFs (pages that are images) are read with Tesseract, which must be installed (see *Chess books*); the
+  moves in them are read less surely than the prose.
 - Text inside images stays in the original language.
 - Formulas are kept exactly as they are, so a sentence that is part of a formula stays in the original language.
 - Pages rotated sideways (wide tables) stay in the original language.
@@ -199,7 +206,7 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 
 | v1 (now) | v2 |
 |---|---|
-| Text PDFs → PDF + EPUB | OCR for scanned pages |
+| Text PDFs → PDF + EPUB, scans read with Tesseract | Better OCR of chess notation |
 | Code, URL, formula and name protection | Translated diagram labels |
 | Resumable, parallel translation | Splitting large tables |
 | Automatic hardware setup | Glossary for consistent terms |

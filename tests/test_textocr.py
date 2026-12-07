@@ -1,0 +1,249 @@
+import pymupdf
+import pytest
+
+from ratica import scanned, textocr
+from ratica.docmodel import Block, Part
+from ratica.extract import _continues, _even_sizes, _ocr_paragraphs, extract
+
+FIRST = ["The knight is the only piece that jumps over the", "others. It moves two squares straight ahead and",
+         "then one square to the side, and so it always", "lands on a square of the other colour."]
+SECOND = ["A new paragraph starts here, indented, and it", "says more about the pieces and the board."]
+
+
+def _board(page, x, y, size=160):
+    sq = size / 8
+    page.draw_rect(pymupdf.Rect(x, y, x + size, y + size), color=(0, 0, 0), width=1.5)
+    for r in range(8):
+        for c in range(8):
+            if (r + c) % 2:
+                page.draw_rect(pymupdf.Rect(x + c * sq, y + r * sq, x + (c + 1) * sq, y + (r + 1) * sq),
+                               color=None, fill=(0.55, 0.55, 0.55))
+    for c, letter in enumerate("RNBQKBNR"):  # pieces Tesseract would read as letters, were the board not hidden
+        page.insert_text((x + c * sq + 5, y + sq - 5), letter, fontname="hebo", fontsize=14)
+
+
+def _printed_page() -> pymupdf.Pixmap:
+    """A book page with two paragraphs (the second indented) and a diagram, drawn as a scanner sees it."""
+    printed = pymupdf.open()
+    page = printed.new_page(width=595, height=842)
+    y = 100
+    for paragraph in (FIRST, SECOND):
+        for i, line in enumerate(paragraph):
+            page.insert_text((60 + (20 if i == 0 else 0), y), line, fontname="tiro", fontsize=12)
+            y += 16
+    _board(page, 60, 300)
+    return page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+
+
+def _scanned_book(tmp_path, pages=1, digital=0, name="scan.pdf"):
+    """``pages`` scanned pages with no text layer, then ``digital`` pages of plain text."""
+    picture = _printed_page()
+    doc = pymupdf.open()
+    for _ in range(pages):
+        page = doc.new_page(width=595, height=842)
+        page.insert_image(page.rect, pixmap=picture)
+    for _ in range(digital):
+        doc.new_page(width=595, height=842).insert_text((72, 100), "Plain text on a page.", fontname="helv")
+    doc.save(tmp_path / name)
+    return tmp_path / name
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    return tmp_path / "home"
+
+
+def _tesseract_with(lang):
+    exe = textocr.find_tesseract()
+    if exe is None or lang not in textocr.installed_languages(exe):
+        pytest.skip(f"Tesseract with its {lang} data is not installed")
+    return exe
+
+
+def test_only_a_book_of_scans_is_read(tmp_path):
+    assert textocr.unread_pages(pymupdf.open(_scanned_book(tmp_path, 1))) == [0]  # a one-page scan
+    assert textocr.unread_pages(pymupdf.open(_scanned_book(tmp_path, 3, digital=2, name="b.pdf"))) == [0, 1, 2]
+    # A scanned cover on a digital book is no reason to read the book.
+    assert textocr.unread_pages(pymupdf.open(_scanned_book(tmp_path, 1, digital=30, name="c.pdf"))) == []
+
+
+def test_board_regions_find_the_board_and_not_the_prose(tmp_path):
+    page = pymupdf.open(_scanned_book(tmp_path))[0]
+    (board,) = textocr.board_regions(page)
+    assert abs(board.x0 - 60) < 6 and abs(board.y0 - 300) < 6 and abs(board.width - 160) < 10
+
+
+def test_the_diagrams_are_hidden_from_tesseract(tmp_path):
+    page = pymupdf.open(_scanned_book(tmp_path))[0]
+    textocr._page_image(page, textocr.board_regions(page), tmp_path / "page.png")
+    seen = pymupdf.Pixmap(tmp_path / "page.png")
+    scale = textocr.DPI / 72
+
+    def ink(x0, y0, x1, y1):
+        return sum(seen.pixel(int(x * scale), int(y * scale))[0] < 128
+                   for x in range(x0, x1, 2) for y in range(y0, y1, 2))
+
+    assert ink(60, 300, 220, 460) == 0  # the board: white
+    assert ink(60, 85, 400, 190) > 50  # the prose: as printed
+
+
+def _framed_board_page(tmp_path, prose_box=False):
+    """A board as modern books print it: a thick frame, the dark squares lightly hatched, files and ranks
+    printed beside it, and prose right under it; or a square box of prose, framed the same way."""
+    printed = pymupdf.open()
+    page = printed.new_page(width=595, height=842)
+    x, y, size = 200, 100, 192
+    sq = size / 8
+    page.draw_rect(pymupdf.Rect(x, y, x + size, y + size), color=(0, 0, 0), width=4)
+    if prose_box:
+        for i in range(12):
+            page.insert_text((x + 10, y + 20 + 14 * i), "Words in a framed box.", fontname="tiro", fontsize=11)
+    else:
+        for r in range(8):
+            for c in range(8):
+                if (r + c) % 2:
+                    x0, y0 = x + c * sq, y + r * sq
+                    for k in range(1, 16):  # hatching: thin light diagonal lines over the whole square
+                        t = k * sq / 8
+                        page.draw_line((x0 + max(0, t - sq), y0 + min(t, sq)), (x0 + min(t, sq), y0 + max(0, t - sq)),
+                                       color=(0.75, 0.75, 0.75), width=0.4)
+        for k in range(8):
+            page.insert_text((x + (k + 0.35) * sq, y + size + 13), "abcdefgh"[k], fontname="helv", fontsize=9)
+            page.insert_text((x - 12, y + (k + 0.65) * sq), "87654321"[k], fontname="helv", fontsize=9)
+    page.insert_text((60, y + size + 40), "The prose goes on right under the diagram.", fontname="tiro", fontsize=11)
+    picture = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, pixmap=picture)
+    name = tmp_path / f"framed{int(prose_box)}.pdf"
+    doc.save(name)
+    return pymupdf.open(name)[0]
+
+
+def test_a_framed_board_is_found_with_its_coordinates(tmp_path):
+    (board,) = textocr.board_regions(_framed_board_page(tmp_path))
+    assert board.x0 < 200 - 8 and board.y1 > 100 + 192 + 8  # the ranks on the left, the files below
+    assert abs(board.x1 - 394) < 4 and abs(board.y0 - 98) < 4  # nothing printed on the other two sides
+    assert board.y1 < 100 + 192 + 28  # the prose under it is not hidden
+
+
+def test_a_framed_box_of_prose_is_not_a_board(tmp_path):
+    assert textocr.board_regions(_framed_board_page(tmp_path, prose_box=True)) == []
+
+
+def test_a_paragraph_goes_on_over_the_page_in_a_scan_though_ocr_sized_it_otherwise():
+    def block(page, text, size):
+        return Block(id=f"p{page}", kind="paragraph", text=text, page=page,
+                     parts=[Part(page=page, rect=(50, 100, 300, 140), size=size)])
+
+    end, rest = block(1, "a sentence that the page", 13.1), block(2, "breaks in two.", 12.4)
+    assert _continues(end, rest, scans={1, 2})
+    assert not _continues(end, rest)  # in a digital book a size apart is another style
+    assert not _continues(end, block(2, "breaks in two.", 9.0), scans={1, 2})  # a footnote, say
+
+
+def test_a_line_read_by_ocr_has_one_size():
+    spans = [{"text": "1. ", "size": 6.9}, {"text": "DxPj?, ", "size": 9.4}, {"text": "AxD; ", "size": 10.3}]
+    _even_sizes(spans)
+    assert {s["size"] for s in spans} == {9.4}
+
+
+def test_a_paragraph_ocr_wrote_in_one_block_ends_where_the_next_one_is_indented():
+    def paragraph(n, text, lines):  # Tesseract's layer: a whole paragraph in one block, its first line indented
+        boxes = [(50 if i else 65, 100 + 14 * (n + i), 300, 110 + 14 * (n + i)) for i in range(lines)]
+        rect = (50, boxes[0][1], 300, boxes[-1][3])
+        return Block(id=f"b{n}", kind="paragraph", text=text, page=1,
+                     parts=[Part(page=1, rect=rect, size=10, lines=lines, indent=15, boxes=boxes)])
+
+    first, second = paragraph(0, "One paragraph of prose.", 3), paragraph(3, "Then another one.", 2)
+    assert [b.text for b in _ocr_paragraphs([first, second], {1})] == [first.text, second.text]
+    first, second = paragraph(0, "One paragraph of prose", 3), paragraph(3, "going on.", 2)
+    second.parts[0].boxes[0] = (50, *second.parts[0].boxes[0][1:])  # not indented: the same paragraph
+    assert [b.text for b in _ocr_paragraphs([first, second], {1})] == ["One paragraph of prose going on."]
+
+
+def test_without_tesseract_the_book_is_left_as_it_is(tmp_path, home, monkeypatch):
+    monkeypatch.setattr(textocr, "find_tesseract", lambda: None)
+    pdf = _scanned_book(tmp_path)
+    assert textocr.pending(pdf) == 0
+    assert textocr.readable(pdf) == pdf
+    book = extract(pdf)
+    assert any("install Tesseract" in w for w in book.warnings)
+
+
+def test_a_digital_book_is_not_copied(tmp_path, home):
+    pdf = _scanned_book(tmp_path, 0, digital=3)
+    assert textocr.readable(pdf) == pdf
+    assert not (home / "ocr").exists()
+
+
+def test_a_scanned_book_is_read_and_translated_from_the_copy(tmp_path, home, monkeypatch):
+    _tesseract_with("eng")
+    pdf = _scanned_book(tmp_path, 2)
+    assert textocr.pending(pdf) == 2
+    seen = []
+    copy = textocr.readable(pdf, on_progress=lambda d, t: seen.append((d, t)))
+    assert copy != pdf and copy.name == pdf.name and copy.is_relative_to(home)
+    assert seen[-1] == (2, 2)
+    doc = pymupdf.open(copy)
+    assert all(scanned.is_scanned(p) and scanned.has_text(p) for p in doc)
+    assert textocr.reading(doc)["lingua"] == "eng"
+
+    book = extract(copy)
+    paragraphs = [b for b in book.blocks if b.translatable]
+    assert len(paragraphs) == 4  # two per page: the indent starts the second
+    for got, want in zip(paragraphs[:2], (FIRST, SECOND)):
+        words = " ".join(want).split()
+        assert sum(w in got.text.split() for w in words) >= 0.9 * len(words)
+    images = [b for b in book.blocks if b.kind == "image"]
+    assert len(images) == 2  # the diagram of each page, cut out of the picture, and no letters read in it
+    assert any("Tesseract (eng)" in w for w in book.warnings)
+
+    # Read once: the copy is used again, Tesseract or not.
+    monkeypatch.setattr(textocr, "find_tesseract", lambda: None)
+    assert textocr.pending(pdf) == 0
+    assert textocr.readable(pdf) == copy
+
+
+def test_the_language_is_told_from_the_pages(tmp_path, home):
+    exe = _tesseract_with("eng")
+    pdf = _scanned_book(tmp_path)
+    doc = pymupdf.open(pdf)
+    installed = textocr.installed_languages(exe)
+    assert textocr.choose_language(exe, doc, [0], installed) == "eng"
+    assert textocr.choose_language(exe, doc, [0], installed, source="en") == "eng"
+    assert textocr.choose_language(exe, doc, [0], {"eng"}, source="es") == "eng"  # no Spanish data: English
+
+
+def test_another_source_language_reads_the_pages_again(tmp_path, home):
+    _tesseract_with("spa")
+    pdf = _scanned_book(tmp_path)
+    copy = textocr.readable(pdf, "en")
+    assert textocr.reading(pymupdf.open(copy))["lingua"] == "eng"
+    assert textocr.readable(pdf, "auto") == copy
+    copy = textocr.readable(pdf, "es")
+    assert textocr.reading(pymupdf.open(copy))["lingua"] == "spa"
+
+
+def test_the_cli_reads_a_scan_and_translates_it(tmp_path, home, fake_llama, capsys):
+    from ratica.cli import main
+    _tesseract_with("eng")
+    url, seen = fake_llama
+    pdf = _scanned_book(tmp_path, 2)
+    out = tmp_path / "out"
+    assert main(["translate", str(pdf), "--to", "tr", "--server-url", url, "--out", str(out)]) == 0
+    err = capsys.readouterr().err
+    assert "Reading 2 scanned pages with Tesseract" in err and "Tesseract (eng)" in err
+    assert (out / "scan.tr.epub").exists() and (out / "scan.tr.pdf").exists()  # named after the scan, not the copy
+    asked = " ".join(m["content"] for _, body in seen for m in body["messages"])
+    assert "knight" in asked and "RNBQKBNR" not in asked
+
+
+def test_no_ocr_leaves_the_scan_unread(tmp_path, home, fake_llama, capsys):
+    from ratica.cli import main
+    url, _ = fake_llama
+    pdf = _scanned_book(tmp_path, 2)
+    assert main(["translate", str(pdf), "--to", "tr", "--server-url", url, "--no-ocr"]) == 2
+    assert "no text to translate" in capsys.readouterr().err
+    assert not (home / "ocr").exists()

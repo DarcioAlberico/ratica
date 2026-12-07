@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, boardfonts, diagram_ocr, hardware, lifeline, paths
+from . import __version__, boardfonts, diagram_ocr, hardware, lifeline, paths, textocr
 from .detect import detect_language
 from .engine import language_name
 from .extract import extract
@@ -21,8 +21,8 @@ from .notation import NOTATION_STYLES
 from .service import Settings, book_estimate, load_settings, prepare, translate_pdf
 
 
-def _err(msg):
-    print(msg, file=sys.stderr)
+def _err(msg, end="\n"):
+    print(msg, file=sys.stderr, end=end, flush=True)
 
 
 def _progress_printer():
@@ -83,6 +83,12 @@ def fonts_command(a) -> int:
               "--diagram-font.")
     for name, path in found.items():
         print(f"{name}  ({path})")
+    tesseract = textocr.find_tesseract()
+    if tesseract:
+        print(f"Scanned pages without a text layer are read with {tesseract}")
+    else:
+        print("Scanned pages without a text layer cannot be read: Tesseract is not installed "
+              "(set RATICA_TESSERACT to its program if it is)")
     model = diagram_ocr.model_path()
     if model.is_file():
         print(f"Diagrams printed as pictures are read with {model}")
@@ -101,7 +107,13 @@ def translate_command(a) -> int:
         _err(f"error: no chess diagram font '{a.diagram_font}' (found: {names})")
         return 2
     keep = [t.strip() for t in a.keep.split(",")] if a.keep else []
-    book = extract(pdf)
+    if not a.no_ocr and (pending := textocr.pending(pdf)):
+        _err(f"Reading {pending} scanned pages with Tesseract (once: the result is kept)…")
+    text_pdf = pdf if a.no_ocr else textocr.readable(
+        pdf, a.source, on_progress=lambda d, t: _err(f"\rRead {d}/{t} pages   ", end=""))
+    if text_pdf != pdf:
+        _err("")
+    book = extract(text_pdf)
     for warning in book.warnings:
         _err(f"warning: {warning}")
     if not any(b.translatable for b in book.blocks):
@@ -126,7 +138,7 @@ def translate_command(a) -> int:
 
     result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
                            keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
-                           notation_style=a.notation, diagram_font=a.diagram_font or "")
+                           notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr)
     _err("")
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     if result.get("report"):
@@ -159,6 +171,8 @@ def main(argv=None) -> int:
                    help="chess books: in the EPUB and the reflowed PDF, set the diagrams in this diagram font "
                         "(merida, leipzig… or a .ttf file) instead of pictures: the files get much smaller. "
                         "`ratica fonts` lists the fonts found")
+    t.add_argument("--no-ocr", action="store_true",
+                   help="scanned books: do not read the pages that have no text layer with Tesseract")
     adv = t.add_argument_group("advanced: use your own engine")
     adv.add_argument("--server-url", help="URL of a running llama-server")
     adv.add_argument("--llama-server", help="path to a llama-server executable")
