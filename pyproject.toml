@@ -6,6 +6,7 @@ license = "AGPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = [
     "ebooklib>=0.20",
+    "numpy>=2.0",
     "psutil>=7.2.2",
     "pymupdf>=1.28.2",
     "pymupdf-fonts>=1.0.5",

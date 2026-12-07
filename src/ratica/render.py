@@ -52,20 +52,28 @@ def _board_css(font, url_dir: str = "") -> str:
 
 
 def _as_board(block, font) -> bool:
-    """A diagram drawn in the diagram font ``font`` rather than as its picture."""
-    return font is not None and block.kind == "diagram" and bool(block.fen)
+    """A diagram drawn in the diagram font ``font`` rather than as its picture: one set in a font, or a picture of
+    a board whose position was read (``diagram_ocr``)."""
+    return font is not None and block.kind in ("diagram", "image") and bool(block.fen)
 
 
-def _board_html(block, font, size: str) -> str:
+def _board_html(block, font, size: str, new_page: bool = False) -> str:
+    """The board (and the label above it) as one ``div``; ``new_page`` starts it on a new page."""
     rows = "<br/>".join(html.escape(row, quote=False) for row in boardfonts.rows(block.fen, font.coordinates))
     label = f'<p class="board-label">{html.escape(block.board_label)}</p>' if block.board_label else ""
-    return f'{label}<p class="board" style="font-size: {size}" role="img" aria-label="{block.fen}">{rows}</p>'
+    style = ' style="page-break-before: always"' if new_page else ""
+    return (f'<div id="board-{block.id}"{style}>{label}<p class="board" id="rows-{block.id}" style="font-size: {size}" '
+            f'role="img" aria-label="{block.fen}">{rows}</p></div>')
+
+
+def _board_points(block) -> float:
+    """The font size of a board as wide as the book prints it (at most the text width): ten characters across."""
+    return round(min(block.width or CONTENT_WIDTH, CONTENT_WIDTH) / BOARD_LINES, 1)
 
 
 def _board_size(block, unit: str) -> str:
-    """As wide as the book prints it (at most the text width): the frame is ten characters across."""
-    width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
-    return f"{width / BOARD_LINES:.1f}pt" if unit == "pt" else f"{width / BOARD_LINES / 10.5:.2f}em"
+    points = _board_points(block)
+    return f"{points:.1f}pt" if unit == "pt" else f"{points / 10.5:.2f}em"
 
 
 def _image_name(block) -> str:
@@ -77,9 +85,9 @@ def _is_picture(block) -> bool:
     return block.kind == "image" or (block.kind == "diagram" and bool(block.image))
 
 
-def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "pt") -> str:
+def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "pt", new_page=frozenset()) -> str:
     if _as_board(block, board):
-        return _board_html(block, board, _board_size(block, unit))
+        return _board_html(block, board, _board_size(block, unit), block.id in new_page)
     if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
@@ -115,6 +123,33 @@ def _text(block, translations) -> str:
     return translations.get(block.id, block.text)
 
 
+def _lay_out(page_html: str, css: str, archive, path: Path, boards: dict[str, float]):
+    """Typeset ``page_html`` into ``path``: the headings met (level, text, page), and the ids of the boards cut by
+    the end of a page (MuPDF does not keep a paragraph whole), whose rows (``boards``: id -> height) came out
+    shorter than they are."""
+    story = pymupdf.Story(html=page_html, user_css=css, archive=archive)
+    headings, cut = [], set()
+
+    def record(pos):
+        if pos.heading and pos.open_close & 1 and pos.text:
+            headings.append((pos.heading, " ".join(pos.text.split()), pos.page_num))
+        if pos.id in boards and pos.open_close & 1 and pos.rect[3] - pos.rect[1] < 0.95 * boards[pos.id]:
+            cut.add(pos.id.removeprefix("rows-"))
+
+    writer = pymupdf.DocumentWriter(str(path))
+    where = PAGE + (MARGIN, MARGIN, -MARGIN, -MARGIN)
+    more, page_num = 1, 0
+    while more:
+        page_num += 1
+        device = writer.begin_page(PAGE)
+        more, _ = story.place(where)
+        story.element_positions(record, {"page_num": page_num})
+        story.draw(device)
+        writer.end_page()
+    writer.close()
+    return headings, cut
+
+
 def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=None) -> Path:
     """The reflowed PDF. ``board`` (a ``boardfonts.BoardFont``) sets the diagrams whose position is known in
     that diagram font instead of as pictures."""
@@ -129,26 +164,15 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=N
         css += _board_css(board)
     for b in _pictures(book, board):
         archive.add(b.image, _image_name(b))
-    body = "".join(_block_html(b, _text(b, translations), board=board) for b in _reflowable(book, board))
-    story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=css, archive=archive)
-
-    headings = []
-
-    def record(pos):
-        if pos.heading and pos.open_close & 1 and pos.text:
-            headings.append((pos.heading, " ".join(pos.text.split()), pos.page_num))
-
-    writer = pymupdf.DocumentWriter(str(path))
-    where = PAGE + (MARGIN, MARGIN, -MARGIN, -MARGIN)
-    more, page_num = 1, 0
-    while more:
-        page_num += 1
-        device = writer.begin_page(PAGE)
-        more, _ = story.place(where)
-        story.element_positions(record, {"page_num": page_num})
-        story.draw(device)
-        writer.end_page()
-    writer.close()
+    blocks = _reflowable(book, board)
+    expected = {f"rows-{b.id}": BOARD_LINES * _board_points(b) for b in blocks if _as_board(b, board)}
+    new_page: set[str] = set()
+    for _ in range(4):  # a board cut by the page end starts the next page instead, and the book is laid out again
+        body = "".join(_block_html(b, _text(b, translations), board=board, new_page=new_page) for b in blocks)
+        headings, cut = _lay_out(f"<html lang='{lang}'><body>{body}</body></html>", css, archive, path, expected)
+        if not cut - new_page:
+            break
+        new_page |= cut
 
     # Bookmarks: levels must start at 1 and never skip a level.
     toc, prev = [], 0

@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from . import boardfonts, hardware, install, paths
+from . import boardfonts, diagram_ocr, hardware, install, paths
 from .docmodel import Book
 from .engine import Engine, EngineConfig, make_translator
 from .extract import extract
@@ -149,7 +149,8 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     the EPUB is always reflowed. ``notation_style`` writes the moves' pieces as in the book ("original"), in the
     target language's letters ("letters") or as figurines ("figurine"); see ``notation.localise``.
     ``diagram_font`` (a font name such as "merida", or a font file) sets the diagrams whose position is known in
-    that diagram font in the EPUB and the reflowed PDF, instead of as pictures; see ``boardfonts``.
+    that diagram font in the EPUB and the reflowed PDF, instead of as pictures; see ``boardfonts``. Boards printed
+    as pictures get their position read too when ChessVisionOFF's piece model is installed; see ``diagram_ocr``.
     """
     board = boardfonts.find(diagram_font) if diagram_font else None
     if diagram_font and board is None:
@@ -158,6 +159,8 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     out_dir = Path(out_dir) if out_dir else pdf.parent
     work = work_dir(pdf, out_dir, lang)
     book = extract(pdf)
+    if board is not None:
+        diagram_ocr.read_book(book)
     store = JobStore(work / "job.sqlite")
     done_before = set(store.translations())
     new_words = sum(len(b.text.split()) for b in book.blocks

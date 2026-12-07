@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, boardfonts, hardware, lifeline, paths
+from . import __version__, boardfonts, diagram_ocr, hardware, lifeline, paths
 from .detect import detect_language
 from .engine import language_name
 from .extract import extract
@@ -81,9 +81,13 @@ def fonts_command(a) -> int:
     if not found:
         print("No chess diagram font found. Install one (Chess Merida, for example) or give a font file with "
               "--diagram-font.")
-        return 0
     for name, path in found.items():
         print(f"{name}  ({path})")
+    model = diagram_ocr.model_path()
+    if model.is_file():
+        print(f"Diagrams printed as pictures are read with {model}")
+    else:
+        print(f"Diagrams printed as pictures stay pictures: no piece model at {model} (see ChessVisionOFF)")
     return 0
 
 
