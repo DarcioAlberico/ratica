@@ -104,7 +104,7 @@ This fork translates chess books without touching a single move.
   long algebraic (`e2-e4`), castling, promotion, annotation and evaluation signs (`!?`, `±`, `⩲`), results and old
   descriptive notation (`P-K4`, `Kt-KB3`, `QxP ch`). A paragraph that is only moves is not sent to the model at all.
 - **Chess fonts are read**: figurine fonts (ChessBase, Quality Chess, SkakNew and others), diagram fonts and the
-  New in Chess evaluation signs. Diagrams stay on the page, and become pictures in the EPUB.
+  evaluation signs of ChessBase and New in Chess fonts. Diagrams stay on the page, and become pictures in the EPUB.
 - **The main line stays in bold**, labels such as "Answer:" keep their style, figurines are set tight against
   the move number, and what the book centres (a diagram's caption, a study's source) stays centred.
 - **Chess terms** come from a glossary (`src/ratica/assets/glossary/`): English → Portuguese and Spanish →
@@ -142,8 +142,11 @@ This fork translates chess books without touching a single move.
   read almost without error, chess notation less well. Tesseract has no figurines (it reads ♕ as "W", ♖ and ♗ as
   "2"); with ChessVisionOFF's glyph model (`char_classifier.pt` and `char_meta.json`, put in the same `models`
   folder) Ratica looks again at every word with a digit, and writes the figurines and the move it is sure of
-  (in measured books, a few in a hundred notation characters stay wrong instead of about half). `ratica fonts`
-  says whether the model is there.
+  (in measured books, a few in a hundred notation characters stay wrong instead of about half). It also writes
+  the evaluation signs that Tesseract has no letter for (⩲, ±, ∞, □…) after a move, when the model is sure of
+  them, and puts back the "!?" that Tesseract misreads: in 12 measured books, 164 of 185 evaluation signs come
+  out right instead of 136, and none is added where the book has none. `ratica fonts` says whether the model
+  is there.
 - **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why
   (also a translation that the page in the original layout could not take; the EPUB has it), the book's fonts and
   how they were read, and shows each page with a box on every block.
@@ -197,7 +200,8 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 ## Known limitations
 
 - Scanned PDFs (pages that are images) are read with Tesseract, which must be installed (see *Chess books*); the
-  moves in them are read less surely than the prose, the figurines only with ChessVisionOFF's glyph model.
+  moves in them are read less surely than the prose, the figurines and evaluation signs only with ChessVisionOFF's
+  glyph model, which still misses some rare signs (compensation, ∆, □).
 - Text inside images stays in the original language.
 - Formulas are kept exactly as they are, so a sentence that is part of a formula stays in the original language.
 - Pages rotated sideways (wide tables) stay in the original language.

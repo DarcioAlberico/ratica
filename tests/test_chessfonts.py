@@ -12,12 +12,15 @@ from ratica.extract import extract
     ("SemFigNormal", "N", "♘"),
     ("ABCDEF+SemFigBold", "Q", "♕"),
     ("SemFigNormal", "²", "⩲"),  # ChessBase keeps ⩲ in the superscript two
+    ("SemFigNormal", "©ƒ‚÷¹‰", "⯹↑→∞⌓⟳"),  # compensation, initiative, attack, unclear, better is, development
     ("SPTimeFig", "¤", "♘"),  # the SP fonts keep the pieces in ¢£¤¥¦ …
     ("FigurineCB TimeSP", "Black", "Black"),  # … and their letters are letters
     ("SkakNew-Figurine", "f", "⩲"),  # SkakNew's lowercase letters are signs …
     ("SkakNew-Figurine", "Nf3", "♘f3"),  # … except a file letter before a rank: a square
     ("NICJoannaNova-Book", "22.f4, the pawn", "22.f4+−, the pawn"),
     ("NICHelveticaUtf-8-Bold", "♔e8!䩱", "♔e8!⩱"),
+    ("NICHelveticaCOMYBUtf-8", "30.♗xg5⩱", "30.♗xg5⩲"),  # NIC fonts print ⩲ at U+2A71 …
+    ("NICJoannaNova-Book", "b6⩲", "b6⩱"),  # … and ⩱ at U+2A72
     ("TimesNewRomanPSMT", "N", "N"),  # other fonts pass as they came
 ])
 def test_decode(font, text, expected):

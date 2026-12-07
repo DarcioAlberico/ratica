@@ -15,10 +15,14 @@ read from glyph crops of a NIC book.
 import re
 from collections import Counter
 
-# ChessBase figurine fonts (SemFigNormal, SemFigBold).
+# ChessBase figurine fonts (SemFigNormal, SemFigBold). The signs after "„" were read from glyph crops of the
+# library (Kotronias, Coffeehouse, Barlov, Catalan…): "©" is the equals sign over infinity (compensation, 534
+# times), "ƒ" the arrow up (initiative), "‚" the arrow (attack), "÷" infinity, "¹" the segment (better is), "‰"
+# the circular arrow (development).
 CHESSBASE = {
     "K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "§": "♙",
     "²": "⩲", "³": "⩱", "µ": "∓", "™": "□", "…": "Δ", "„": "⇄",
+    "©": "⯹", "ƒ": "↑", "‚": "→", "÷": "∞", "¹": "⌓", "‰": "⟳",
 }
 # ChessBase "SP" fonts (SPTimeFig, SPAriesFig, FigurineCB TimeSP…), used by Quality Chess: the pieces live in
 # ¢£¤¥¦, and the letters are letters, because whole paragraphs are set in these fonts.
@@ -39,11 +43,13 @@ SKAKNEW = {
 }
 # Any other figurine font: only the capitals are pieces.
 FIGURINE = {"K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙"}
-# New in Chess text fonts (NICJoannaNova, NICHelvetica…): evaluation signs in private code points, and two
-# signs shifted from U+2A7x to U+4A7x (they print as ⩱ and ⩲, the text says 䩱 and 䩲).
+# New in Chess text fonts (NICJoannaNova, NICHelvetica…): evaluation signs in private code points, two signs
+# shifted from U+2A7x to U+4A7x (they print as ⩱ and ⩲, the text says 䩱 and 䩲), and ⩱ and ⩲ themselves swapped:
+# U+2A71 prints the plus over the equals sign (⩲, White is slightly better) and U+2A72 the other way round, in
+# both NIC fonts of the Sakaev (31 and 2 glyphs); no other font of the library swaps them.
 NEW_IN_CHESS = {
     "": "±", "": "∓", "": "+−", "": "−+", "": "=", "": "=∞",
-    "䩱": "⩱", "䩲": "⩲",
+    "䩱": "⩱", "䩲": "⩲", "⩱": "⩲", "⩲": "⩱",
 }
 
 # (part of the font name, table): the first match wins, so the specific names come before "figurine".
