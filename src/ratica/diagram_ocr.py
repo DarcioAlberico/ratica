@@ -262,8 +262,10 @@ def _square_in(box: np.ndarray) -> np.ndarray | None:
     return cut(best)
 
 
-def board(gray: np.ndarray) -> np.ndarray | None:
-    """The board in ``gray`` (floats, white = 1) cut to its eight by eight squares, or None."""
+WHOLE_GAIN = 0.05  # the whole picture is taken for the board when its squares tell apart this much better
+
+
+def _framed(gray: np.ndarray) -> np.ndarray | None:
     x0, y0, x1, y1 = _frame(gray)
     found = gray[y0:y1, x0:x1]
     if min(found.shape) < 64:
@@ -274,6 +276,20 @@ def board(gray: np.ndarray) -> np.ndarray | None:
     found = _tighten(found)
     h, w = found.shape
     return found if max(h, w) <= 1.06 * min(h, w) else None
+
+
+def board(gray: np.ndarray) -> np.ndarray | None:
+    """The board in ``gray`` (floats, white = 1) cut to its eight by eight squares, or None.
+
+    A square picture may be the board itself, with no frame and squares so light they pass for paper: the frame is
+    then sought round the pieces alone and cuts the board short. The whole picture is kept when its squares
+    alternate clearly better than those of the box that was found."""
+    found = _framed(gray)
+    h, w = gray.shape
+    if max(h, w) <= SQUARE * min(h, w) and min(h, w) >= 64:
+        if found is None or checker_contrast(gray) > checker_contrast(found) + WHOLE_GAIN:
+            return gray
+    return found
 
 
 def cells(board: np.ndarray, size: int = BOARD) -> np.ndarray:
