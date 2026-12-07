@@ -276,3 +276,16 @@ def test_a_borderless_board_with_squares_as_light_as_paper_is_taken_whole():
     assert found is not None and found.shape == (320, 320)
     squares = diagram_ocr.cells(found)
     assert squares[0].mean() > 0.99 and squares[1].mean() < 0.95  # a8 light, b8 dark: the grid lies on the squares
+
+
+def test_a_dark_band_with_the_coordinates_round_the_board_is_left_out():
+    board = _board_picture(hatched=False, frame=False, margin=0, dark=0.7)
+    band = 12
+    picture = np.full((320 + 2 * band, 320 + 2 * band), 0.2)  # a dark band, as Hansen's books print round the board
+    picture[band:band + 320, band:band + 320] = board
+    for i in range(8):  # the files and ranks printed white in the band
+        picture[band + 320 + 3:band + 320 + 9, band + 40 * i + 17:band + 40 * i + 23] = 1
+        picture[band + 40 * i + 17:band + 40 * i + 23, 3:9] = 1
+    found = diagram_ocr.board(picture)
+    assert found is not None and found.shape == (320, 320)
+    assert np.array_equal(found, board)

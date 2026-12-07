@@ -231,17 +231,51 @@ def checker_contrast(board: np.ndarray) -> float:
     return float(np.clip(contrast * 2.4 - spread * 0.9, 0.0, 1.0))
 
 
-def _tighten(board: np.ndarray) -> np.ndarray:
-    """``board`` cut to the grid inside a double frame, when that makes its squares tell apart much better: the
-    edges alone pull the grid off boards that were already right (ChessVisionOFF's ``tighten_board``)."""
+BAND = 0.10  # a dark band round the board (coordinates printed in it) is at most this share of the side
+
+
+def _grid_inside(board: np.ndarray) -> np.ndarray | None:
     h, w = board.shape
     gx, gy = _fit_grid(_edge_profile(board, axis=1)), _fit_grid(_edge_profile(board, axis=0))
     if gx is None and gy is None:
-        return board
+        return None
     (x0, x1), (y0, y1) = gx or (0, w), gy or (0, h)
-    inner = board[y0:y1, x0:x1]
-    before, after = checker_contrast(board), checker_contrast(inner)
-    return inner if after >= before + 0.10 and after >= before * 1.3 else board
+    return board[y0:y1, x0:x1]
+
+
+def _band(ink_share: np.ndarray) -> int:
+    """How many of the first rows are ink nearly across: a band thicker than a line, or 0."""
+    limit = int(len(ink_share) * BAND)
+    n = 0
+    while n < limit and ink_share[n] >= FRAME_RUN:
+        n += 1
+    return n if n < limit else 0
+
+
+def _inside_band(board: np.ndarray) -> np.ndarray | None:
+    """``board`` without the dark band framing it, the coordinates printed white in it (Hansen's books): the band
+    holds no long unbroken line, and the grid fitted to the edges lands a few pixels off the squares."""
+    ink = board < INK
+    rows, cols = ink.mean(axis=1), ink.mean(axis=0)
+    top, bottom, left, right = _band(rows), _band(rows[::-1]), _band(cols), _band(cols[::-1])
+    if not top + bottom + left + right:
+        return None
+    return board[top:len(rows) - bottom, left:len(cols) - right]
+
+
+def _tighten(board: np.ndarray) -> np.ndarray:
+    """``board`` cut to the grid inside a double frame or a dark band, when that makes its squares tell apart much
+    better: the edges alone pull the grid off boards that were already right (ChessVisionOFF's ``tighten_board``).
+    Of the two cuts, the one whose squares tell apart best."""
+    before = checker_contrast(board)
+    best, best_contrast = board, before
+    for inner in (_grid_inside(board), _inside_band(board)):
+        if inner is None or min(inner.shape) < 64:
+            continue
+        after = checker_contrast(inner)
+        if after >= before + 0.10 and after >= before * 1.3 and after > best_contrast:
+            best, best_contrast = inner, after
+    return best
 
 
 SQUARE = 1.04  # a board is square: a box longer than this on one side holds something more (a mark, coordinates)
