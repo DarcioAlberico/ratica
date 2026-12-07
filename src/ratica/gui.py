@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGr
                                QLineEdit,
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
-from . import __version__, boardfonts, lifeline, notation, paths
+from . import __version__, boardfonts, lifeline, notation, paths, textocr
 from .detect import detect_language
 from .engine import LANGUAGES
 from .extract import extract
@@ -334,10 +334,16 @@ class MainWindow(QMainWindow):
         if path:
             self.open_pdf(path)
 
-    def open_pdf(self, path):
+    def open_pdf(self, path, read_scan: bool = True):
+        if self.busy:
+            return
         self.pdf = Path(path)
+        pages = textocr.pending(self.pdf) if read_scan else 0
+        if pages:
+            self.read_scan(pages)
+            return
         try:
-            self.book = extract(self.pdf)
+            self.book = extract(textocr.readable(self.pdf))
         except Exception as e:  # a damaged or encrypted PDF
             self.book = None
             QMessageBox.warning(self, "Ratica", f"This PDF cannot be read:\n{e}")
@@ -362,6 +368,27 @@ class MainWindow(QMainWindow):
         for b in (self.open_pdf_button, self.open_epub_button, self.open_review_button):
             b.setEnabled(False)
         self._refresh()
+
+    def read_scan(self, pages: int):
+        """Read a scanned book's pages with Tesseract in the background, then open the copy with their text."""
+        self.busy = True
+        self.book = None
+        self.book_name.setText(f"<b>{self.pdf.name}</b>")
+        self.book_info.setText(f"A scanned book with no text layer: reading its {pages} pages with Tesseract "
+                               "(only this once; the result is kept)…")
+        self._refresh()
+        pdf = self.pdf
+
+        def work():
+            try:
+                textocr.readable(pdf, on_progress=lambda d, t: self.bridge.log.emit(
+                    f"Reading the scanned pages: {d} of {t}"), should_stop=lambda: self.pause_requested)
+                self.bridge.done.emit(("scan", pdf))
+            except Exception as e:
+                (paths.logs_dir() / "last-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                self.bridge.failed.emit(f"The scanned pages could not be read: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
 
     def run_setup(self):
         self.setup_button.setEnabled(False)
@@ -448,6 +475,11 @@ class MainWindow(QMainWindow):
 
     def _on_done(self, payload):
         kind, value = payload
+        if kind == "scan":
+            self.busy = False
+            self.status.setText("")
+            self.open_pdf(value, read_scan=False)
+            return
         if kind == "setup":
             self.settings = value
             self.setup_progress.setVisible(False)
