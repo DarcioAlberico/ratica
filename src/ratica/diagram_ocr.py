@@ -186,19 +186,66 @@ def _span(share: np.ndarray) -> tuple[int, int]:
     return (int(inked[0]), int(inked[-1]) + 1) if len(inked) else (0, len(share))
 
 
+FRAME_GAP = 0.03  # of the side: a second, inner frame line stands at most this far inside the first
+GAP_PAPER = 0.9  # the paper between the two lines of a double frame: not drawn over at least a tenth of the side
+
+
+def _is_line(row: np.ndarray) -> bool:
+    return row.mean() >= FRAME_RUN and _longest_run(row) >= FRAME_RUN * len(row)
+
+
+def _inner_line(drawn: np.ndarray) -> tuple[int, int]:
+    """The rows of ``drawn`` (not paper), from its first, that the frame's line fills, and how many of them to skip to
+    the inner line of a double frame: the frame's line, then paper, then a second line within ``FRAME_GAP``; 0 without
+    one. The inner line, thin, is often split between two rows of a JPEG and fainter than ink in both."""
+    h = len(drawn)
+    gap = max(2, int(h * FRAME_GAP))
+    k = 0
+    while k < gap and _is_line(drawn[k]):
+        k += 1
+    if not k or k == gap:  # no frame line, or a band, not a line
+        return 0, 0
+    for r in range(k + 1, min(h - 1, k + gap)):
+        if _is_line(drawn[r] | drawn[r + 1]):
+            inner = r if drawn[r].mean() >= drawn[r + 1].mean() else r + 1
+            if drawn[k:inner].mean(axis=1).min() >= GAP_PAPER:  # a speck in a thick line, not paper between two
+                return k, 0
+            return k, inner
+    return k, 0
+
+
+def _inner_lines(box: np.ndarray, framed_rows: bool, framed_cols: bool) -> tuple[int, int, int, int]:
+    """How many rows and columns of ``box`` (not paper) to skip, from its top, bottom, left and right, to the inner
+    line of a double frame. The frame is drawn alike all round, so it must show on two sides at least: on one alone, it
+    is a thick line a JPEG has smudged. Where a JPEG has run the two lines together into one band, that side is cut as
+    deep as the opposite one, if its band is as wide."""
+    sides = [_inner_line(box) if framed_rows else (0, 0), _inner_line(box[::-1]) if framed_rows else (0, 0),
+             _inner_line(box.T) if framed_cols else (0, 0), _inner_line(box.T[::-1]) if framed_cols else (0, 0)]
+    if sum(cut > 0 for _, cut in sides) < 2:
+        return 0, 0, 0, 0
+    cuts = [cut for _, cut in sides]
+    for i, j in ((0, 1), (1, 0), (2, 3), (3, 2)):
+        if cuts[i] and not cuts[j] and sides[j][0] >= cuts[i]:
+            cuts[j] = cuts[i]
+    return cuts[0], cuts[1], cuts[2], cuts[3]
+
+
 def _frame(gray: np.ndarray) -> tuple[int, int, int, int]:
-    """The board's box in ``gray``: inside its outermost long straight lines, or the part of the picture that is
-    not blank paper without them."""
+    """The board's box in ``gray``: inside its outermost long straight lines (the inner one of a double frame), or
+    the part of the picture that is not blank paper without them."""
     drawn = gray < PAPER
     (y0, y1), (x0, x1) = _span(drawn.mean(axis=1)), _span(drawn.mean(axis=0))
     ink = gray[y0:y1, x0:x1] < INK
     h, w = ink.shape
     rows, cols = _lines(ink), _lines(ink.T)
-    if len(rows) >= 2 and rows[-1] - rows[0] > h / 2:
+    framed_rows = len(rows) >= 2 and rows[-1] - rows[0] > h / 2
+    framed_cols = len(cols) >= 2 and cols[-1] - cols[0] > w / 2
+    if framed_rows:
         y0, y1 = y0 + rows[0], y0 + rows[-1] + 1
-    if len(cols) >= 2 and cols[-1] - cols[0] > w / 2:
+    if framed_cols:
         x0, x1 = x0 + cols[0], x0 + cols[-1] + 1
-    return x0, y0, x1, y1
+    top, bottom, left, right = _inner_lines(gray[y0:y1, x0:x1] < PAPER, framed_rows, framed_cols)
+    return x0 + left, y0 + top, x1 - right, y1 - bottom
 
 
 def _edge_profile(gray: np.ndarray, axis: int) -> np.ndarray:

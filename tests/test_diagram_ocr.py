@@ -289,3 +289,30 @@ def test_a_dark_band_with_the_coordinates_round_the_board_is_left_out():
     found = diagram_ocr.board(picture)
     assert found is not None and found.shape == (320, 320)
     assert np.array_equal(found, board)
+
+
+def test_the_board_is_cut_at_the_inner_line_of_a_double_frame():
+    margin, side = 30, 320
+    picture = _board_picture(hatched=True, frame=False, margin=margin)
+    a, b = margin - 10, margin + side + 10  # a thick line round the board, a gap of paper, then a thin grey one
+    for edge in (slice(a, a + 3), slice(b - 3, b)):
+        picture[edge, a:b] = 0
+        picture[a:b, edge] = 0
+    c, d = margin - 2, margin + side + 2
+    for edge in (slice(c, c + 2), slice(d - 2, d)):  # split between two rows, fainter than ink in both
+        picture[edge, c:d] = 0.6
+        picture[c:d, edge] = 0.6
+    found = diagram_ocr.board(picture)
+    assert found is not None and max(found.shape) <= side + 4  # the squares and the thin line, not the thick one
+
+
+def test_a_thick_frame_line_smudged_on_one_side_is_not_taken_for_a_double_frame():
+    margin, side = 30, 320
+    picture = _board_picture(hatched=True, frame=False, margin=margin)
+    a, b = margin - 6, margin + side + 6  # one thick line round the board
+    for edge in (slice(a, a + 6), slice(b - 6, b)):
+        picture[edge, a:b] = 0
+        picture[a:b, edge] = 0
+    plain = diagram_ocr._frame(picture.copy())
+    picture[a:b:2, b - 4] = 1  # a JPEG has lightened one column of the right-hand line
+    assert diagram_ocr._frame(picture) == plain  # the box still takes in the whole line
