@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from . import diagram_ocr, paths, scanned
+from . import diagram_ocr, glyph_ocr, paths, scanned
 from .detect import detect_language
 
 DPI = 300
@@ -38,7 +38,7 @@ BOARD_CONTRAST = 0.03  # a board's squares alternate; prose in a dense block doe
 MIN_PAGES = 2  # a picture over a page or two (a cover, a photograph) does not make the book a scan …
 MIN_SHARE = 0.1  # … nor pictures over less than this share of its pages
 SAMPLE_PAGES = 3  # pages read in English first, to tell the book's language
-VERSION = 1  # of the copy: a new version reads the books again
+VERSION = 2  # of the copy: a new version reads the books again
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Ratica's language codes and Tesseract's names for their trained data.
@@ -91,8 +91,10 @@ FRAME_SQUARE = 0.06  # a frame's height and width differ by less than this share
 FRAME_SIDE = 0.9  # its sides are drawn along this share of their length at least
 FRAME_BLANK = 0.05  # a board has hardly a blank row inside its frame; a box of prose has many (14% and more)
 PAPER_INK = 240  # … where even a light hatching counts as ink
+PAPER_TINT = 12  # ink is this much darker than the paper at least
 COORDINATE_REACH = 0.8  # squares: the coordinates printed beside a board stand this close to its frame
 COORDINATE_FILES = 6  # of the 8 files (ranks): marks centred on this many of them are its coordinates
+COORDINATE_ASTRAY = 2  # marks off the files' middles that coordinates may come with (specks)
 
 
 def _gray(page, dpi: int, clip=None) -> np.ndarray:
@@ -107,23 +109,34 @@ def _runs(line: np.ndarray, min_length: int = 1) -> list[tuple[int, int]]:
 
 
 def _coordinate_margin(strip: np.ndarray, square: float) -> int:
-    """How far the coordinates printed along one side of a board reach (0 when there are none). ``strip`` is the
-    ink beside that side, its rows going away from the frame and its columns along it: coordinates are small marks
-    centred on the files (or ranks), nothing longer than a square. The frame's own line, however thick or
-    blurred, is passed over first."""
+    """How far the coordinates printed along one side of a board reach (only the frame's line when there are
+    none). ``strip`` is the ink beside that side, its rows going away from the frame and its columns along it:
+    coordinates are small marks centred on the files (or ranks), one to a file, nothing longer than a square, in
+    one band (what follows a blank row is not theirs: a caption). The frame's own line, however thick or blurred,
+    or a shaded band the coordinates are printed on, is passed over first, and is part of the board."""
     line = 0
     while line < len(strip) and strip[line].mean() > 0.5:
         line += 1
     strip = strip[line:]
-    files = set()
+    marked = strip.any(axis=1)
+    if marked.any():  # the band of marks only, not what is printed after a blank row (a caption)
+        first = int(np.argmax(marked))
+        blank = np.flatnonzero(~marked[first:])
+        if len(blank):
+            strip = strip[:first + int(blank[0])]
+    files, astray = set(), 0
     for start, end in _runs(strip.any(axis=0)):
         if end - start > COORDINATE_REACH * square:
-            return 0  # a word, a line: text, not coordinates
+            return line  # a word, a line: text, not coordinates
         k = (start + end) / 2 / square - 0.5
-        if abs(k - round(k)) <= 0.3:
+        if abs(k - round(k)) > 0.3:
+            astray += 1
+        elif round(k) in files:
+            return line  # two marks on one file: the letters of a caption
+        else:
             files.add(round(k))
-    if len(files) < COORDINATE_FILES:
-        return 0
+    if len(files) < COORDINATE_FILES or astray > COORDINATE_ASTRAY:
+        return line
     return line + int(np.flatnonzero(strip.any(axis=1))[-1]) + 2
 
 
@@ -131,7 +144,8 @@ def framed_boards(page) -> list[pymupdf.Rect]:
     """Boards drawn in a square frame (two long lines, as far apart as they are long, joined by two more), with
     no blank row inside, together with the coordinates printed along their sides."""
     gray = _gray(page, FRAME_DPI)
-    ink, paper = gray < FRAME_INK, gray < PAPER_INK
+    # Anything darker than the paper is ink here, on tinted paper too.
+    ink, paper = gray < FRAME_INK, gray < min(PAPER_INK, float(np.median(gray)) - PAPER_TINT)
     h, w = ink.shape
     lines = [(y, a, b) for y in range(h) for a, b in _runs(ink[y], int(scanned.BOARD_MIN_WIDTH * w))]
     found = []
@@ -156,10 +170,11 @@ def framed_boards(page) -> list[pymupdf.Rect]:
     out = []
     for x0, y0, x1, y1 in boards:
         square, reach = (x1 - x0) / 8, int(COORDINATE_REACH * (x1 - x0) / 8)
-        top = _coordinate_margin(paper[max(0, y0 - reach):y0, x0:x1][::-1], square)
-        bottom = _coordinate_margin(paper[y1:y1 + reach, x0:x1], square)
-        left = _coordinate_margin(paper[y0:y1, max(0, x0 - reach):x0][:, ::-1].T, square)
-        right = _coordinate_margin(paper[y0:y1, x1:x1 + reach].T, square)
+        sides = [gray[max(0, y0 - reach):y0, x0:x1][::-1], gray[y1:y1 + reach, x0:x1],
+                 gray[y0:y1, max(0, x0 - reach):x0][:, ::-1].T, gray[y0:y1, x1:x1 + reach].T]
+        # Ink is darker than the paper right around the board, which may be tinted (the page, or a box).
+        level = min(PAPER_INK, float(np.median(np.concatenate([s.ravel() for s in sides]))) - PAPER_TINT)
+        top, bottom, left, right = (_coordinate_margin(s < level, square) for s in sides)
         out.append(pymupdf.Rect(x0 - left, y0 - top, x1 + right, y1 + bottom) * to_page)
     return out
 
@@ -176,6 +191,11 @@ def board_regions(page) -> list[pymupdf.Rect]:
         if board is not None and diagram_ocr.checker_contrast(board) >= BOARD_CONTRAST:
             boxes.append(rect)
     return boxes
+
+
+def _png_gray(path: Path) -> np.ndarray:
+    pix = pymupdf.Pixmap(str(path))
+    return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width]
 
 
 def _page_image(page, boards, path: Path) -> None:
@@ -215,10 +235,11 @@ def choose_language(exe, doc, pages: list[int], installed: set[str], source: str
 
 def cache_path(pdf: Path) -> Path:
     """Where the copy of ``pdf`` with a text layer is kept: under its own name, in a folder named after the
-    file's place, size and time of change."""
+    file's place, size and time of change, and the glyph model's (a model put in later reads the book again)."""
     pdf = Path(pdf).resolve()
     st = pdf.stat()
-    key = hashlib.sha1(f"{pdf}|{st.st_size}|{st.st_mtime_ns}|{VERSION}".encode()).hexdigest()[:16]
+    model = ",".join(f"{f.stat().st_size}:{f.stat().st_mtime_ns}" for f in glyph_ocr.model_paths() if f.is_file())
+    key = hashlib.sha1(f"{pdf}|{st.st_size}|{st.st_mtime_ns}|{VERSION}|{model}".encode()).hexdigest()[:16]
     return paths.data_dir() / "ocr" / key / pdf.name
 
 
@@ -257,14 +278,16 @@ def searchable(pdf, source: str | None = None, on_progress=None, should_stop=Non
     if not pages:
         return None
     lang = choose_language(exe, doc, pages, installed, source)
+    glyphs, figurines = glyph_ocr.load(), 0
     boards = {}
     layers = {}
     workers = max(1, min(len(pages), (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(workers) as pool:
-        def read(i: int) -> bytes:
+        def read(i: int) -> tuple[bytes, str]:
             base = Path(tmp) / f"p{i}"
-            _run([exe, base.with_suffix(".png"), base, "-l", lang, "--dpi", DPI, "-c", "textonly_pdf=1", "pdf"])
-            return base.with_suffix(".pdf").read_bytes()
+            _run([exe, base.with_suffix(".png"), base, "-l", lang, "--dpi", DPI, "-c", "textonly_pdf=1", "pdf",
+                  "hocr"])
+            return base.with_suffix(".pdf").read_bytes(), base.with_suffix(".hocr").read_text(encoding="utf-8")
 
         futures = {}
         for i in pages:  # pymupdf draws the pages here, one at a time; Tesseract reads them side by side
@@ -275,14 +298,19 @@ def searchable(pdf, source: str | None = None, on_progress=None, should_stop=Non
             _page_image(doc[i], boards[i], Path(tmp) / f"p{i}.png")
             futures[i] = pool.submit(read, i)
         for n, i in enumerate(pages, start=1):
-            layers[i] = futures[i].result()
+            layers[i], hocr = futures[i].result()
+            if glyphs is not None:  # the figurines Tesseract cannot read, from ChessVisionOFF's glyph model
+                layers[i], changed = glyph_ocr.fix_figurines(layers[i], hocr, _png_gray(Path(tmp) / f"p{i}.png"),
+                                                             glyphs)
+                figurines += changed
             if on_progress:
                 on_progress(n, len(pages))
     for i in pages:
         page = doc[i]
         with pymupdf.open("pdf", layers[i]) as layer:
             page.show_pdf_page(page.rect, layer, 0, overlay=True)
-    info = {"unidade": "pt", "ocr": "tesseract", "lingua": lang, "lidas": pages,
+    info = {"unidade": "pt", "ocr": "tesseract", "lingua": lang, "lidas": pages, "figurinhas": figurines,
+            "glifos": glyphs is not None,
             "paginas": {str(i): [{"bbox": [round(v, 2) for v in r]} for r in boards[i]] for i in pages}}
     if scanned.RATICA_DIAGRAMS in doc.embfile_names():
         doc.embfile_del(scanned.RATICA_DIAGRAMS)

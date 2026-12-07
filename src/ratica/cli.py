@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, boardfonts, diagram_ocr, hardware, lifeline, paths, textocr
+from . import __version__, boardfonts, diagram_ocr, glyph_ocr, hardware, lifeline, paths, textocr
 from .detect import detect_language
 from .engine import language_name
 from .extract import extract
@@ -86,6 +86,12 @@ def fonts_command(a) -> int:
     tesseract = textocr.find_tesseract()
     if tesseract:
         print(f"Scanned pages without a text layer are read with {tesseract}")
+        glyphs, meta = glyph_ocr.model_paths()
+        if glyphs.is_file() and meta.is_file():
+            print(f"Their figurines are read with {glyphs}")
+        else:
+            print(f"Their figurines are read as Tesseract reads them (often as letters): no glyph model at {glyphs} "
+                  f"and {meta.name} (see ChessVisionOFF)")
     else:
         print("Scanned pages without a text layer cannot be read: Tesseract is not installed "
               "(set RATICA_TESSERACT to its program if it is)")
