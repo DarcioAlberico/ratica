@@ -64,14 +64,14 @@ def test_without_the_model_files_there_is_no_glyph_reading(tmp_path):
 
 
 # A page of move words drawn with blocks: each glyph a black block whose width says which character it is, the
-# full stop a small square low in the line. The fake network reads the width.
-WIDTHS = {"1": 5, "7": 7, "4": 8, "d": 9, "c": 10, "x": 13, "♗": 14, "♖": 18, "—": 4}
+# full stop a small square low in the line, the hyphen a short bar halfway up. The fake network reads the width.
+WIDTHS = {"1": 5, "7": 7, "4": 8, "d": 9, "c": 10, "x": 13, "♗": 14, "♖": 18, "—": 4, "⩲": 22, "0": 25}
 HEIGHT, TOP = 24, 2
 
 
 class FakeGlyphs(glyph_ocr.GlyphClassifier):
     def __init__(self):
-        self.classes = [*WIDTHS, "C"]
+        self.classes = [*WIDTHS, "C", "O"]
 
     def probabilities(self, glyphs):
         out = np.full((len(glyphs), len(self.classes)), 0.001)
@@ -81,6 +81,8 @@ class FakeGlyphs(glyph_ocr.GlyphClassifier):
                 row[self.classes.index(char)] = 0.3
             elif char == "c":  # the network cannot tell its case: more C than c, but both together are sure
                 row[self.classes.index("C")], row[self.classes.index("c")] = 0.6, 0.39
+            elif char == "0":  # a zero or a capital O: unsure
+                row[self.classes.index("0")], row[self.classes.index("O")] = 0.6, 0.39
             else:
                 row[self.classes.index(char)] = 0.99
         return out
@@ -100,6 +102,9 @@ def _draw(gray, x, glyphs):
         if g == ".":
             gray[TOP + 16:TOP + 20, x:x + 4] = 0
             x += 4
+        elif g == "-":
+            gray[TOP + 9:TOP + 12, x:x + 8] = 0
+            x += 8
         else:
             gray[TOP:TOP + 20, x:x + WIDTHS[g]] = 0
             x += WIDTHS[g]
@@ -166,6 +171,54 @@ def test_a_square_is_written_small_and_a_piece_keeps_the_case_tesseract_saw():
     assert glyph_ocr._notation_reading(list("Cxd4"), "cxd4") == "cxd4"
     assert glyph_ocr._notation_reading(list("Cxd4"), "Cxd4") == "Cxd4"
     assert glyph_ocr._notation_reading(list("C4."), "c4,") == "c4."
+
+
+def test_an_evaluation_sign_tesseract_cannot_read_is_put_after_the_move():
+    gray, hocr, layer = _page([
+        ("11.0-0£", ["1", "1", ".", "0", "-", "0", "⩲"]),  # the network doubts the zeros, not the sign
+        ("17.d4", ["1", "7", ".", "d", "4"]),  # nothing after the move: left alone
+    ])
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["11.0-0⩲", "17.d4"] and changed == 1
+
+
+def _sure(word: str, unsure: dict | None = None) -> list[tuple[str, float]]:
+    return [(c, (unsure or {}).get(c, 1.0)) for c in word]
+
+
+@pytest.mark.parametrize("text, reads, expected", [
+    ("11.0-0£)", _sure("11.0-0⩲)", {"0": 0.62}), "11.0-0⩲)"),  # castling, the zeros doubted
+    ("12.e300]", _sure("12.e3∞1", {"1": 0.79}), "12.e3∞]"),  # the bracket read as "1": Tesseract's stays
+    ("2xg5+.", _sure("♘xg5⩲.", {"♘": 0.81}), "2xg5⩲."),  # the move stays as Tesseract read it
+    ("12.e3", _sure("12.e3⩲"), "12.e3⩲"),  # Tesseract dropped the sign
+    ("10...0-0!2N", _sure("10...0-0!?N", {"0": 0.62}), "10...0-0!?N"),  # what cannot follow a move: "2"
+    ("12.e3!", _sure("12.e3!"), None),  # signs Tesseract reads are left to it …
+    ("12.e3!", _sure("12.e3!?"), None),  # … even when the glyphs say more
+    ("f3's", _sure("f3's"), None),  # no sign after the move
+    ("12.e4+", _sure("12.e3⩲"), None),  # not the same move
+    ("12.e3+", _sure("12.e3⩲", {"⩲": 0.5}), None),  # an unsure sign
+    ("e4-pawn", _sure("e4-pawn"), None),  # a word after the move, not signs
+    ("12.e3⩲;", _sure("12.e3⩲;"), None),  # nothing to change
+])
+def test_the_signs_after_a_move_come_from_its_glyphs(text, reads, expected):
+    assert glyph_ocr._signed(text, reads) == expected
+
+
+def test_two_glyphs_whose_columns_touch_are_read_apart():
+    picture = np.full((20, 29), 255, np.uint8)
+    picture[0:10, 0:18] = 0  # a figurine, 18 wide …
+    picture[12:20, 16:29] = 0  # … and an "x", 13 wide, under its last two columns without touching it
+    assert [p.shape[1] for p, _ in glyph_ocr._split(picture)] == [18, 13]
+    reads = glyph_ocr._read_words(FakeGlyphs(), [[(picture, "", 0, 24)]])  # 29 wide: nothing the network knows
+    assert [c for c, _ in reads[0]] == ["♖", "x"]
+
+
+def test_the_strokes_of_one_glyph_stay_together():
+    equals = np.full((12, 10), 255, np.uint8)
+    equals[2:4, :] = equals[8:10, :] = 0
+    i = np.full((20, 4), 255, np.uint8)
+    i[0:3, 1:3] = i[6:20, :] = 0
+    assert glyph_ocr._split(equals) is None and glyph_ocr._split(i) is None
 
 
 def test_ratica_fonts_says_whether_the_figurines_of_scans_can_be_read(tmp_path, monkeypatch, capsys):
