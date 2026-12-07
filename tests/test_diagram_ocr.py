@@ -266,3 +266,13 @@ def test_a_side_to_move_mark_beside_the_board_is_left_out():
     assert found is not None and found.shape == (320, 320)
     squares = diagram_ocr.cells(found)
     assert squares[0].mean() > 0.99 and squares[1].mean() < 0.8  # the grid lies on the squares: a8 light, b8 dark
+
+
+def test_a_borderless_board_with_squares_as_light_as_paper_is_taken_whole():
+    board = _board_picture(hatched=False, frame=False, margin=0, dark=0.9)  # the whole picture is the board
+    board[165:195, 85:115] = 0  # a piece on c4 and one on f6, far from the picture's edges
+    board[85:115, 205:235] = 0
+    found = diagram_ocr.board(board)
+    assert found is not None and found.shape == (320, 320)
+    squares = diagram_ocr.cells(found)
+    assert squares[0].mean() > 0.99 and squares[1].mean() < 0.95  # a8 light, b8 dark: the grid lies on the squares
