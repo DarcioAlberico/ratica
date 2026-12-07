@@ -146,3 +146,15 @@ def test_extraction_gives_a_diagram_its_position(tmp_path, monkeypatch):
     doc.save(tmp_path / "d.pdf")
     board = next(b for b in extract(tmp_path / "d.pdf").blocks if b.kind == "diagram")
     assert board.fen == FEN and board.image
+
+
+@pytest.mark.parametrize("before", range(16, 24))
+def test_a_board_is_never_cut_by_the_end_of_a_page(tmp_path, before):
+    book, font = _book_with_a_diagram(tmp_path), _font(tmp_path)
+    filler = [Block(f"f{i}", "paragraph", f"Line {i} of the game.", 1, parts=[Part(1, (72, 100, 400, 120))])
+              for i in range(before)]
+    book.blocks[:1] = filler
+    doc = pymupdf.open(write_pdf(book, {}, tmp_path / "b.pdf", "pt", board=font))
+    pages = [n for n, page in enumerate(doc) for line in page.get_text().splitlines()
+             if re.fullmatch(r"\S.{8}\S", line)]
+    assert len(pages) == 10 and len(set(pages)) == 1

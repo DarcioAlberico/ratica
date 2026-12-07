@@ -121,8 +121,14 @@ This fork translates chess books without touching a single move.
   sharp at any size. Ratica uses the diagram fonts installed on the computer (Chess Merida, Leipzig, Cases, Kingdom
   and the others of Marroquin's layout; `ratica fonts` lists them) or a font file given by path; it does not ship
   them. It works for the diagrams the book itself sets in a font (Chess Merida, SkakNew, New In Chess layouts),
-  whose position is read square by square and kept only when every square has its board color; a diagram that is a
-  picture in the book stays a picture. In the app, these are the *Diagrams* and *PDF* rows.
+  whose position is read square by square and kept only when every square has its board color. A diagram that is a
+  picture in the book (or cut out of a scanned page) is read with the piece classifier of
+  [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro), when its model file is installed: copy
+  `models/piece_classifier.pt` from ChessVisionOFF into Ratica's data folder, under `models/`
+  (`%LOCALAPPDATA%\Ratica\models` on Windows); Ratica does not ship it. Ratica runs it with numpy alone, reads
+  each board twice at two scales, and keeps a position only when both readings agree, every square is read with at
+  least 99% certainty and the position is possible; any other board stays a picture. `ratica fonts` says whether
+  the model is installed. In the app, these are the *Diagrams* and *PDF* rows.
 - **Scanned books**: make a text layer first with
   [ChessVisionOFF](https://github.com/DarcioAlberico/ChessVisionOFF_Puro)
   (`cvoff-texto-pesquisavel book.pdf --piso 0`). Ratica reads it, takes the diagrams' positions from it, and writes
