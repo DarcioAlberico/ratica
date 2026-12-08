@@ -79,6 +79,16 @@ def _ring(tall=20, wide=24, dot=True):
     return np.where(ink, 0, 255).astype(np.uint8)
 
 
+def _bracket(sign="[", tall=20, wide=6, top=True, bottom=True):
+    """A bracket ``tall`` x ``wide``: a stem two columns thick down one side, bars two rows thick across its top
+    and bottom (without them, an "L" or a stroke)."""
+    ink = np.zeros((tall, wide), bool)
+    ink[:, :2] = True
+    ink[:2] |= top
+    ink[-2:] |= bottom
+    return np.where(ink[:, ::-1] if sign == "]" else ink, 0, 255).astype(np.uint8)
+
+
 class FakeGlyphs(glyph_ocr.GlyphClassifier):
     def __init__(self):
         self.classes = [*WIDTHS, "C", "O"]
@@ -121,6 +131,9 @@ def _draw(gray, x, glyphs):
         elif g == "⨀":
             gray[TOP:TOP + 20, x:x + 24] = _ring()
             x += 24
+        elif g in "[]":
+            gray[TOP:TOP + 20, x:x + 6] = _bracket(g)
+            x += 6
         else:
             gray[TOP:TOP + 20, x:x + WIDTHS[g]] = 0
             x += WIDTHS[g]
@@ -405,3 +418,21 @@ def test_ratica_fonts_says_whether_the_figurines_of_scans_can_be_read(tmp_path, 
     meta.write_text("{}", encoding="utf-8")
     cli.main(["fonts"])
     assert f"Their figurines are read with {model}" in capsys.readouterr().out
+
+
+def test_a_bracket_is_told_by_its_shape_and_the_move_after_it_is_read():
+    # "[" is an "L" to the network, which is unsure of it: the word is not read anew
+    gray, hocr, layer = _page([("[17.2d4]", ["[", "1", "7", ".", "♗", "d", "4", "]"])])
+    fixed, _ = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["[17.♗d4]"]
+
+
+@pytest.mark.parametrize("picture, shape", [
+    (_bracket("["), "["), (_bracket("]"), "]"), (_bracket("[", tall=40, wide=10), "["),
+    (_bracket("[", top=False), ""),  # an "L"
+    (_bracket("[", top=False, bottom=False), ""),  # a stroke: "|", "l", "1"
+    (_bracket("[", wide=16), ""),  # too wide for a bracket: an "E" or a "C"
+    (_bracket("[", tall=8, wide=3), ""),  # too short for the line
+])
+def test_which_glyphs_are_brackets(picture, shape):
+    assert glyph_ocr._shape(picture, 0, 24) == shape

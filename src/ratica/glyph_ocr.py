@@ -27,12 +27,13 @@ Glyphs are the runs of inked columns in the word's box, widened to whole glyphs 
 middle of one); a run much wider than tall is cut where its ink is thinnest, and each side again while it is (a
 figurine touching its square), and a word whose glyphs do not all read surely is cut less deep and read again (an
 "∞" is wide, and one glyph). A glyph read unsurely whose ink is two pieces side by side is read as two ("–)"
-kerned together), one drawn as "=" over or under "∞" as the sign the two make. A full stop, a hyphen, "=" and "□"
-are told by their shape, which the network loses or doubts once they are stretched to its square, and so is a ring
-with a dot in it (the zugzwang sign, an O to the network); a round glyph in a move's number is a zero, and the
-network's cross is the dagger of a check. Letters whose two cases differ only in size ("c", "x", "o"...) count
-both together, and "c" and "x" are written small but for the piece. A word read anew keeps the "!" and "?" that
-Tesseract read after its move and the glyphs lost (a mark touching the square, read with it).
+kerned together), one drawn as "=" over or under "∞" as the sign the two make. A full stop, a hyphen, "=", "□"
+and brackets are told by their shape, which the network loses or doubts once they are stretched to its square
+("[" looks like an "L"), and so is a ring with a dot in it (the zugzwang sign, an O to the network); a round
+glyph in a move's number is a zero, and the network's cross is the dagger of a check. Letters whose two cases
+differ only in size ("c", "x", "o"...) count both together, and "c" and "x" are written small but for the piece.
+A word read anew keeps the "!" and "?" that Tesseract read after its move and the glyphs lost (a mark touching
+the square, read with it).
 A word the network is unsure of keeps what Tesseract read; so does a letter that is a letter (``Nf3`` in a book
 printed with letters is read as that letter). The new words go into Tesseract's text-only PDF page.
 """
@@ -98,9 +99,9 @@ MOVE_WORD = re.compile(r"^(\d+\.(?:\.\.)?)?([^a-z\s])(\S+)?$")
 # A move Tesseract split in two words: its number, perhaps with one glyph more (the figurine read as a digit,
 # "13.8 xa8"), then the rest of the move no further on than ``NEAR`` times the line's height. Read together, the
 # two must spell a move whose piece is a figurine right after its number.
-NUMBER_WORD = re.compile(r"^\(?\d+(?:\.+\S?)?$")
+NUMBER_WORD = re.compile(r"^[(\[]?\d+(?:\.+\S?)?$")
 NEAR = 1.5
-NUMBERED_PIECE = re.compile(r"^\(?\d+\.+[" + FIGURINES + "]")
+NUMBERED_PIECE = re.compile(r"^[(\[]?\d+\.+[" + FIGURINES + "]")
 WORD = re.compile(r"<span class='ocrx_word'[^>]*?title='bbox (\d+) (\d+) (\d+) (\d+)(?:; x_wconf (\d+))?[;']",
                   re.S)
 WORD_TEXT = re.compile(r"<span class='ocrx_word'[^>]*>(.*?)</span>", re.S)
@@ -285,9 +286,9 @@ def _piece_glyph(gray: np.ndarray, box, text: str) -> tuple[np.ndarray, int] | N
 
 
 def _shape(picture: np.ndarray, top: int, height: int) -> str:
-    """The character a glyph's shape alone shows: ".", "-", "=" or "□", which the network mixes up or doubts once
-    stretched to its square (a stretched "=" looks like ":"), or "". ``top`` is the glyph's first row in its word,
-    ``height`` the word's."""
+    """The character a glyph's shape alone shows: ".", "-", "=", "□", "[" or "]", which the network mixes up or
+    doubts once stretched to its square (a stretched "=" looks like ":"), or "". ``top`` is the glyph's first row
+    in its word, ``height`` the word's."""
     ink = picture < INK
     rows = np.flatnonzero(ink.any(axis=1))
     if not len(rows):
@@ -304,6 +305,25 @@ def _shape(picture: np.ndarray, top: int, height: int) -> str:
         return "="  # two bars, one over the other, wider than tall: ":" is taller than wide, "⇄" not solid
     if tall >= 0.3 * height and 0.8 <= wide / tall <= 1.25 and _boxed(ink[rows[0]:rows[-1] + 1]):
         return "□"
+    if tall >= 0.6 * height and wide <= 0.4 * tall:
+        return _bracket(ink[rows[0]:rows[-1] + 1])
+    return ""
+
+
+def _bracket(ink: np.ndarray) -> str:
+    """"[" or "]" when a tall, narrow glyph's ink is a stem down one side and a bar across its top and its bottom
+    (the network, seeing it stretched to its square, takes "[" for an "L"), else ""."""
+    h, w = ink.shape
+    e = max(1, round(0.08 * h))
+    if ink[:e].any(axis=0).mean() < 0.8 or ink[-e:].any(axis=0).mean() < 0.8:
+        return ""
+    middle, half = ink[e + 1:h - e - 1], w // 2
+    if not len(middle) or not middle.any(axis=1).all():
+        return ""
+    sides = (("[", middle[:, 0], middle[:, half + 1:]), ("]", middle[:, -1], middle[:, :w - half - 1]))
+    for sign, stem, rest in sides:  # the stem inked all down, the other half empty
+        if stem.mean() >= 0.95 and (~rest.any(axis=1)).mean() >= 0.95:
+            return sign
     return ""
 
 
@@ -515,7 +535,7 @@ def _number(row: list[tuple[str, float, float]]) -> list[tuple[str, float]]:
     """A word's glyphs read (character, how surely, how surely a zero or an O), the round glyphs of the move
     number it opens read as zeros ("1O." -> "10."), as surely as they are either: a number has no letters."""
     chars = [c for c, *_ in row]
-    first = 1 if chars[:1] == ["("] else 0
+    first = 1 if chars[:1] in (["("], ["["]) else 0
     end = first + 1 if first < len(chars) and chars[first] in "123456789" else first
     while first < end < len(chars) and (chars[end].isdigit() or chars[end] in ROUND):
         end += 1
