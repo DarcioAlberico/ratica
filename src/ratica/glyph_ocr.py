@@ -12,7 +12,9 @@ Three looks at the words Tesseract read, in its hOCR, on the page picture it rea
 - in a word that can be a move (its number, then a glyph that is not a lowercase letter, then something) the glyph
   that may be a piece: when the network surely sees a figurine there, it replaces what Tesseract wrote for it;
 - every short word with a digit or a figurine, glyph by glyph: when the network is sure of every glyph and they
-  spell notation, the word becomes what they spell ("1l.♗d4" -> "11.♗d4");
+  spell notation, the word becomes what they spell ("1l.♗d4" -> "11.♗d4"). So do shorter words without a digit
+  that may be a move all the same: one with a letter where a square's digit goes ("Rxfl", "bS.", "dé", the 1, 5
+  and 6 Tesseract took for letters), and one Tesseract itself doubted ("bho" for ♔h6: the king, the "h", the "6");
 - in such a word that was not replaced, the signs after the move's last square (or castling): when the network is
   sure of them and they hold a sign Tesseract cannot read, or Tesseract wrote there what cannot follow a move, they
   replace what Tesseract wrote there, while the move keeps Tesseract's reading ("11.0-0£)" -> "11.0-0⩲)", the
@@ -29,6 +31,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -42,6 +45,14 @@ INK = 128  # darker than this (of 255) is ink
 SURE = 0.98  # the network must see the figurine at least this surely
 FIGURINES = "♔♕♖♗♘"
 WORD_SURE = 0.9  # every glyph of a word read again must be at least this sure
+# A word without a digit is read again too when it may be a move all the same, up to this many characters: one
+# Tesseract doubted (its x_wconf below ``DOUBTED``, of 100), or one with a letter it writes for a rank's digit
+# ("l" or "I" for 1, "S" for 5, "é" for 6) where a move's square ends ("Rxfl", "bS.", "dé", "Bal" for ♖a1).
+SHORT = 8
+DOUBTED = 80
+RANK_LOOKALIKES = "lIi|ZzSsé"
+LOOKS_LIKE_MOVE = re.compile(r"^(?:\d+\.+)?[^\sa-z]{0,2}[a-h]?x?[a-h][" + re.escape(RANK_LOOKALIKES)
+                             + r"][+#†!?.,;:)]*$")
 # Letters that are the same shape in both cases, told apart only by size, which a glyph drawn 32 x 32 has lost.
 CASELESS = "cosvwxz"
 COMMAS = ",;"  # what a small low blob is when the network says so, rather than a full stop
@@ -60,7 +71,8 @@ MOVE_END = re.compile(r"[a-h][1-8]|[O0o]-[O0o](?:-[O0o])?")
 
 # A word that can be a move: its number ("12." or "12..."), then the glyph that may be a piece, then the rest.
 MOVE_WORD = re.compile(r"^(\d+\.(?:\.\.)?)?([^a-z\s])(\S+)?$")
-WORD = re.compile(r"<span class='ocrx_word'[^>]*?title='bbox (\d+) (\d+) (\d+) (\d+)[;']", re.S)
+WORD = re.compile(r"<span class='ocrx_word'[^>]*?title='bbox (\d+) (\d+) (\d+) (\d+)(?:; x_wconf (\d+))?[;']",
+                  re.S)
 WORD_TEXT = re.compile(r"<span class='ocrx_word'[^>]*>(.*?)</span>", re.S)
 TJ = re.compile(rb"\[ <([0-9A-Fa-f]*)> \] TJ")
 
@@ -173,13 +185,23 @@ def _glyph_spans(ink: np.ndarray) -> list[tuple[int, int]]:
     return spans
 
 
-def _hocr_words(hocr: str) -> list[tuple[tuple[int, int, int, int], str]]:
+class Word(NamedTuple):
+    """A word of Tesseract's hOCR: its box in pixels of the page it read, its text, and how sure Tesseract was of
+    it (its x_wconf, 0 to 100; 100 when the hOCR does not say)."""
+    box: tuple[int, int, int, int]
+    text: str
+    sure: int = 100
+
+
+def _hocr_words(hocr: str) -> list[Word]:
     import html
     out = []
     for span in WORD_TEXT.finditer(hocr):
-        box = WORD.match(span.group(0))
-        if box:
-            out.append((tuple(map(int, box.groups())), html.unescape(re.sub(r"<[^>]+>", "", span.group(1))).strip()))
+        found = WORD.match(span.group(0))
+        if found:
+            *box, sure = found.groups()
+            text = html.unescape(re.sub(r"<[^>]+>", "", span.group(1))).strip()
+            out.append(Word(tuple(map(int, box)), text, int(sure) if sure else 100))
     return out
 
 
@@ -218,12 +240,20 @@ def _shape(picture: np.ndarray, top: int, height: int) -> str:
     return ""
 
 
-def _word_glyphs(gray: np.ndarray, box, text: str) -> list[tuple[np.ndarray, str, int, int]] | None:
-    """The glyphs of a word that may be (or hold) a move, one with a digit or a figurine and short: each one's
-    picture, the character its shape alone shows (``_shape``), its first row in the word and the word's
-    height."""
-    if len(text) > 14 or not any(ch.isdigit() or ch in FIGURINES for ch in text):
-        return None
+def _worth_reading(text: str, sure: int) -> bool:
+    """Whether a word Tesseract read (``text``, and how sure it was of it, 0 to 100) may be, or hold, a move worth
+    reading again glyph by glyph: a short one with a digit or a figurine, or a shorter one without that may be a
+    move all the same (``LOOKS_LIKE_MOVE``, or doubted by Tesseract)."""
+    if len(text) > 14:
+        return False
+    if any(ch.isdigit() or ch in FIGURINES for ch in text):
+        return True
+    return len(text) <= SHORT and (sure < DOUBTED or bool(LOOKS_LIKE_MOVE.match(text)))
+
+
+def _word_glyphs(gray: np.ndarray, box) -> list[tuple[np.ndarray, str, int, int]] | None:
+    """The glyphs of the word in ``box``: each one's picture, the character its shape alone shows
+    (``_shape``), its first row in the word and the word's height."""
     x0, y0, x1, y1 = box
     word = gray[y0:y1 + 1, x0:x1 + 1]
     if word.size == 0:
@@ -386,19 +416,19 @@ def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassif
     the words come from its hOCR (``hocr``, their boxes in pixels of ``gray``, the page it read) and its PDF in
     the same order. Returns the page and how many words changed."""
     words = _hocr_words(hocr)
-    found = [(i, glyph) for i, (box, text) in enumerate(words) if (glyph := _piece_glyph(gray, box, text))]
+    found = [(i, glyph) for i, w in enumerate(words) if (glyph := _piece_glyph(gray, w.box, w.text))]
     new_text = {}  # index of the hOCR word -> its corrected text
     if found:
         probs = model.probabilities([g for _, (g, _) in found])
         for (i, (_, at)), p in zip(found, probs):
             best = int(p.argmax())
-            char, text = model.classes[best], words[i][1]
+            char, text = model.classes[best], words[i].text
             if char in FIGURINES and p[best] >= SURE and text[at] != char:
                 new_text[i] = _corrected(text, at, char)
-    again = [(i, glyphs) for i, (box, text) in enumerate(words)
-             if (glyphs := _word_glyphs(gray, box, new_text.get(i, text)))]
+    again = [(i, glyphs) for i, w in enumerate(words)
+             if _worth_reading(new_text.get(i, w.text), w.sure) and (glyphs := _word_glyphs(gray, w.box))]
     for (i, _), read in zip(again, _read_words(model, [glyphs for _, glyphs in again])):
-        current = new_text.get(i, words[i][1])
+        current = new_text.get(i, words[i].text)
         reading = _notation_reading([c for c, _ in read], current)
         if min(p for _, p in read) >= WORD_SURE and reading != current and notation.is_notation_only(reading):
             new_text[i] = reading
@@ -417,7 +447,7 @@ def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassif
             return match.group(0)
         stripped = word.strip()
         for i in range(next_word, min(next_word + 3, len(words))):
-            if words[i][1] == stripped:
+            if words[i].text == stripped:
                 next_word = i + 1
                 if i in new_text:
                     changed += 1
