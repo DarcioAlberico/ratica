@@ -8,7 +8,7 @@ printed glyph, which of 314 characters and ligatures it is, the figurines among 
 alone, from the two files ChessVisionOFF writes (``char_classifier.pt`` and ``char_meta.json``), put in Ratica's
 data folder under ``models/``; Ratica does not ship them.
 
-Three looks at the words Tesseract read, in its hOCR, on the page picture it read:
+Four looks at the words Tesseract read, in its hOCR, on the page picture it read:
 - in a word that can be a move (its number, then a glyph that is not a lowercase letter, then something) the glyph
   that may be a piece: when the network surely sees a figurine there, it replaces what Tesseract wrote for it;
 - every short word with a digit or a figurine, glyph by glyph: when the network is sure of every glyph and they
@@ -18,7 +18,11 @@ Three looks at the words Tesseract read, in its hOCR, on the page picture it rea
 - in such a word that was not replaced, the signs after the move's last square (or castling): when the network is
   sure of them and they hold a sign Tesseract cannot read, or Tesseract wrote there what cannot follow a move, they
   replace what Tesseract wrote there, while the move keeps Tesseract's reading ("11.0-0£)" -> "11.0-0⩲)", the
-  zeros doubted; "0-0!2N" -> "0-0!?N").
+  zeros doubted; "0-0!2N" -> "0-0!?N");
+- a move's number read as a word of its own, perhaps with one glyph more, and the word after it, read together
+  glyph by glyph: when they spell one move whose piece is a figurine, the number's word becomes the move and the
+  other word nothing ("13.8 xa8" -> "13.♕xa8", "31. g4†" -> "31.♕g4†" with the ♕ in neither word, "19. ♗xc5" ->
+  "19.♗xc5"). A pawn's move keeps its space ("26. a3"), and two moves read together stay apart ("30.♔g3 f5").
 Glyphs are the runs of inked columns in the word's box, widened to whole glyphs (Tesseract may start a word in the
 middle of one); a run much wider than tall is cut where its ink is thinnest, and each side again while it is (a
 figurine touching its square), and a word whose glyphs do not all read surely is cut less deep and read again (an
@@ -91,6 +95,12 @@ MOVE_END = re.compile(r"[a-h][1-8]|[O0o]-[O0o](?:-[O0o])?")
 
 # A word that can be a move: its number ("12." or "12..."), then the glyph that may be a piece, then the rest.
 MOVE_WORD = re.compile(r"^(\d+\.(?:\.\.)?)?([^a-z\s])(\S+)?$")
+# A move Tesseract split in two words: its number, perhaps with one glyph more (the figurine read as a digit,
+# "13.8 xa8"), then the rest of the move no further on than ``NEAR`` times the line's height. Read together, the
+# two must spell a move whose piece is a figurine right after its number.
+NUMBER_WORD = re.compile(r"^\(?\d+(?:\.+\S?)?$")
+NEAR = 1.5
+NUMBERED_PIECE = re.compile(r"^\(?\d+\.+[" + FIGURINES + "]")
 WORD = re.compile(r"<span class='ocrx_word'[^>]*?title='bbox (\d+) (\d+) (\d+) (\d+)(?:; x_wconf (\d+))?[;']",
                   re.S)
 WORD_TEXT = re.compile(r"<span class='ocrx_word'[^>]*>(.*?)</span>", re.S)
@@ -566,6 +576,45 @@ def _read_words(model: GlyphClassifier, words: list[list[tuple[np.ndarray, str, 
     return [[read for glyph in row for read in glyph] for row in reads]
 
 
+def _split_moves(words: list[Word], texts: dict[int, str]) -> list[tuple[int, tuple[int, int, int, int], str]]:
+    """The moves Tesseract split in two words (``NUMBER_WORD``): the first word's index, the box of both, and
+    their text together (``texts`` holds the words already read anew)."""
+    out = []
+    for i, (a, b) in enumerate(zip(words, words[1:])):
+        first, second = texts.get(i, a.text), texts.get(i + 1, b.text)
+        height = max(a.box[3] - a.box[1], b.box[3] - b.box[1])
+        if (NUMBER_WORD.match(first) and second and second[0] not in "0123456789(" and a.box[2] < b.box[0]
+                and b.box[0] - a.box[2] <= NEAR * height and abs(a.box[3] - b.box[3]) <= height / 2):
+            box = (a.box[0], min(a.box[1], b.box[1]), b.box[2], max(a.box[3], b.box[3]))
+            out.append((i, box, first + second))
+    return out
+
+
+def _joined_moves(words: list[Word], texts: dict[int, str], gray: np.ndarray, model: GlyphClassifier
+                  ) -> dict[int, str]:
+    """The moves Tesseract split in two words, read glyph by glyph as one word, cut less deep while unsure
+    (``CUTS``): index of a word -> its new text, the first word the whole move ("13.8 xa8" -> "13.♕xa8", "31.
+    g4†" -> "31.♕g4†", the ♕ in no word), the second nothing. Only a move whose piece is a figurine right after
+    its number, and one move: two moves read together ("30.♔g3 f5") stay apart."""
+    pending, count, out = {i: (box, text) for i, box, text in _split_moves(words, texts)}, {}, {}
+    for depth in CUTS:
+        todo = []
+        for i, (box, _) in pending.items():
+            glyphs = _word_glyphs(gray, box, depth)
+            if glyphs and len(glyphs) != count.get(i):
+                count[i] = len(glyphs)
+                todo.append((i, glyphs))
+        for (i, _), read in zip(todo, _read_words(model, [glyphs for _, glyphs in todo])):
+            if min(p for _, p in read) < WORD_SURE:
+                continue
+            text = pending.pop(i)[1]
+            reading = _marks_kept(_notation_reading([c for c, _ in read], text), text)
+            if (NUMBERED_PIECE.match(reading) and len(MOVE_END.findall(reading)) == 1
+                    and notation.is_notation_only(reading)):
+                out[i], out[i + 1] = reading, ""
+    return out
+
+
 def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassifier) -> tuple[bytes, int]:
     """Tesseract's text-only page (``layer``) with the figurines and evaluation signs its words should have had:
     the words come from its hOCR (``hocr``, their boxes in pixels of ``gray``, the page it read) and its PDF in
@@ -603,6 +652,7 @@ def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassif
             signed = next(filter(None, (_signed(new_text.get(i, words[i].text), read) for read in reads)), None)
             if signed:
                 new_text[i] = signed
+    new_text.update(_joined_moves(words, new_text, gray, model))
     if not new_text:
         return layer, 0
     next_word, changed = 0, 0

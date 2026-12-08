@@ -362,6 +362,38 @@ def test_the_marks_tesseract_read_after_the_move_are_kept(reading, text, expecte
     assert glyph_ocr._marks_kept(reading, text) == expected
 
 
+def test_a_move_tesseract_split_after_its_number_is_read_as_one_word():
+    gray, hocr, layer = _page([
+        ("17.4", ["1", "7", ".", "♖"]), ("d4", ["d", "4"]),  # ♖ read as a digit, the rest of the move apart
+        ("14.", ["1", "4", "."]), ("cxd4", ["c", "x", "d", "4"]),  # no piece: a pawn's move keeps its space
+        ("17.", ["1", "7", "."]), ("♗d4c4", ["♗", "d", "4", "c", "4"]),  # two moves read together stay apart
+    ])
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["17.♖d4", "", "14.", "cxd4", "17.", "♗d4c4"] and changed == 2
+
+
+def test_the_figurine_tesseract_left_out_of_both_words_is_read_with_them():
+    gray, hocr, layer = _page([("17.", ["1", "7", "."]), ("d4", ["♗", "d", "4"])])
+    hocr = hocr.replace("bbox 18 0", "bbox 35 0")  # the ♗ (x 18 to 32) in neither word
+    fixed, _ = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["17.♗d4", ""]
+
+
+@pytest.mark.parametrize("first, second, apart, pair", [
+    ("17.", "♗d4", 10, True), ("(17...", "Wd4", 10, True), ("13.8", "xa8", 10, True), ("7", "...♗f5!", 10, True),
+    ("17.", "♗d4", 40, False),  # too far for one move
+    ("17.", "18.", 10, False), ("1936.", "(The", 10, False), ("the", "♗d4", 10, False), ("17.♗d4", "e5", 10, False),
+])
+def test_which_neighbouring_words_may_be_one_move(first, second, apart, pair):
+    words = [glyph_ocr.Word((0, 0, 30, 23), first), glyph_ocr.Word((30 + apart, 0, 80, 23), second)]
+    assert bool(glyph_ocr._split_moves(words, {})) is pair
+
+
+def test_words_on_two_lines_are_not_one_move():
+    words = [glyph_ocr.Word((0, 0, 30, 23), "17."), glyph_ocr.Word((40, 30, 80, 53), "♗d4")]
+    assert glyph_ocr._split_moves(words, {}) == []
+
+
 def test_ratica_fonts_says_whether_the_figurines_of_scans_can_be_read(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("RATICA_HOME", str(tmp_path))
     monkeypatch.setattr(textocr, "find_tesseract", lambda: "tesseract")
