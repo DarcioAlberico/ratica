@@ -113,19 +113,20 @@ def _draw(gray, x, glyphs):
 
 
 def _page(words):
-    """The picture, Tesseract's hOCR and its text-only PDF for ``words``: (what Tesseract read, the glyphs)."""
+    """The picture, Tesseract's hOCR and its text-only PDF for ``words``: (what Tesseract read, the glyphs, and
+    how sure Tesseract was of the word, 90 unless given)."""
     gray = np.full((HEIGHT, 400), 255, np.uint8)
     spans, x = [], 0
-    for text, glyphs in words:
+    for text, glyphs, *sure in words:
         end = _draw(gray, x, glyphs)
         spans.append(f"<span class='ocrx_word' id='w{len(spans)}' title='bbox {x} 0 {end + 1} {HEIGHT - 1}; "
-                     f"x_wconf 90'>{text}</span>")
+                     f"x_wconf {sure[0] if sure else 90}'>{text}</span>")
         x = end + 12
     hocr = "<div class='ocr_page'>" + " ".join(spans) + "</div>"
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((10, 10), "x")
-    tj = b"".join(b"[ <" + (t + " ").encode("utf-16-be").hex().upper().encode() + b"> ] TJ\n" for t, _ in words)
+    tj = b"".join(b"[ <" + (t + " ").encode("utf-16-be").hex().upper().encode() + b"> ] TJ\n" for t, *_ in words)
     doc.update_stream(page.get_contents()[0], b"BT /F1 10 Tf 10 10 Td\n" + tj + b"ET")
     return gray, hocr, doc.tobytes()
 
@@ -147,6 +148,31 @@ def test_the_figurines_tesseract_misread_are_put_back_in_its_text_layer():
     fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
     assert _words_in(fixed) == ["17.♗d4", "♖c7", "11.♗d4", "cxd4", "the"]
     assert changed == 3
+
+
+def test_a_move_tesseract_read_without_a_digit_is_read_again():
+    gray, hocr, layer = _page([
+        ("cxdl", ["c", "x", "d", "1"]),  # the 1 read as "l": a move all the same
+        ("cdo", ["♗", "d", "4"], 20),  # read as letters, and Tesseract doubted the word
+        ("cdo", ["♗", "d", "4"]),  # the same word read surely: a word, left alone
+        ("dl", ["d", "c"]),  # may be a move, but its glyphs spell none
+    ])
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["cxd1", "♗d4", "cdo", "dl"] and changed == 2
+
+
+@pytest.mark.parametrize("text, sure, read", [
+    ("Rxfl", 95, True), ("bS.", 95, True), ("hé!,", 95, True), ("Bal", 95, True), ("20.Rael", 95, True),
+    ("the", 95, False), ("ches", 76, True), ("approaches", 40, False), ("e4-pawn", 95, True),
+])
+def test_which_words_are_read_again(text, sure, read):
+    assert glyph_ocr._worth_reading(text, sure) is read
+
+
+def test_the_hocr_says_how_sure_tesseract_was_of_each_word():
+    hocr = ("<span class='ocrx_word' id='w1' title='bbox 1 2 3 4; x_wconf 37'>bho</span>"
+            "<span class='ocrx_word' id='w2' title='bbox 5 6 7 8'>a&amp;b</span>")
+    assert glyph_ocr._hocr_words(hocr) == [((1, 2, 3, 4), "bho", 37), ((5, 6, 7, 8), "a&b", 100)]
 
 
 def test_a_word_read_unsurely_is_left_as_tesseract_read_it():

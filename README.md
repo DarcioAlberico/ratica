@@ -144,8 +144,10 @@ This fork translates chess books without touching a single move.
   writes an EPUB and a new PDF (never over the scanned image). The translation is only as good as the OCR: prose is
   read almost without error, chess notation less well. Tesseract has no figurines (it reads ♕ as "W", ♖ and ♗ as
   "2"); with ChessVisionOFF's glyph model (`char_classifier.pt` and `char_meta.json`, put in the same `models`
-  folder) Ratica looks again at every word with a digit, and writes the figurines and the move it is sure of
-  (in measured books, a few in a hundred notation characters stay wrong instead of about half). It also writes
+  folder) Ratica looks again at every word with a digit, and at the short words where Tesseract wrote a letter
+  for a square's digit ("Rxfl", "bS.") or was itself unsure ("bho" for ♔h6), and writes the figurines and the
+  move it is sure of (in measured books, a few in a hundred notation characters stay wrong instead of about
+  half). It also writes
   the evaluation signs that Tesseract has no letter for (⩲, ±, ∞, □…) after a move, when the model is sure of
   them, and puts back the "!?" that Tesseract misreads: in 12 measured books, 164 of 185 evaluation signs come
   out right instead of 136, and none is added where the book has none. `ratica fonts` says whether the model
