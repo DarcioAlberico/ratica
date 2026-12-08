@@ -149,9 +149,10 @@ This fork translates chess books without touching a single move.
   move it is sure of (in measured books, a few in a hundred notation characters stay wrong instead of about
   half). It also writes
   the evaluation signs that Tesseract has no letter for (⩲, ±, ∞, □…) after a move, when the model is sure of
-  them, and puts back the "!?" that Tesseract misreads: in 12 measured books, 164 of 185 evaluation signs come
-  out right instead of 136, and none is added where the book has none. `ratica fonts` says whether the model
-  is there.
+  them, tells by their shape the ones the model confuses ("=", □, the zugzwang ring ⨀, the compensation sign
+  drawn as "=" over "∞") and writes a check's dagger as †, and puts back the "!?" that Tesseract misreads: in 12
+  measured books, 185 of 194 evaluation signs come out right, and none is added where the book has none.
+  `ratica fonts` says whether the model is there.
 - **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why
   (also a translation that the page in the original layout could not take; the EPUB has it), the book's fonts and
   how they were read, and shows each page with a box on every block.
@@ -206,7 +207,7 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 
 - Scanned PDFs (pages that are images) are read with Tesseract, which must be installed (see *Chess books*); the
   moves in them are read less surely than the prose, the figurines and evaluation signs only with ChessVisionOFF's
-  glyph model, which still misses some rare signs (compensation, ∆, □).
+  glyph model, which still misses some rare signs (∆, ↑, and signs drawn in a way it does not know).
 - Text inside images stays in the original language.
 - Formulas are kept exactly as they are, so a sentence that is part of a formula stays in the original language.
 - Pages rotated sideways (wide tables) stay in the original language.

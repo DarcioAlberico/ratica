@@ -64,9 +64,19 @@ def test_without_the_model_files_there_is_no_glyph_reading(tmp_path):
 
 
 # A page of move words drawn with blocks: each glyph a black block whose width says which character it is, the
-# full stop a small square low in the line, the hyphen a short bar halfway up. The fake network reads the width.
-WIDTHS = {"1": 5, "7": 7, "4": 8, "d": 9, "c": 10, "x": 13, "♗": 14, "♖": 18, "—": 4, "⩲": 22, "0": 25}
+# full stop a small square low in the line, the hyphen a short bar halfway up, "=" two of them, the zugzwang sign
+# a ring with a dot in it. The fake network reads the width ("✝" is its name for a cross).
+WIDTHS = {"1": 5, "7": 7, "4": 8, "d": 9, "c": 10, "x": 13, "♗": 14, "♖": 18, "—": 4, "⩲": 22, "0": 25,
+          "∞": 34, "✝": 16}
 HEIGHT, TOP = 24, 2
+
+
+def _ring(tall=20, wide=24, dot=True):
+    """A ring ``tall`` x ``wide``, with a dot in its middle (the zugzwang sign) or without (an O)."""
+    y, x = np.mgrid[:tall, :wide]
+    r = np.hypot((y - (tall - 1) / 2) / (tall / 2), (x - (wide - 1) / 2) / (wide / 2))
+    ink = (r >= 0.7) & (r <= 1) | dot & (r <= 0.2)
+    return np.where(ink, 0, 255).astype(np.uint8)
 
 
 class FakeGlyphs(glyph_ocr.GlyphClassifier):
@@ -105,6 +115,12 @@ def _draw(gray, x, glyphs):
         elif g == "-":
             gray[TOP + 9:TOP + 12, x:x + 8] = 0
             x += 8
+        elif g == "=":
+            gray[TOP + 7:TOP + 9, x:x + 12] = gray[TOP + 12:TOP + 14, x:x + 12] = 0
+            x += 12
+        elif g == "⨀":
+            gray[TOP:TOP + 20, x:x + 24] = _ring()
+            x += 24
         else:
             gray[TOP:TOP + 20, x:x + WIDTHS[g]] = 0
             x += WIDTHS[g]
@@ -245,6 +261,105 @@ def test_the_strokes_of_one_glyph_stay_together():
     i = np.full((20, 4), 255, np.uint8)
     i[0:3, 1:3] = i[6:20, :] = 0
     assert glyph_ocr._split(equals) is None and glyph_ocr._split(i) is None
+
+
+def test_a_round_glyph_in_a_move_number_is_a_zero():
+    gray, hocr, layer = _page([("1O.2d4", ["1", "0", ".", "♗", "d", "4"])])  # the network doubts zero or O
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["10.♗d4"] and changed == 1
+    number = glyph_ocr._number
+    assert number([("1", .99, 0), ("O", .6, .99), (".", 1, 0)]) == [("1", .99), ("0", .99), (".", 1)]
+    assert number([("(", .99, 0), ("2", .99, 0), ("o", .7, .95), (".", 1, 0)])[2] == ("0", .95)
+    assert number([("O", .6, .99), ("-", 1, 0), ("O", .6, .99)]) == [("O", .6), ("-", 1), ("O", .6)]  # castling
+    assert number([("1", .99, 0), ("O", .6, .99)]) == [("1", .99), ("O", .6)]  # no full stop: not a number
+
+
+def test_two_bars_are_an_equals_sign_and_the_networks_cross_a_dagger():
+    gray, hocr, layer = _page([
+        ("d1=2", ["d", "1", "=", "♖"]),  # "=" stretched to the network's square looks like another glyph
+        ("2d7t", ["♖", "d", "7", "✝"]),  # a check printed as a dagger, which the network names a cross
+    ])
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["d1=♖", "♖d7†"] and changed == 2
+
+
+def test_a_ring_with_a_dot_in_it_is_the_zugzwang_sign():
+    gray, hocr, layer = _page([("17.d40", ["1", "7", ".", "d", "4", "⨀"])])  # to the network, a zero or an O
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["17.d4⨀"] and changed == 1
+    assert glyph_ocr._ringed(_ring())
+    assert not glyph_ocr._ringed(_ring(dot=False))  # an O
+    assert not glyph_ocr._ringed(_ring(20, 13))  # a zero, narrower
+
+
+def test_glyphs_touching_in_a_row_are_cut_apart_as_deep_as_allowed():
+    ink = np.zeros((20, 56), bool)
+    ink[:, 0:18] = ink[:, 19:37] = ink[:, 38:56] = True  # three wide glyphs …
+    ink[16:18, 18] = ink[16:18, 37] = True  # … joined by thin strokes
+    assert glyph_ocr._glyph_spans(ink) == [(0, 18), (18, 37), (37, 56)]
+    assert glyph_ocr._glyph_spans(ink, 1) == [(0, 18), (18, 56)]
+    assert glyph_ocr._glyph_spans(ink, 0) == [(0, 56)]
+
+
+def test_a_wide_glyph_whose_pieces_do_not_read_is_read_whole():
+    gray, hocr, layer = _page([("17.d400", ["1", "7", ".", "d", "4", "∞"])])  # "∞": wider than tall, one glyph
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["17.d4∞"] and changed == 1
+
+
+def test_a_word_box_that_starts_inside_a_glyph_takes_the_whole_glyph():
+    gray, hocr, layer = _page([("2d4", ["♗", "d", "4"])])
+    hocr = hocr.replace("bbox 0 0", "bbox 9 0")  # Tesseract's word starts in the middle of the ♗
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    assert _words_in(fixed) == ["♗d4"] and changed == 1
+
+
+class Loops(glyph_ocr.GlyphClassifier):
+    """Reads a glyph at least twice as wide as tall as "∞", any other unsurely."""
+
+    def __init__(self):
+        self.classes = ["∞", "+"]
+
+    def probabilities(self, glyphs):
+        return np.array([[0.99, 0.01] if g.shape[1] >= 2 * g.shape[0] else [0.5, 0.5] for g in glyphs])
+
+
+def test_a_sign_drawn_as_equals_over_or_under_infinity_is_read_as_that_sign():
+    equals = np.full((7, 26), 255, np.uint8)
+    equals[0:2] = equals[5:7] = 0
+    gap, infinity = np.full((3, 26), 255, np.uint8), np.hstack([_ring(12, 13, dot=False)] * 2)
+    over, under = np.vstack([equals, gap, infinity]), np.vstack([infinity, gap, equals])
+    reads = glyph_ocr._read_words(Loops(), [[(over, "", 0, 22)], [(under, "", 0, 22)], [(equals, "=", 0, 22)]])
+    assert reads == [[("⯹", 0.99)], [("=∞", 0.99)], [("=", 1.0)]]
+    assert glyph_ocr._with_bars(infinity) is None
+
+
+def _square(side=20, edges=(2, 2, 2, 2)):
+    """The outline of a square, its top, bottom, left and right edges so thick."""
+    picture = np.full((side, side), 255, np.uint8)
+    top, bottom, left, right = edges
+    picture[:top] = picture[side - bottom:] = 0
+    picture[:, :left] = picture[:, side - right:] = 0
+    return picture
+
+
+def test_an_empty_square_is_the_box_sign_but_a_shadowed_one_is_not():
+    assert glyph_ocr._shape(_square(), 2, 24) == "□"
+    assert glyph_ocr._shape(_square(edges=(2, 5, 2, 5)), 2, 24) == ""  # the box set before a paragraph
+    assert glyph_ocr._shape(_ring(20, 20, dot=False), 2, 24) == ""  # an O
+
+
+@pytest.mark.parametrize("reading, text, expected", [
+    ("30.♖xf7", "30.Rxf7?", "30.♖xf7?"),  # the "?" went into the glyph read as "f7"
+    ("♖xf7+", "Rxf7+!", "♖xf7+!"),
+    ("e4.", "e4?.", "e4?."),
+    ("0-0", "O-O!", "0-0!"),
+    ("e4⩲", "e4+", "e4⩲"),  # not a mark: the glyphs' reading stays
+    ("e4", "e4?+", "e4"),
+    ("e4!", "e5!?", "e4!"),  # not the same move
+])
+def test_the_marks_tesseract_read_after_the_move_are_kept(reading, text, expected):
+    assert glyph_ocr._marks_kept(reading, text) == expected
 
 
 def test_ratica_fonts_says_whether_the_figurines_of_scans_can_be_read(tmp_path, monkeypatch, capsys):
