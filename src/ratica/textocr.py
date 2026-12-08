@@ -38,7 +38,7 @@ BOARD_CONTRAST = 0.03  # a board's squares alternate; prose in a dense block doe
 MIN_PAGES = 2  # a picture over a page or two (a cover, a photograph) does not make the book a scan …
 MIN_SHARE = 0.1  # … nor pictures over less than this share of its pages
 SAMPLE_PAGES = 3  # pages read in English first, to tell the book's language
-VERSION = 5  # of the copy: a new version reads the books again
+VERSION = 6  # of the copy: a new version reads the books again
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Ratica's language codes and Tesseract's names for their trained data.

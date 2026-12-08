@@ -147,7 +147,8 @@ This fork translates chess books without touching a single move.
   folder) Ratica looks again at every word with a digit, and at the short words where Tesseract wrote a letter
   for a square's digit ("Rxfl", "bS.") or was itself unsure ("bho" for ♔h6), and writes the figurines and the
   move it is sure of (in measured books, a few in a hundred notation characters stay wrong instead of about
-  half). It also writes
+  half). A move Tesseract split after its number ("13.8 xa8", the ♕ read as a digit or left out) is read as one
+  word. It also writes
   the evaluation signs that Tesseract has no letter for (⩲, ±, ∞, □…) after a move, when the model is sure of
   them, tells by their shape the ones the model confuses ("=", □, the zugzwang ring ⨀, the compensation sign
   drawn as "=" over "∞") and writes a check's dagger as †, and puts back the "!?" that Tesseract misreads: in 12
