@@ -148,11 +148,11 @@ This fork translates chess books without touching a single move.
   for a square's digit ("Rxfl", "bS.") or was itself unsure ("bho" for ♔h6), and writes the figurines and the
   move it is sure of (in measured books, a few in a hundred notation characters stay wrong instead of about
   half). A move Tesseract split after its number ("13.8 xa8", the ♕ read as a digit or left out) is read as one
-  word. It also writes
-  the evaluation signs that Tesseract has no letter for (⩲, ±, ∞, □…) after a move, when the model is sure of
-  them, tells by their shape the ones the model confuses ("=", □, the zugzwang ring ⨀, the compensation sign
-  drawn as "=" over "∞") and writes a check's dagger as †, and puts back the "!?" that Tesseract misreads: in 12
-  measured books, 185 of 194 evaluation signs come out right, and none is added where the book has none.
+  word. It also writes the evaluation signs that Tesseract has no letter for (⩲, ±, ∞, □…) after a move, when the
+  model is sure of them, tells by their shape the ones the model confuses ("=", □, the zugzwang ring ⨀, the
+  compensation sign drawn as "=" over "∞", the brackets of "[17.♗e5!?]") and writes a check's dagger as †, and
+  puts back the "!?" that Tesseract misreads: in 12 measured books, 186 of 194 evaluation signs come out right, and
+  none is added where the book has none.
   `ratica fonts` says whether the model is there.
 - **Review**: next to the translation, `book.<language>.review.html` lists what stayed in the original and why
   (also a translation that the page in the original layout could not take; the EPUB has it), the book's fonts and
