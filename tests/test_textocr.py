@@ -331,3 +331,10 @@ def test_a_glyph_model_put_in_later_reads_the_book_again(tmp_path, home):
     model.write_bytes(b"weights")
     meta.write_text("{}", encoding="utf-8")
     assert textocr.cache_path(pdf) != before
+
+
+def test_a_scanned_cover_keeps_the_original_layout_of_a_digital_book(tmp_path):
+    # The cover is a picture with no text: nothing on it is rewritten, so the pages keep their layout.
+    book = extract(_scanned_book(tmp_path, 1, digital=30, name="c.pdf"))
+    assert book.scanned_pages == {1} and any(b.translatable for b in book.blocks)
+    assert not book.scanned

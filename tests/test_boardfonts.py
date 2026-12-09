@@ -209,3 +209,23 @@ def test_a_board_is_never_cut_by_the_end_of_a_page(tmp_path, before):
     pages = [n for n, page in enumerate(doc) for line in page.get_text().splitlines()
              if re.fullmatch(r"\S.{8}\S", line)]
     assert len(pages) == 10 and len(set(pages)) == 1
+
+
+def test_no_board_of_a_long_book_is_cut_by_the_end_of_a_page(tmp_path):
+    # Moving one cut board to the next page moves everything after it: a book with many boards has to be laid
+    # out so that a board never starts where it does not fit, not mended afterwards a few times.
+    book, font = _book_with_a_diagram(tmp_path), _font(tmp_path)
+    diagram = book.blocks[1]
+    blocks = []
+    for n in range(60):
+        blocks += [Block(f"f{n}.{i}", "paragraph", f"Line {i} of game {n}.", 1, parts=[Part(1, (72, 100, 400, 120))])
+                   for i in range(3 + n * 7 % 11)]
+        blocks.append(Block(f"d{n}", "diagram", diagram.text, 1, image=diagram.image, image_ext="png", width=180,
+                            fen=FEN, board_label=str(n), parts=diagram.parts))
+    book.blocks = blocks
+    doc = pymupdf.open(write_pdf(book, {}, tmp_path / "b.pdf", "pt", board=font))
+    rows = [(n, line) for n, page in enumerate(doc) for line in page.get_text().splitlines()
+            if re.fullmatch(r"\S.{8}\S", line)]
+    assert len(rows) == 600
+    for k in range(60):  # ten rows each, all on one page
+        assert len({n for n, _ in rows[10 * k:10 * k + 10]}) == 1, f"board {k} is cut"
