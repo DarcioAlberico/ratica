@@ -161,10 +161,33 @@ def test_a_chess_book_offers_the_diagram_fonts_found_and_passes_the_choice_on(qt
     assert w.diagrams.isVisibleTo(w) and w.diagrams.count() == 2
     w.set_target("pt")
     w.set_diagrams("Chess Merida")
+    w.set_diagram_style("single", False)
     w.pdf_kind.setCurrentIndex(w.pdf_kind.findData("reflow"))
     with qtbot.waitSignal(w.job_done, timeout=10000):
         w.start_button.click()
     assert seen["diagram_font"] == "Chess Merida" and seen["reflow_pdf"] is True
+    assert seen["diagram_frame"] == "single" and seen["diagram_coordinates"] is False
+
+
+def test_the_frames_and_coordinates_a_diagram_font_lacks_are_greyed_out(qtbot, ready, tmp_path, monkeypatch):
+    fonts = {"Chess Full": {"double": True, "single": True}, "Chess Bare": {"double": False}}
+    monkeypatch.setattr(gui.boardfonts, "installed", lambda: {name: tmp_path / name for name in fonts})
+    monkeypatch.setattr(gui.boardfonts, "find", lambda name: gui.boardfonts.BoardFont(name, b"", fonts[name]))
+    w = gui.MainWindow(server_url="http://127.0.0.1:1")
+    qtbot.addWidget(w)
+    w.open_pdf(_chess_pdf(tmp_path / "chess.pdf"))
+    assert w.frame.isVisibleTo(w) and w.coordinates.isVisibleTo(w)
+    assert not w.frame.isEnabled() and not w.coordinates.isEnabled()  # the diagrams stay pictures
+    w.set_diagrams("Chess Full")
+    w.set_diagram_style("single", True)
+    assert w.diagram_frame() == "single" and w.diagram_coordinates()
+    w.set_diagram_style("none", True)
+    assert not w.coordinates.isEnabled() and not w.diagram_coordinates()  # no frame, no coordinates
+    w.set_diagram_style("single", True)
+    w.set_diagrams("Chess Bare")
+    single = w.frame.findData("single")
+    assert not w.frame.model().item(single).isEnabled() and w.diagram_frame() == "double"
+    assert not w.coordinates.isEnabled() and not w.diagram_coordinates()
 
 
 def test_a_book_without_chess_has_no_notation_choice(qtbot, ready, book_pdf):

@@ -41,7 +41,6 @@ CONTENT_WIDTH = PAGE.width - 2 * MARGIN
 
 
 BOARD_FAMILY = "board"
-BOARD_LINES = 10  # a board in a diagram font: 8 ranks between the top and bottom edges of its frame
 
 
 def _board_css(font, url_dir: str = "") -> str:
@@ -59,20 +58,25 @@ def _as_board(block, font) -> bool:
 
 def _board_html(block, font, size: str, new_page: bool = False) -> str:
     """The board (and the label above it) as one ``div``; ``new_page`` starts it on a new page."""
-    rows = "<br/>".join(html.escape(row, quote=False) for row in boardfonts.rows(block.fen, font.coordinates))
+    rows = "<br/>".join(html.escape(row, quote=False) for row in font.rows(block.fen))
     label = f'<p class="board-label">{html.escape(block.board_label)}</p>' if block.board_label else ""
     style = ' style="page-break-before: always"' if new_page else ""
     return (f'<div id="board-{block.id}"{style}>{label}<p class="board" id="rows-{block.id}" style="font-size: {size}" '
             f'role="img" aria-label="{block.fen}">{rows}</p></div>')
 
 
-def _board_points(block) -> float:
-    """The font size of a board as wide as the book prints it (at most the text width): ten characters across."""
-    return round(min(block.width or CONTENT_WIDTH, CONTENT_WIDTH) / BOARD_LINES, 1)
+def _board_lines(font) -> int:
+    """How many characters a board in ``font`` is across, and lines down: the 8 ranks, plus the frame's edges."""
+    return 8 if font.frame == boardfonts.NO_FRAME else 10
 
 
-def _board_size(block, unit: str) -> str:
-    points = _board_points(block)
+def _board_points(block, font) -> float:
+    """The font size of a board as wide as the book prints it (at most the text width)."""
+    return round(min(block.width or CONTENT_WIDTH, CONTENT_WIDTH) / _board_lines(font), 1)
+
+
+def _board_size(block, font, unit: str) -> str:
+    points = _board_points(block, font)
     return f"{points:.1f}pt" if unit == "pt" else f"{points / 10.5:.2f}em"
 
 
@@ -87,7 +91,7 @@ def _is_picture(block) -> bool:
 
 def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "pt", new_page=frozenset()) -> str:
     if _as_board(block, board):
-        return _board_html(block, board, _board_size(block, unit), block.id in new_page)
+        return _board_html(block, board, _board_size(block, board, unit), block.id in new_page)
     if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
@@ -165,7 +169,7 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=N
     for b in _pictures(book, board):
         archive.add(b.image, _image_name(b))
     blocks = _reflowable(book, board)
-    expected = {f"rows-{b.id}": BOARD_LINES * _board_points(b) for b in blocks if _as_board(b, board)}
+    expected = {f"rows-{b.id}": _board_lines(board) * _board_points(b, board) for b in blocks if _as_board(b, board)}
     new_page: set[str] = set()
     for _ in range(4):  # a board cut by the page end starts the next page instead, and the book is laid out again
         body = "".join(_block_html(b, _text(b, translations), board=board, new_page=new_page) for b in blocks)

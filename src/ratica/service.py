@@ -143,20 +143,24 @@ def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
 def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None, source: str = "en",
                   server_url: str | None = None, keep_terms=(), on_progress=None, should_stop=None,
                   reflow_pdf: bool = False, notation_style: str = "original", diagram_font: str = "",
-                  ocr: bool = True) -> dict:
+                  ocr: bool = True, diagram_frame: str = "double", diagram_coordinates: bool = True) -> dict:
     """Translate one PDF. Returns {"finished", "pdf", "epub", "seconds"}; paused jobs resume on the next call.
 
     The PDF keeps the original page layout unless ``reflow_pdf`` asks for a newly typeset book;
     the EPUB is always reflowed. ``notation_style`` writes the moves' pieces as in the book ("original"), in the
     target language's letters ("letters") or as figurines ("figurine"); see ``notation.localise``.
     ``diagram_font`` (a font name such as "merida", or a font file) sets the diagrams whose position is known in
-    that diagram font in the EPUB and the reflowed PDF, instead of as pictures; see ``boardfonts``. Boards printed
+    that diagram font in the EPUB and the reflowed PDF, instead of as pictures, in ``diagram_frame`` ("double",
+    "single" or "none") and with their coordinates if ``diagram_coordinates`` (where the font draws them); see
+    ``boardfonts``. Boards printed
     as pictures get their position read too when ChessVisionOFF's piece model is installed; see ``diagram_ocr``.
     A scanned book with no text layer is read with Tesseract first, unless ``ocr`` is False; see ``textocr``.
     """
     board = boardfonts.find(diagram_font) if diagram_font else None
     if diagram_font and board is None:
         raise ValueError(f"diagram font not found: {diagram_font}")
+    if board is not None:
+        board = board.styled(diagram_frame, diagram_coordinates)
     pdf = Path(pdf)
     out_dir = Path(out_dir) if out_dir else pdf.parent
     work = work_dir(pdf, out_dir, lang)

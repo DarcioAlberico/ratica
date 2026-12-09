@@ -6,8 +6,14 @@ at any size. The fonts of Armando Marroquin's family (and those made after them)
     white pieces   p n b r q k  on a light square,  P N B R Q K  on a dark one
     black pieces   o m v t w l  on a light square,  O M V T W L  on a dark one
     empty squares  space        light,              +            dark
-    frame          ! " #  top,  $ %  sides,  / ( )  bottom
-    coordinates    À…Ç (0xC0-0xC7) the left side with the ranks 1 to 8, È…Ï (0xC8-0xCF) the bottom with a to h
+    double frame   ! " #  top,  $ %  sides,  / ( )  bottom
+                   with coordinates: à…ç (0xE0-0xE7) the left side with the ranks 1 to 8, è…ï (0xE8-0xEF) the bottom
+    single frame   1 2 3  top,  4 5  sides,  7 8 9  bottom
+                   with coordinates: À…Ç (0xC0-0xC7) the left side with the ranks 1 to 8, È…Ï (0xC8-0xCF) the bottom
+
+Each set of coordinates carries the line of its own frame: the single ones beside a double frame give a board
+with a thin line on two sides and a thick one on the other two. The frame (double, single or none) and the
+coordinates are a choice; a font that lacks the characters of one of them does not offer it.
 
 Ratica does not ship these fonts: it uses the ones installed on the computer, or a font file given by path,
 after checking that the font draws every character of that layout. Most of them are old "symbol" fonts whose
@@ -25,10 +31,27 @@ from pathlib import Path
 PIECE_CHARS = {"P": "p", "N": "n", "B": "b", "R": "r", "Q": "q", "K": "k",
                "p": "o", "n": "m", "b": "v", "r": "t", "q": "w", "k": "l"}  # FEN letter -> char on a light square
 LIGHT, DARK = " ", "+"
-TOP, SIDES, BOTTOM = ('!', '"', '#'), ("$", "%"), ("/", "(", ")")
-RANKS, FILES = 0xC0, 0xC8  # first character of the coordinates "1" and "a"
-NEEDED = "".join(PIECE_CHARS.values()) + "".join(PIECE_CHARS.values()).upper() + DARK + "".join(TOP + SIDES + BOTTOM)
-COORDINATES = "".join(chr(c) for c in range(RANKS, FILES + 8))
+SQUARES = "".join(PIECE_CHARS.values()) + "".join(PIECE_CHARS.values()).upper() + DARK
+
+
+class Frame:
+    """The characters of one frame: its edges and corners, and where its coordinates start ("1" and "a")."""
+
+    def __init__(self, top: str, sides: str, bottom: str, ranks: int, files: int):
+        self.top, self.sides, self.bottom, self.ranks, self.files = top, sides, bottom, ranks, files
+
+    @property
+    def edges(self) -> str:
+        return self.top + self.sides + self.bottom
+
+    @property
+    def coordinates(self) -> str:
+        return "".join(chr(c) for c in (*range(self.ranks, self.ranks + 8), *range(self.files, self.files + 8)))
+
+
+FRAMES = {"double": Frame('!"#', "$%", "/()", 0xE0, 0xE8), "single": Frame("123", "45", "789", 0xC0, 0xC8)}
+NO_FRAME = "none"
+FRAME_STYLES = (*FRAMES, NO_FRAME)  # the first is the default
 
 FONT_EXTENSIONS = (".ttf", ".otf")
 NAME_HINT = re.compile(r"chess|merida|leipzig|cases|kingdom|condal|marroquin|magnetic|lucena|diagram", re.I)
@@ -73,10 +96,22 @@ def unicode_font(data: bytes) -> bytes:
 
 
 class BoardFont:
-    """A diagram font ready to be embedded: its name, its bytes and whether it draws the coordinates."""
+    """A diagram font ready to be embedded: its name, its bytes, the frames it draws (``frames``: style -> whether
+    it draws that frame's coordinates too), and the frame and coordinates chosen for the diagrams."""
 
-    def __init__(self, name: str, data: bytes, coordinates: bool):
-        self.name, self.data, self.coordinates = name, data, coordinates
+    def __init__(self, name: str, data: bytes, frames: dict[str, bool], frame: str = "", coordinates: bool = True):
+        self.name, self.data, self.frames = name, data, dict(frames)
+        self.frames[NO_FRAME] = False  # squares alone: coordinates come with a frame's line
+        self.frame = frame if frame in self.frames else next(iter(self.frames))
+        self.coordinates = coordinates and self.frames[self.frame]
+
+    def styled(self, frame: str = "", coordinates: bool = True) -> "BoardFont":
+        """The same font with the diagrams in ``frame`` (the font's first one when it does not draw that frame)
+        and with their coordinates when asked for and the font draws them for that frame."""
+        return BoardFont(self.name, self.data, self.frames, frame, coordinates)
+
+    def rows(self, placement: str) -> list[str]:
+        return rows(placement, self.coordinates, self.frame)
 
     @property
     def file_name(self) -> str:
@@ -92,10 +127,20 @@ def load(path) -> BoardFont | None:
         font = pymupdf.Font(fontbuffer=data)
     except (OSError, RuntimeError, ValueError):
         return None
-    if any(not font.has_glyph(ord(c)) for c in NEEDED):
-        return None
+    if not all(_draws(font, c) for c in SQUARES.strip(LIGHT) + FRAMES["double"].edges):
+        return None  # the double frame is the layout's own: a font without it is some other kind of font
+    frames = {style: all(_draws(font, c) for c in f.coordinates)
+              for style, f in FRAMES.items() if all(_draws(font, c) for c in f.edges)}
     name = re.sub(r"\s+Regular$", "", font.name).strip() or Path(path).stem
-    return BoardFont(name, data, all(font.has_glyph(ord(c)) for c in COORDINATES))
+    return BoardFont(name, data, frames)
+
+
+def _draws(font, c: str) -> bool:
+    """Whether ``font`` has a visible glyph for ``c`` (some fonts map a code to a blank)."""
+    if not font.has_glyph(ord(c)):
+        return False
+    box = font.glyph_bbox(ord(c))
+    return box.width > 0.001 and box.height > 0.001
 
 
 def font_dirs() -> list[Path]:
@@ -137,9 +182,12 @@ def find(choice: str) -> BoardFont | None:
     return None
 
 
-def rows(placement: str, coordinates: bool = True) -> list[str]:
-    """The ten lines that draw the position ``placement`` (the first field of a FEN), White at the bottom."""
-    lines = [TOP[0] + TOP[1] * 8 + TOP[2]]
+def rows(placement: str, coordinates: bool = True, frame: str = "double") -> list[str]:
+    """The lines that draw the position ``placement`` (the first field of a FEN), White at the bottom: ten, the
+    eight ranks between the top and bottom edges of ``frame`` ("double", "single"), or the eight ranks alone
+    (``NO_FRAME``). The coordinates, along the left side and the bottom, belong to the same frame."""
+    edge = FRAMES.get(frame)
+    lines = [] if edge is None else [edge.top[0] + edge.top[1] * 8 + edge.top[2]]
     for i, rank_text in enumerate(placement.split("/")):
         rank = 8 - i
         squares: list[str | None] = []
@@ -152,9 +200,12 @@ def rows(placement: str, coordinates: bool = True) -> list[str]:
                 line += DARK if dark else LIGHT
             else:
                 line += PIECE_CHARS[piece].upper() if dark else PIECE_CHARS[piece]
-        lines.append((chr(RANKS + rank - 1) if coordinates else SIDES[0]) + line + SIDES[1])
-    bottom = "".join(chr(FILES + f) for f in range(8)) if coordinates else BOTTOM[1] * 8
-    lines.append(BOTTOM[0] + bottom + BOTTOM[2])
+        if edge is not None:
+            line = (chr(edge.ranks + rank - 1) if coordinates else edge.sides[0]) + line + edge.sides[1]
+        lines.append(line)
+    if edge is not None:
+        bottom = "".join(chr(edge.files + f) for f in range(8)) if coordinates else edge.bottom[1] * 8
+        lines.append(edge.bottom[0] + bottom + edge.bottom[2])
     return lines
 
 
