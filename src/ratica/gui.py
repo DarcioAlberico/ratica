@@ -8,8 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QLocale, QObject, QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from . import __version__, boardfonts, lifeline, notation, paths, textocr
@@ -28,6 +28,7 @@ NOTATION_CHOICES = (("original", "As in the book"), ("letters", "Letters of the 
                     ("figurine", "Figurines (Nf3 → ♘f3)"))
 CHESS_MOVES = 10  # moves a book needs to count as a chess book
 PICTURES = ""  # the diagram choice that keeps the book's pictures
+FRAME_CHOICES = (("double", "Double frame"), ("single", "Single frame"), ("none", "No frame"))
 PDF_CHOICES = (("layout", "Original page layout"), ("reflow", "New pages, typeset again (smaller with a diagram font)"))
 
 
@@ -191,9 +192,23 @@ class MainWindow(QMainWindow):
         self.diagrams.setToolTip("In the EPUB and the newly typeset PDF, draw the diagrams whose position can be "
                                  "read with this chess font instead of pictures")
         self.diagrams_label = QLabel("Diagrams")
+        self.frame = QComboBox()
+        for code, label in FRAME_CHOICES:
+            self.frame.addItem(label, code)
+        self.frame.setToolTip("The frame round a diagram drawn in the font; a frame the font does not draw is "
+                              "greyed out")
+        self.coordinates = QCheckBox("Coordinates")
+        self.coordinates.setChecked(True)
+        self.coordinates.setToolTip("Draw a-h and 1-8 along the board, in the same frame (where the font has them)")
+        diagram_row = QHBoxLayout()
+        diagram_row.addWidget(self.diagrams, 1)
+        diagram_row.addWidget(self.frame)
+        diagram_row.addWidget(self.coordinates)
         grid.addWidget(self.diagrams_label, 5, 0)
-        grid.addWidget(self.diagrams, 5, 1)
-        for w in (self.notation_label, self.notation, self.diagrams_label, self.diagrams):
+        grid.addLayout(diagram_row, 5, 1)
+        self.diagrams.currentIndexChanged.connect(self._offer_diagram_styles)
+        self.frame.currentIndexChanged.connect(self._offer_diagram_styles)
+        for w in self._chess_widgets():
             w.setVisible(False)  # shown for a chess book
         self.pdf_kind = QComboBox()
         for code, label in PDF_CHOICES:
@@ -257,6 +272,8 @@ class MainWindow(QMainWindow):
         self.set_target(default if default in LANGUAGES and default != "en" else "es")
         self.set_notation(prefs.value("notation", "original"))
         self.set_diagrams(prefs.value("diagram_font", PICTURES))
+        self.set_diagram_style(prefs.value("diagram_frame", FRAME_CHOICES[0][0]),
+                               prefs.value("diagram_coordinates", True, type=bool))
         idx = self.pdf_kind.findData(prefs.value("pdf", "layout"))
         self.pdf_kind.setCurrentIndex(max(idx, 0))
         self._refresh()
@@ -296,6 +313,37 @@ class MainWindow(QMainWindow):
         idx = self.diagrams.findData(name)
         if idx >= 0:
             self.diagrams.setCurrentIndex(idx)
+
+    def diagram_frame(self) -> str:
+        return self.frame.currentData()
+
+    def diagram_coordinates(self) -> bool:
+        return self.coordinates.isChecked() and self.coordinates.isEnabled()
+
+    def set_diagram_style(self, frame: str, coordinates: bool):
+        idx = self.frame.findData(frame)
+        if idx >= 0:
+            self.frame.setCurrentIndex(idx)
+        self.coordinates.setChecked(coordinates)
+        self._offer_diagram_styles()
+
+    def _chess_widgets(self):
+        return (self.notation_label, self.notation, self.diagrams_label, self.diagrams, self.frame, self.coordinates)
+
+    def _offer_diagram_styles(self):
+        """Grey out the frames and the coordinates the chosen diagram font does not draw (all of them while the
+        diagrams stay pictures). A font that cannot be read is given the benefit of the doubt."""
+        name = self.diagrams.currentData()
+        font = boardfonts.find(name) if name != PICTURES else None
+        frames = font.frames if font is not None else None
+        for i in range(self.frame.count()):
+            self.frame.model().item(i).setEnabled(frames is None or self.frame.itemData(i) in frames)
+        if frames is not None and self.frame.currentData() not in frames:
+            self.frame.setCurrentIndex(0)  # the double frame, which every diagram font draws
+        frame = self.frame.currentData()
+        self.frame.setEnabled(name != PICTURES)
+        self.coordinates.setEnabled(name != PICTURES and frame != boardfonts.NO_FRAME
+                                    and (frames is None or frames.get(frame, False)))
 
     def reflow(self) -> bool:
         return self.pdf_kind.currentData() == "reflow"
@@ -410,7 +458,7 @@ class MainWindow(QMainWindow):
         # What the extraction noticed (scanned pages, a text layer from OCR) is the reader's to know too.
         info += "".join(f"<br>⚠ {html.escape(w[:1].upper() + w[1:])}" for w in self.book.warnings)
         self.book_info.setText(info)
-        for w in (self.notation_label, self.notation, self.diagrams_label, self.diagrams):
+        for w in self._chess_widgets():
             w.setVisible(chess)
         sample = " ".join(b.text for b in self.book.blocks if b.translatable)[:20000]
         detected = detect_language(sample)
@@ -478,9 +526,12 @@ class MainWindow(QMainWindow):
         prefs.setValue("target", self.target())
         style = self.notation_style()
         diagram_font, reflow = self.diagram_font(), self.reflow()
+        frame, coordinates = self.diagram_frame(), self.diagram_coordinates()
         if self.notation.isVisibleTo(self):
             prefs.setValue("notation", style)
             prefs.setValue("diagram_font", diagram_font)
+            prefs.setValue("diagram_frame", self.diagram_frame())
+            prefs.setValue("diagram_coordinates", self.coordinates.isChecked())
         prefs.setValue("pdf", self.pdf_kind.currentData())
         self._run_first = None
         self.progress.setVisible(True)
@@ -495,7 +546,8 @@ class MainWindow(QMainWindow):
                 result = translate_pdf(pdf, lang, settings, source=source, server_url=url, keep_terms=keep,
                                        on_progress=lambda d, t: self.bridge.progress.emit(d, t),
                                        should_stop=lambda: self.pause_requested, notation_style=style,
-                                       reflow_pdf=reflow, diagram_font=diagram_font)
+                                       reflow_pdf=reflow, diagram_font=diagram_font, diagram_frame=frame,
+                                       diagram_coordinates=coordinates)
                 self.bridge.done.emit(("translate", result))
             except Exception as e:
                 (paths.logs_dir() / "last-error.txt").write_text(traceback.format_exc(), encoding="utf-8")

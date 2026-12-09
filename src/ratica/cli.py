@@ -82,7 +82,10 @@ def fonts_command(a) -> int:
         print("No chess diagram font found. Install one (Chess Merida, for example) or give a font file with "
               "--diagram-font.")
     for name, path in found.items():
-        print(f"{name}  ({path})")
+        font = boardfonts.load(path)
+        styles = ", ".join(f"{style} frame" + (" with coordinates" if coords else "")
+                           for style, coords in font.frames.items() if style != boardfonts.NO_FRAME)
+        print(f"{name}  ({path}): {styles}, or no frame")
     tesseract = textocr.find_tesseract()
     if tesseract:
         print(f"Scanned pages without a text layer are read with {tesseract}")
@@ -150,7 +153,8 @@ def translate_command(a) -> int:
 
     result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
                            keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
-                           notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr)
+                           notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
+                           diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates)
     _err("")
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     if result.get("report"):
@@ -186,6 +190,12 @@ def main(argv=None) -> int:
                    help="chess books: in the EPUB and the reflowed PDF, set the diagrams in this diagram font "
                         "(merida, leipzig… or a .ttf file) instead of pictures: the files get much smaller. "
                         "`ratica fonts` lists the fonts found")
+    t.add_argument("--diagram-frame", choices=boardfonts.FRAME_STYLES, default=boardfonts.FRAME_STYLES[0],
+                   help="with --diagram-font: the frame round the board, double (default), single or none; a font "
+                        "that does not draw the single frame keeps the double one")
+    t.add_argument("--no-diagram-coordinates", action="store_true",
+                   help="with --diagram-font: no coordinates (a-h, 1-8) along the board. They are drawn by default "
+                        "when the font has them; with no frame there are none")
     t.add_argument("--no-ocr", action="store_true",
                    help="scanned books: do not read the pages that have no text layer with Tesseract")
     adv = t.add_argument_group("advanced: use your own engine")

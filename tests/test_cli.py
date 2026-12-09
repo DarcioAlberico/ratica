@@ -70,3 +70,24 @@ def test_missing_keep_file_is_a_clear_error(book_pdf, tmp_path, capsys):
     assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x",
                  "--keep-file", str(tmp_path / "nope.txt")]) == 2
     assert "nope.txt was not found" in capsys.readouterr().err
+
+
+def test_the_diagram_frame_and_coordinates_are_passed_on(book_pdf, tmp_path, monkeypatch):
+    import pymupdf
+
+    from ratica import cli
+    courier = tmp_path / "courier.otf"
+    courier.write_bytes(pymupdf.Font("cour").buffer)
+    seen = {}
+
+    def fake_translate(pdf, lang, settings, **kw):
+        seen.update(kw)
+        return {"pdf": "a.pdf", "epub": "a.epub"}
+
+    monkeypatch.setattr(cli, "translate_pdf", fake_translate)
+    args = ["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x", "--no-ocr",
+            "--diagram-font", str(courier)]
+    assert main(args) == 0
+    assert seen["diagram_frame"] == "double" and seen["diagram_coordinates"] is True
+    assert main([*args, "--diagram-frame", "single", "--no-diagram-coordinates"]) == 0
+    assert seen["diagram_frame"] == "single" and seen["diagram_coordinates"] is False

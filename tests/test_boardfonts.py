@@ -69,17 +69,31 @@ def test_a_board_that_does_not_read_true_keeps_its_picture():
 
 
 def test_the_rows_of_a_position_in_a_diagram_font():
-    assert boardfonts.rows(FEN, coordinates=False) == ['!""""""""#', *(f"${r.replace('*', ' ')}%" for r in BOARD),
-                                                       "/(((((((()"]
-    with_coordinates = boardfonts.rows(FEN)
-    assert with_coordinates[1][0] == chr(0xC7) and with_coordinates[-1] == "/" + "ÈÉÊËÌÍÎÏ" + ")"
+    squares = [r.replace("*", " ") for r in BOARD]
+    assert boardfonts.rows(FEN, coordinates=False) == ['!""""""""#', *(f"${r}%" for r in squares), "/(((((((()"]
+    assert boardfonts.rows(FEN, False, "single") == ["1222222223", *(f"4{r}5" for r in squares), "7888888889"]
+    assert boardfonts.rows(FEN, True, "none") == squares  # no frame: the squares alone, and no coordinates
+
+
+@pytest.mark.parametrize("frame, ranks, files", [("double", "àáâãäåæç", "èéêëìíîï"),
+                                                 ("single", "ÀÁÂÃÄÅÆÇ", "ÈÉÊËÌÍÎÏ")])
+def test_the_coordinates_belong_to_the_frame_they_are_drawn_in(frame, ranks, files):
+    """The coordinates carry their frame's line: the single ones in a double frame gave a thin line on the left
+    and at the bottom, and a thick one at the top and on the right."""
+    edge = boardfonts.FRAMES[frame]
+    lines = boardfonts.rows(FEN, frame=frame)
+    assert lines[0] == edge.top[0] + edge.top[1] * 8 + edge.top[2]
+    assert "".join(line[0] for line in lines[1:9]) == ranks[::-1]
+    assert {line[-1] for line in lines[1:9]} == {edge.sides[1]}
+    assert lines[-1] == edge.bottom[0] + files + edge.bottom[2]
 
 
 def test_a_diagram_font_must_draw_the_whole_board(tmp_path):
     courier = tmp_path / "courier.otf"
     courier.write_bytes(pymupdf.Font("cour").buffer)
     font = boardfonts.load(courier)
-    assert font is not None and font.coordinates
+    assert font is not None and font.coordinates and font.frame == "double"
+    assert font.frames == {"double": True, "single": True, "none": False}
     dingbats = tmp_path / "dingbats.otf"
     dingbats.write_bytes(pymupdf.Font("zadb").buffer)
     assert boardfonts.load(dingbats) is None
@@ -93,6 +107,28 @@ def test_an_installed_symbol_font_answers_for_plain_letters():
     raw = pymupdf.Font(fontbuffer=merida.read_bytes())
     fixed = pymupdf.Font(fontbuffer=boardfonts.unicode_font(merida.read_bytes()))
     assert not raw.has_glyph(ord("p")) and fixed.has_glyph(ord("p")) and fixed.has_glyph(0xC8)
+
+
+def test_a_style_the_font_does_not_draw_falls_back(tmp_path):
+    font = boardfonts.BoardFont("Plain", b"", {"double": False})  # neither the single frame nor coordinates
+    assert (font.frame, font.coordinates) == ("double", False)
+    assert (font.styled("single").frame, font.styled("single").coordinates) == ("double", False)
+    assert font.styled("none").rows(FEN) == boardfonts.rows(FEN, frame="none")
+    full = _font(tmp_path)
+    assert [(f.frame, f.coordinates) for f in (full.styled("single"), full.styled("single", False),
+                                                full.styled("none"))] == [("single", True), ("single", False),
+                                                                          ("none", False)]
+
+
+def test_every_installed_font_draws_each_frame_it_offers():
+    if not boardfonts.installed():
+        pytest.skip("no diagram font installed here")
+    for name, path in boardfonts.installed().items():
+        font = boardfonts.load(path)
+        glyphs = pymupdf.Font(fontbuffer=font.data)
+        for style, coordinates in font.frames.items():
+            used = "".join(boardfonts.rows(FEN, coordinates, style))
+            assert all(glyphs.has_glyph(ord(c)) for c in set(used) - {" "}), (name, style)
 
 
 def _font(tmp_path):
@@ -119,7 +155,11 @@ def test_the_epub_draws_a_known_position_in_the_diagram_font(tmp_path):
         chapters = "".join(z.read(n).decode("utf-8") for n in names if n.endswith(".xhtml"))
     assert not any(n.endswith(".png") for n in names)  # no picture of the board
     assert any(n.endswith(font.file_name) for n in names)  # the font, once
-    assert 'class="board"' in chapters and "Çt+v+lV T%" in chapters
+    assert 'class="board"' in chapters and "çt+v+lV T%" in chapters  # double frame, double coordinates
+    single = write_epub(book, {}, tmp_path / "s.epub", "pt", board=font.styled("single", False))
+    with zipfile.ZipFile(single) as z:
+        chapters = "".join(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xhtml"))
+    assert "1222222223" in chapters and "4t+v+lV T5" in chapters and "7888888889" in chapters
     assert '<p class="board-label">1327</p>' in chapters
     pictures = write_epub(book, {}, tmp_path / "p.epub", "pt")
     with zipfile.ZipFile(pictures) as z:
@@ -137,6 +177,17 @@ def test_the_reflowed_pdf_draws_a_known_position_in_the_diagram_font(tmp_path):
     assert page.get_images() == []
     rows = [line for line in page.get_text().splitlines() if re.fullmatch(r"\S.{8}\S", line)]
     assert any("t+v+lV T" in r for r in rows) and any("R +r+ K " in r for r in rows)
+
+
+def test_a_board_without_a_frame_keeps_its_squares_in_place(tmp_path):
+    book, font = _book_with_a_diagram(tmp_path), _font(tmp_path).styled("none")
+    page = pymupdf.open(write_pdf(book, {}, tmp_path / "b.pdf", "pt", board=font))[0]
+    lines = [line for block in page.get_text("rawdict")["blocks"] for line in block.get("lines", [])
+             if line["spans"] and "Mono" in line["spans"][0]["font"]]  # Courier, embedded as Nimbus Mono
+    rows = ["".join(c["c"] for span in line["spans"] for c in span["chars"]) for line in lines]
+    assert rows == [r.replace("*", " ") for r in BOARD]  # eight ranks of eight squares, nothing round them
+    starts = {round(line["spans"][0]["chars"][0]["bbox"][0]) for line in lines}
+    assert len(starts) == 1  # a rank that opens on a light square (a space) is not shifted left
 
 
 def test_extraction_gives_a_diagram_its_position(tmp_path, monkeypatch):
