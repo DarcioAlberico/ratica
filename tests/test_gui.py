@@ -215,3 +215,47 @@ def test_a_scan_is_read_in_the_background_then_opened(qtbot, ready, book_pdf, tm
     qtbot.waitUntil(lambda: w.book is not None, timeout=5000)
     assert calls == [scan] and w.pdf == scan  # the translation is still named after the scan
     assert "3 pages" in w.book_info.text() and w.start_button.isEnabled()
+
+
+def test_a_list_file_adds_its_names_to_the_typed_ones(qtbot, ready, book_pdf, tmp_path, monkeypatch):
+    names = tmp_path / "nomes.csv"
+    names.write_text("Nome\nDvoretsky\nYusupov\nTal\nKarpov\n", encoding="utf-8")
+    seen = {}
+
+    def fake_translate(pdf, lang, settings, **kw):
+        seen["keep"] = kw["keep_terms"]
+        return {"finished": False}  # as if paused
+
+    monkeypatch.setattr(gui, "translate_pdf", fake_translate)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    assert not w.keep_file_info.isVisibleTo(w)
+    w.keep.setText("Tal, Zugzwang")
+    assert w.set_keep_file(names)
+    assert w.keep_file_info.isVisibleTo(w) and w.keep_file_remove.isVisibleTo(w)
+    assert "4 names" in w.keep_file_info.text() and "nomes.csv" in w.keep_file_info.text()
+    assert w.keep_terms() == ["Tal", "Zugzwang", "Dvoretsky", "Yusupov", "Karpov"]
+    names.write_text("Smyslov\n", encoding="utf-8")  # the file is read again when the translation starts
+    w.open_pdf(book_pdf)
+    w.set_target("tr")
+    with qtbot.waitSignal(w.job_done, timeout=5000):
+        w.start()
+    assert seen["keep"] == ["Tal", "Zugzwang", "Smyslov"]
+    w.keep_file_remove.click()
+    assert w.keep_file is None and not w.keep_file_info.isVisibleTo(w)
+    assert w.keep_terms() == ["Tal", "Zugzwang"]
+
+
+def test_an_unreadable_list_file_is_refused(qtbot, ready, tmp_path, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    bad = tmp_path / "nomes.json"
+    bad.write_text("[1,", encoding="utf-8")
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    assert not w.set_keep_file(bad)
+    assert w.keep_file is None and "not valid JSON" in warnings[0]
+    empty = tmp_path / "vazio.txt"
+    empty.write_text("# nothing yet\n", encoding="utf-8")
+    assert not w.set_keep_file(empty)
+    assert "no names" in warnings[1]

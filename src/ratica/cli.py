@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, boardfonts, diagram_ocr, glyph_ocr, hardware, lifeline, paths, textocr
+from . import __version__, boardfonts, diagram_ocr, glyph_ocr, hardware, keeplist, lifeline, paths, textocr
 from .detect import detect_language
 from .engine import language_name
 from .extract import extract
@@ -112,7 +112,13 @@ def translate_command(a) -> int:
         names = ", ".join(boardfonts.installed()) or "none installed"
         _err(f"error: no chess diagram font '{a.diagram_font}' (found: {names})")
         return 2
-    keep = [t.strip() for t in a.keep.split(",")] if a.keep else []
+    keep = keeplist.parse_text(a.keep or "")
+    for name in a.keep_file or []:
+        try:
+            keep = keeplist.unique([*keep, *keeplist.read_file(name)])
+        except keeplist.KeepListError as e:
+            _err(f"error: {e}")
+            return 2
     if not a.no_ocr and (pending := textocr.pending(pdf)):
         _err(f"Reading {pending} scanned pages with Tesseract (once: the result is kept)…")
     text_pdf = pdf if a.no_ocr else textocr.readable(
@@ -167,6 +173,9 @@ def main(argv=None) -> int:
     t.add_argument("--source", default="auto", help="source language code (default: detected from the book)")
     t.add_argument("--out", help="output folder (default: next to the PDF)")
     t.add_argument("--keep", help="comma-separated names that must not be translated")
+    t.add_argument("--keep-file", action="append", metavar="FILE",
+                   help="a list of names that must not be translated: .txt (one per line), .csv, .xlsx, .ods or "
+                        ".json (may be given more than once)")
     t.add_argument("--slots", type=int, help="paragraphs translated at once (default: measured)")
     t.add_argument("--reflow", action="store_true",
                    help="typeset a new PDF instead of keeping the original page layout")

@@ -48,3 +48,25 @@ def test_the_source_language_is_detected_when_not_given(fake_llama, tmp_path, ca
     assert main(["translate", str(pdf), "--to", "en", "--server-url", url]) == 0
     assert "from German to English" in seen[0][1]["messages"][0]["content"]
     assert "German" in capsys.readouterr().err
+
+
+def test_keep_file_adds_names_to_keep(book_pdf, tmp_path, monkeypatch):
+    from ratica import cli
+    names = tmp_path / "nomes.txt"
+    names.write_text("Dvoretsky\nYusupov\n", encoding="utf-8")
+    seen = {}
+
+    def fake_translate(pdf, lang, settings, **kw):
+        seen["keep"] = kw["keep_terms"]
+        return {"pdf": "a.pdf", "epub": "a.epub"}
+
+    monkeypatch.setattr(cli, "translate_pdf", fake_translate)
+    assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x", "--no-ocr",
+                 "--keep", "Tal, Yusupov", "--keep-file", str(names)]) == 0
+    assert seen["keep"] == ["Tal", "Yusupov", "Dvoretsky"]
+
+
+def test_missing_keep_file_is_a_clear_error(book_pdf, tmp_path, capsys):
+    assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x",
+                 "--keep-file", str(tmp_path / "nope.txt")]) == 2
+    assert "nope.txt was not found" in capsys.readouterr().err
