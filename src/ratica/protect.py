@@ -4,6 +4,7 @@ Kept: URLs, function calls such as ``parse_config()``, snake_case identifiers, c
 (``1.e4 e5 2.Nf3``, ``♘xd4+``, ``±``; see ``notation``) and any terms from the user's do-not-translate list. After translation, ``is_intact`` checks that
 every kept span came back verbatim.
 """
+import functools
 import re
 
 from . import notation
@@ -24,6 +25,17 @@ def _trim_url(url: str) -> str:
     return url
 
 
+@functools.lru_cache(maxsize=64)
+def _terms_pattern(terms: tuple[str, ...]) -> re.Pattern:
+    """One pattern for the whole do-not-translate list (a list read from a file may hold hundreds of names,
+    and every paragraph is searched): at each place a term may start, the longest term that ends there as a
+    whole word. Terms never start or end inside a word ("x" must not match the x in "index")."""
+    alternatives = "|".join(re.escape(t) for t in sorted({t for t in terms if t}, key=len, reverse=True))
+    if not alternatives:
+        return re.compile(r"(?!)()")
+    return re.compile(r"(?<!\w)(?=((?:" + alternatives + r")(?!\w)))")
+
+
 def _find_spans(text: str, keep_terms) -> list[tuple[int, int]]:
     found = []
     for m in URL.finditer(text):
@@ -31,10 +43,8 @@ def _find_spans(text: str, keep_terms) -> list[tuple[int, int]]:
     for pattern in (CALL, SNAKE):
         found += [(m.start(), m.end()) for m in pattern.finditer(text)]
     found += notation.spans(text)
-    for term in keep_terms:
-        # Terms never start or end inside a word ("x" must not match the x in "index").
-        pattern = r"(?<!\w)" + re.escape(term) + r"(?!\w)"
-        found += [(m.start(), m.end()) for m in re.finditer(pattern, text)]
+    if keep_terms:
+        found += [(m.start(1), m.end(1)) for m in _terms_pattern(tuple(keep_terms)).finditer(text)]
     # Keep the earliest, then longest, span; drop anything overlapping it.
     found.sort(key=lambda s: (s[0], -(s[1] - s[0])))
     spans, end = [], -1

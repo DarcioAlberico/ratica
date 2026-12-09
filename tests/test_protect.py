@@ -60,3 +60,56 @@ def test_placeholders_round_trip():
         "Jogue <keep>1.e4 e5 2.Nf3</keep> e veja <keep>parse_config()</keep>."
     assert fill_placeholders("Jogue <keep>X1</keep> e veja.", spans) is None  # one lost
     assert fill_placeholders("<keep>X1</keep> <keep>X1</keep> <keep>X2</keep>", spans) is None  # one repeated
+
+
+def test_the_longest_name_wins_and_names_stay_whole_words():
+    text, spans = protect("Mark Dvoretsky and Dvoretsky's book; not Dvoretskyy.",
+                          keep_terms=["Dvoretsky", "Mark Dvoretsky"])
+    assert spans == ["Mark Dvoretsky", "Dvoretsky"]
+    assert text.endswith("not Dvoretskyy.")
+
+
+def _one_name_at_a_time(text, keep_terms):
+    """The search as it was before the list became one pattern: a reference for the test below."""
+    import re
+
+    from ratica import notation
+    from ratica.protect import CALL, SNAKE, URL, _trim_url
+
+    found = [(m.start(), m.start() + len(_trim_url(m.group()))) for m in URL.finditer(text)]
+    for pattern in (CALL, SNAKE):
+        found += [(m.start(), m.end()) for m in pattern.finditer(text)]
+    found += notation.spans(text)
+    for term in keep_terms:
+        found += [(m.start(), m.end()) for m in re.finditer(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text)]
+    found.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    spans, end = [], -1
+    for a, b in found:
+        if a >= end:
+            spans.append((a, b))
+            end = b
+    return spans
+
+
+def test_a_long_list_of_names_matches_like_one_name_at_a_time():
+    import random
+
+    from ratica.protect import _find_spans
+
+    rng = random.Random(7)
+    words = ["Tal", "Tal Mikhail", "Mikhail", "Mikhail Tal", "e4", "Petrosian", "x", "Réti", "a.b", "C++", "(c)",
+             "Jr.", "snake_case", "Nf3"]
+    for _ in range(500):
+        terms = rng.sample(words, rng.randint(1, len(words)))
+        text = " ".join(rng.choice(words + ["and", "index", ",", "Talx", "1."]) for _ in range(14))
+        assert _find_spans(text, terms) == _one_name_at_a_time(text, terms), (text, terms)
+
+
+def test_two_thousand_names_are_quick():
+    import time
+
+    terms = [f"Player{i}" for i in range(2000)]
+    start = time.perf_counter()
+    for i in range(2000):
+        protect(f"In game {i} Player{i} met Player{i + 1} in the final.", keep_terms=terms)
+    assert time.perf_counter() - start < 5

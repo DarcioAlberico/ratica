@@ -16,6 +16,7 @@ from . import __version__, boardfonts, lifeline, notation, paths, textocr
 from .detect import detect_language
 from .engine import LANGUAGES
 from .extract import extract
+from .keeplist import FILE_FILTER, FILE_TYPES, KeepListError, parse_text, read_file, unique
 from .queue import JobStore
 from .service import (book_estimate, downloads_size, load_settings, prepare, remove_downloads,
                       translate_pdf, work_dir)
@@ -158,14 +159,31 @@ class MainWindow(QMainWindow):
             grid.addWidget(combo, n, 1)
         self.keep = QLineEdit()
         self.keep.setPlaceholderText("names, separated by commas (optional)")
+        self.keep_file: Path | None = None
+        self.keep_file_button = QPushButton("From file…")
+        self.keep_file_button.setToolTip("Add a list of names from a file: text (one per line or separated by "
+                                         "commas), CSV, Excel (.xlsx), LibreOffice (.ods) or JSON. In a table the "
+                                         "names are read from the first column.")
+        self.keep_file_button.clicked.connect(self.choose_keep_file)
+        self.keep_file_info = _muted()
+        self.keep_file_remove = QPushButton("Remove")
+        self.keep_file_remove.clicked.connect(lambda: self.set_keep_file(None))
+        keep_row, keep_file_row = QHBoxLayout(), QHBoxLayout()
+        keep_row.addWidget(self.keep, 1)
+        keep_row.addWidget(self.keep_file_button)
+        keep_file_row.addWidget(self.keep_file_info, 1)
+        keep_file_row.addWidget(self.keep_file_remove)
+        self.keep_file_info.setVisible(False)
+        self.keep_file_remove.setVisible(False)
         grid.addWidget(QLabel("Do not translate"), 2, 0)
-        grid.addWidget(self.keep, 2, 1)
+        grid.addLayout(keep_row, 2, 1)
+        grid.addLayout(keep_file_row, 3, 1)  # the list file, once one is chosen
         self.notation = QComboBox()
         for code, label in NOTATION_CHOICES:
             self.notation.addItem(label, code)
         self.notation_label = QLabel("Chess moves")
-        grid.addWidget(self.notation_label, 3, 0)
-        grid.addWidget(self.notation, 3, 1)
+        grid.addWidget(self.notation_label, 4, 0)
+        grid.addWidget(self.notation, 4, 1)
         self.diagrams = QComboBox()
         self.diagrams.addItem("Pictures, as in the book", PICTURES)
         for name in boardfonts.installed():
@@ -173,15 +191,15 @@ class MainWindow(QMainWindow):
         self.diagrams.setToolTip("In the EPUB and the newly typeset PDF, draw the diagrams whose position can be "
                                  "read with this chess font instead of pictures")
         self.diagrams_label = QLabel("Diagrams")
-        grid.addWidget(self.diagrams_label, 4, 0)
-        grid.addWidget(self.diagrams, 4, 1)
+        grid.addWidget(self.diagrams_label, 5, 0)
+        grid.addWidget(self.diagrams, 5, 1)
         for w in (self.notation_label, self.notation, self.diagrams_label, self.diagrams):
             w.setVisible(False)  # shown for a chess book
         self.pdf_kind = QComboBox()
         for code, label in PDF_CHOICES:
             self.pdf_kind.addItem(label, code)
-        grid.addWidget(QLabel("PDF"), 5, 0)
-        grid.addWidget(self.pdf_kind, 5, 1)
+        grid.addWidget(QLabel("PDF"), 6, 0)
+        grid.addWidget(self.pdf_kind, 6, 1)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
         outer.addWidget(book_box)
@@ -334,6 +352,40 @@ class MainWindow(QMainWindow):
         if path:
             self.open_pdf(path)
 
+    def choose_keep_file(self):
+        start = str(self.keep_file.parent if self.keep_file else Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a list of names", start, FILE_FILTER)
+        if path:
+            self.set_keep_file(path)
+
+    def set_keep_file(self, path) -> bool:
+        """Use the names in this file as well as the typed ones (None: stop using the file). False, with a
+        message, when the file cannot be read."""
+        if path is None:
+            self.keep_file = None
+        else:
+            try:
+                names = read_file(path)
+            except KeepListError as e:
+                QMessageBox.warning(self, "Ratica", f"This list cannot be read:\n{e}")
+                return False
+            if not names:
+                QMessageBox.warning(self, "Ratica", f"There are no names in {Path(path).name}.")
+                return False
+            self.keep_file = Path(path)
+            shown = ", ".join(names[:3]) + (", …" if len(names) > 3 else "")
+            self.keep_file_info.setText(f"+ {len(names):,} name{'s' if len(names) != 1 else ''} from "
+                                        f"<b>{html.escape(self.keep_file.name)}</b>: {html.escape(shown)}")
+            self.keep_file_info.setToolTip(str(self.keep_file))
+        for w in (self.keep_file_info, self.keep_file_remove):
+            w.setVisible(self.keep_file is not None)
+        return True
+
+    def keep_terms(self) -> list[str]:
+        """The names typed in the field, then those of the list file, without repeats."""
+        typed = parse_text(self.keep.text())
+        return unique([*typed, *read_file(self.keep_file)]) if self.keep_file else typed
+
     def open_pdf(self, path, read_scan: bool = True):
         if self.busy:
             return
@@ -416,6 +468,11 @@ class MainWindow(QMainWindow):
     def start(self):
         if not self.book:
             return
+        try:
+            keep = self.keep_terms()  # the list file is read again: changes made to it since count
+        except KeepListError as e:
+            QMessageBox.warning(self, "Ratica", f"The do-not-translate list cannot be read:\n{e}")
+            return
         self.busy = True
         prefs = QSettings("Ratica", "Ratica")
         prefs.setValue("target", self.target())
@@ -431,7 +488,6 @@ class MainWindow(QMainWindow):
         self.pause_button.setEnabled(True)
         self.status.setText("Starting the translation engine…")
         self._refresh()
-        keep = [t.strip() for t in self.keep.text().split(",") if t.strip()]
         pdf, lang, source, settings, url = self.pdf, self.target(), self.source(), self.settings, self.server_url
 
         def work():
@@ -515,13 +571,19 @@ class MainWindow(QMainWindow):
 
     # --- drag and drop -----------------------------------------------------------------------------------------
     def dragEnterEvent(self, e):
-        if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+        if any(u.toLocalFile().lower().endswith((".pdf", *FILE_TYPES)) for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
+        """A PDF opens the book; a list of names (.txt, .csv, .xlsx, .ods, .json) becomes the do-not-translate
+        list."""
         for u in e.mimeData().urls():
-            if u.toLocalFile().lower().endswith(".pdf"):
-                self.open_pdf(u.toLocalFile())
+            path = u.toLocalFile()
+            if path.lower().endswith(".pdf"):
+                self.open_pdf(path)
+                break
+            if path.lower().endswith(FILE_TYPES) and not self.busy:
+                self.set_keep_file(path)
                 break
 
     def closeEvent(self, e):
