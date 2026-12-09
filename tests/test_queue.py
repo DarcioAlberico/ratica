@@ -329,3 +329,23 @@ def test_a_label_whose_context_is_translated_instead_goes_again_in_quotation_mar
             "As pretas ganham. As brancas já haviam abandonado no lance anterior, e o garfo vem."
     translate.accepts_context = True
     assert _translate_one("Example", translate, (), page) == ("Exemplo", "done")
+
+
+def test_an_aside_that_opens_the_text_cut_from_its_move_is_sent_again_with_the_move(tmp_path):
+    """Dvoretsky p. 482: cut from "2.♖e8!", the text opened with "(instead of 2.♔xf5?)" and the model dropped that
+    aside, on both tries. With the move in front it is translated."""
+    src = "2.♖e8! (instead of 2.♔xf5?) 2...♖xa7 (Black’s last hope is a chance for stalemate) 3.♔f6!"
+    calls = []
+
+    def translate(text):
+        calls.append(text)
+        out = text.replace("instead of", "em vez de").replace("Black’s last hope is a chance for stalemate",
+                                                               "a última esperança das pretas é o afogamento")
+        return out.split(") ", 1)[1] if out.startswith("(") else out  # drops the aside that opens the text
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(src), store, translate)
+    assert store.status("b0") == "done"
+    assert store.translations()["b0"] == ("2.♖e8! (em vez de 2.♔xf5?) 2...♖xa7 "
+                                          "(a última esperança das pretas é o afogamento) 3.♔f6!")
+    assert calls[0].startswith("(instead of") and calls[-1].startswith("<keep>2.♖e8!</keep>")

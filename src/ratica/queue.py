@@ -203,7 +203,8 @@ def _translate_one(src: str, translate, keep_terms, context: str | None = None) 
     return out, status
 
 
-def _translate(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str, str]:
+def _translate(src: str, translate, keep_terms, context: str | None = None, *,
+               split_moves: bool = True) -> tuple[str, str, str]:
     """(text, status, why it is the source text) for one text."""
     number = SECTION_NUMBER.match(src)
     if number and len(src.split()) <= SECTION_TITLE_WORDS:
@@ -222,10 +223,15 @@ def _translate(src: str, translate, keep_terms, context: str | None = None) -> t
         return (head + out, status, why) if status == "done" else (src, status, why)
     if is_notation_only(src):  # "23.axb3 Bc8!?": the same in every language, and left as it is on the page
         return src, "done", ""
-    moves = leading(src)
+    moves = leading(src) if split_moves else 0
     if moves:  # a line of moves that opens a comment stays in front of the translated comment
         out, status, why = _translate(src[moves:], translate, keep_terms, context)
-        return (src[:moves] + out, status, why) if status == "done" else (src, status, why)
+        if status == "done":
+            return src[:moves] + out, status, why
+        # "2.♖e8! (instead of 2.♔xf5?) 2...♖xa7 …": cut from its move, the text opens with an aside the model
+        # drops, on both tries. With the move in front, as a kept span, the aside is translated.
+        whole = _translate(src, translate, keep_terms, context, split_moves=False)
+        return whole if whole[1] == "done" else (src, status, why)
     tagged, spans = protect(src, keep_terms)
     # The second try sends placeholders instead of the kept text: at temperature 0 the model would only make
     # the same change again.
