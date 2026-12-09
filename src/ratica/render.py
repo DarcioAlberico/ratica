@@ -56,12 +56,11 @@ def _as_board(block, font) -> bool:
     return font is not None and block.kind in ("diagram", "image") and bool(block.fen)
 
 
-def _board_html(block, font, size: str, new_page: bool = False) -> str:
-    """The board (and the label above it) as one ``div``; ``new_page`` starts it on a new page."""
+def _board_html(block, font, size: str) -> str:
+    """The board (and the label above it) as one ``div``."""
     rows = "<br/>".join(html.escape(row, quote=False) for row in font.rows(block.fen))
     label = f'<p class="board-label">{html.escape(block.board_label)}</p>' if block.board_label else ""
-    style = ' style="page-break-before: always"' if new_page else ""
-    return (f'<div id="board-{block.id}"{style}>{label}<p class="board" id="rows-{block.id}" style="font-size: {size}" '
+    return (f'<div id="board-{block.id}">{label}<p class="board" id="rows-{block.id}" style="font-size: {size}" '
             f'role="img" aria-label="{block.fen}">{rows}</p></div>')
 
 
@@ -89,9 +88,9 @@ def _is_picture(block) -> bool:
     return block.kind == "image" or (block.kind == "diagram" and bool(block.image))
 
 
-def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "pt", new_page=frozenset()) -> str:
+def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "pt") -> str:
     if _as_board(block, board):
-        return _board_html(block, board, _board_size(block, board, unit), block.id in new_page)
+        return _board_html(block, board, _board_size(block, board, unit))
     if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
@@ -127,31 +126,73 @@ def _text(block, translations) -> str:
     return translations.get(block.id, block.text)
 
 
-def _lay_out(page_html: str, css: str, archive, path: Path, boards: dict[str, float]):
-    """Typeset ``page_html`` into ``path``: the headings met (level, text, page), and the ids of the boards cut by
-    the end of a page (MuPDF does not keep a paragraph whole), whose rows (``boards``: id -> height) came out
-    shorter than they are."""
-    story = pymupdf.Story(html=page_html, user_css=css, archive=archive)
-    headings, cut = [], set()
+def _runs(blocks, translations, board):
+    """The book's HTML in the order it is set: (html, whole), where a whole run is one board (and its label),
+    which must not be cut by the end of a page, and the others are the text between two boards."""
+    runs, text = [], []
+    for b in blocks:
+        if _as_board(b, board):
+            if text:
+                runs.append(("".join(text), False))
+                text = []
+            runs.append((_block_html(b, _text(b, translations), board=board), True))
+        else:
+            text.append(_block_html(b, _text(b, translations), board=board))
+    if text:
+        runs.append(("".join(text), False))
+    return runs
+
+
+def _lay_out(runs, lang: str, css: str, archive, path: Path):
+    """Typeset ``runs`` (see ``_runs``) into ``path``, one under the other, and return the headings met (level,
+    text, page). MuPDF cuts any paragraph at the end of a page, a board's ranks too: so each board is laid out
+    on its own, and one that does not fit in what is left of the page starts the next page. Mending the cut
+    boards afterwards does not work in a long book: each board moved down moves every page after it."""
+    headings = []
+    area = PAGE + (MARGIN, MARGIN, -MARGIN, -MARGIN)
+    writer = pymupdf.DocumentWriter(str(path))
+    state = {"page": 0, "device": None, "top": area.y0}
+
+    def new_page():
+        if state["device"] is not None:
+            writer.end_page()
+        state["page"] += 1
+        state["device"] = writer.begin_page(PAGE)
+        state["top"] = area.y0
 
     def record(pos):
         if pos.heading and pos.open_close & 1 and pos.text:
             headings.append((pos.heading, " ".join(pos.text.split()), pos.page_num))
-        if pos.id in boards and pos.open_close & 1 and pos.rect[3] - pos.rect[1] < 0.95 * boards[pos.id]:
-            cut.add(pos.id.removeprefix("rows-"))
 
-    writer = pymupdf.DocumentWriter(str(path))
-    where = PAGE + (MARGIN, MARGIN, -MARGIN, -MARGIN)
-    more, page_num = 1, 0
-    while more:
-        page_num += 1
-        device = writer.begin_page(PAGE)
-        more, _ = story.place(where)
-        story.element_positions(record, {"page_num": page_num})
-        story.draw(device)
-        writer.end_page()
+    def place(story):
+        if area.y1 - state["top"] < 1:
+            new_page()
+        more, filled = story.place(pymupdf.Rect(area.x0, state["top"], area.x1, area.y1))
+        return more, pymupdf.Rect(filled)
+
+    def draw(story, filled):
+        story.element_positions(record, {"page_num": state["page"]})
+        story.draw(state["device"])
+        if not filled.is_empty:
+            state["top"] = filled.y1
+
+    new_page()
+    for body, whole in runs:
+        story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=css,
+                              archive=archive)
+        more, filled = place(story)
+        if more and whole and state["top"] > area.y0:  # the board does not fit under the text: next page
+            story.reset()
+            new_page()
+            more, filled = place(story)
+        draw(story, filled)
+        while more:  # text, or a board taller than a whole page
+            new_page()
+            more, filled = place(story)
+            draw(story, filled)
+    writer.end_page()
     writer.close()
-    return headings, cut
+    return headings
 
 
 def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=None) -> Path:
@@ -168,15 +209,7 @@ def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=N
         css += _board_css(board)
     for b in _pictures(book, board):
         archive.add(b.image, _image_name(b))
-    blocks = _reflowable(book, board)
-    expected = {f"rows-{b.id}": _board_lines(board) * _board_points(b, board) for b in blocks if _as_board(b, board)}
-    new_page: set[str] = set()
-    for _ in range(4):  # a board cut by the page end starts the next page instead, and the book is laid out again
-        body = "".join(_block_html(b, _text(b, translations), board=board, new_page=new_page) for b in blocks)
-        headings, cut = _lay_out(f"<html lang='{lang}'><body>{body}</body></html>", css, archive, path, expected)
-        if not cut - new_page:
-            break
-        new_page |= cut
+    headings = _lay_out(_runs(_reflowable(book, board), translations, board), lang, css, archive, path)
 
     # Bookmarks: levels must start at 1 and never skip a level.
     toc, prev = [], 0

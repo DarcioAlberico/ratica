@@ -75,4 +75,7 @@ class Book:
 
     @property
     def scanned(self) -> bool:
-        return bool(self.scanned_pages)
+        """Some text to translate is on a scanned page: its words are pixels, which the translation cannot write
+        over, so the book is typeset anew. A scanned page with nothing to translate (a cover, a photograph on a
+        digital book) leaves the original layout alone."""
+        return any(b.page in self.scanned_pages and b.translatable for b in self.blocks)
