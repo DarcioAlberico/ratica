@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import figurines, glyph_images
+from . import figurines, glyph_images, picturetext
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import Block, Book, Part
 from .pdfsave import save_compact
@@ -285,6 +285,38 @@ def _min_scale(block: Block) -> float:
     return LABEL_MIN_SCALE if len(block.text.split()) <= 3 else MIN_SCALE
 
 
+def _plan_picture(part: Part, block: Block, body: str) -> Placement:
+    """Text read inside a picture: it may take the plain background beside it, on its own lines (``Part.room``);
+    the picture goes on above and below them."""
+    room, own = pymupdf.Rect(part.room), _own_box(part)
+    rect = pymupdf.Rect(room.x0 if part.centred else part.rect[0], own.y0, room.x1, own.y1)
+    if part.centred:  # it keeps its middle
+        middle = (part.rect[0] + part.rect[2]) / 2
+        half = min(middle - room.x0, room.x1 - middle)
+        rect.x0, rect.x1 = middle - half, middle + half
+    css = _css(part, block)
+    need = _needed_scale(body, css, rect)
+    if part.lines == 1:  # one line stays one line: no second line runs into the picture below
+        width = pymupdf.get_text_length(html.unescape(re.sub(r"<[^>]+>", "", body)),
+                                        fontname=("tibo" if part.bold else "tiro") if part.serif else
+                                        ("hebo" if part.bold else "helv"), fontsize=part.size)
+        need = min(need, (rect.width - 2) / width if width else 1.0)
+    return Placement(part, block, body, rect, min(need, 1.0))
+
+
+def _patch(p: Placement, box: pymupdf.Rect) -> list[pymupdf.Rect]:
+    """The background put over a picture's words: each original line with a margin of plain background around
+    it, and the room the translation is written in."""
+    patches = []
+    for line in _boxes(p.part):
+        pad = picturetext.RING * line.height * 0.8
+        patches.append(line + (-pad, -pad, pad, pad))
+    written = pymupdf.Rect(box.x0, p.part.rect[1], box.x1, p.part.rect[3]) & pymupdf.Rect(p.part.room)
+    if not written.is_empty:
+        patches.append(written)
+    return patches
+
+
 def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.Rect] = ()) -> list[Placement]:
     """``stays``: the boxes of the text that is not rewritten. One line of the PDF may hold a translated text and
     moves that stay ("4. Re8! (rodeo) 4. … Ra7 5. Re7!"): the page's line is one obstacle, these are finer."""
@@ -294,6 +326,9 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
     plans = []
     for i, (part, text, block) in enumerate(items):
         body = text_html(text, part.lead if block.parts and part is block.parts[0] else "")
+        if part.fill is not None:
+            plans.append(_plan_picture(part, block, body))
+            continue
         if i in labels:  # written whole on its line; the text beside it moves over
             plans.append(Placement(part, block, body, labels[i], 1.0))
             continue
@@ -401,6 +436,8 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                 unplaced.setdefault(b.id, TOO_SMALL)
         erased = []
         for p in plans:
+            if p.part.fill is not None:  # pixels of a picture: covered, not erased
+                continue
             for box in _boxes(p.part):  # line by line: a label the text wraps under stays
                 box = _to_line_end(box, p.part.size, untouched[pno])
                 page.add_redact_annot(box + (0, INSET, 0, -INSET), fill=False)
@@ -420,6 +457,10 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
             # Put the first line on the original baseline (fonts differ in how high they sit in their box).
             dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
             _, box = _fit(p.body, css, p.rect + (0, dy, 0, dy))
+            if p.part.fill is not None:
+                fill = tuple(((p.part.fill >> s) & 255) / 255 for s in (16, 8, 0))
+                for patch in _patch(p, box):
+                    page.draw_rect(patch, color=None, fill=fill, width=0)
             page.insert_htmlbox(box, p.body, css=css, scale_low=0, archive=_fonts)
 
     doc.set_metadata({**doc.metadata, "producer": "Ratica"})

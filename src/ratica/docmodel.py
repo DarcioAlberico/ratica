@@ -3,9 +3,10 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-TRANSLATABLE = {"heading", "paragraph", "item", "header"}
-ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram"}  # running headers, figure text, page references
-# and boards set in a chess diagram font (as text they are rows of glyphs)
+TRANSLATABLE = {"heading", "paragraph", "item", "header", "picture"}
+ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram", "picture"}  # running headers, figure text, page
+# references, boards set in a chess diagram font (as text they are rows of glyphs) and text read inside a picture
+# (the reflowed book keeps the picture)
 
 
 # "Answer: Capture.", "8: 10.Nc3 and 11.Bf4 were calm…": a short label that opens a text. It is translated on
@@ -36,13 +37,17 @@ class Part:
     lead: str = ""  # "b", "i" or "bi": the label that opens the text (LABEL) is set in this style, the rest not
     boxes: list = field(default_factory=list)  # each line's ink box; the text is erased line by line
     marker_in_box: bool = True  # False when a list marker is drawn apart from the text and stays as it is
+    # Text read inside a picture (kind "picture"): the background colour that covers its words, and the box of
+    # plain background around them, which the translation may take.
+    fill: int | None = None
+    room: tuple | None = None
 
 
 @dataclass
 class Block:
     id: str
     kind: str  # "heading" | "paragraph" | "item" | "header" | "code" | "formula" | "diagram" | "figure" | "mark"
-    # | "image"
+    # | "image" | "picture" (text read inside a picture, see picturetext)
     text: str
     page: int  # 1-based page number in the source PDF
     level: int = 0  # heading level, 1 = largest
@@ -78,4 +83,4 @@ class Book:
         """Some text to translate is on a scanned page: its words are pixels, which the translation cannot write
         over, so the book is typeset anew. A scanned page with nothing to translate (a cover, a photograph on a
         digital book) leaves the original layout alone."""
-        return any(b.page in self.scanned_pages and b.translatable for b in self.blocks)
+        return any(b.page in self.scanned_pages and b.translatable and b.kind != "picture" for b in self.blocks)

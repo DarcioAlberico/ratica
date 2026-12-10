@@ -281,6 +281,9 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
     terms: dict[str, list[str]] = {}
     contexts: dict[str, str | None] = {}
     page_of = {b.id: b.page for b in book.blocks}
+    # A title read inside a picture has room around it, and the model shortens a label it is told must fit
+    # ("Chapter 1" → "Cap. 1"): it goes without the page as context.
+    roomy = {b.id for b in book.blocks if b.kind == "picture"}
     page_context = page_contexts(book)
     for block_id, h, src in store.pending():
         prior = store.done_for_hash(h)
@@ -291,7 +294,7 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
         sources[h] = src
         terms[h] = [*keep_terms, *inline_code.get(block_id, [])]
         if h not in contexts:
-            short = len(src.split()) <= SHORT_WORDS
+            short = len(src.split()) <= SHORT_WORDS and block_id not in roomy
             contexts[h] = page_context.get(page_of.get(block_id)) if short else None
 
     def report():
