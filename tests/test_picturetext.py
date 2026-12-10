@@ -13,13 +13,13 @@ BODY = ("The next four chapters in this book are all grouped into a family of to
         "have in common is that the material imbalances can be categorized as fair trades.")
 
 
-def _title_picture(busy: bool = False) -> bytes:
+def _title_picture(busy: bool = False, rule_at: float = 115) -> bytes:
     """A chapter title page drawn as one picture: two lines of big bold letters, a rule between them, and a
     drawing below. ``busy``: the second line stands on a checkered pattern."""
     art = pymupdf.open()
     page = art.new_page(width=550, height=500)
     page.insert_text((60, 90), "Chapter 2", fontname="tibo", fontsize=48)
-    page.draw_line((60, 115), (300, 115), width=1.5)
+    page.draw_line((60, rule_at), (300, rule_at), width=1.5)
     if busy:
         for i in range(0, 550, 14):
             page.draw_rect(pymupdf.Rect(i, 140, i + 7, 200), color=None, fill=(0.4, 0.4, 0.4))
@@ -29,10 +29,10 @@ def _title_picture(busy: bool = False) -> bytes:
     return page.get_pixmap(dpi=200).tobytes("png")
 
 
-def _book(tmp_path, busy=False):
+def _book(tmp_path, busy=False, rule_at=115):
     doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)
-    page.insert_image(pymupdf.Rect(30, 40, 580, 540), stream=_title_picture(busy))
+    page.insert_image(pymupdf.Rect(30, 40, 580, 540), stream=_title_picture(busy, rule_at))
     page.insert_textbox(pymupdf.Rect(72, 600, 540, 700), BODY, fontname="tiro", fontsize=11)
     path = tmp_path / "book.pdf"
     doc.save(path)
@@ -109,3 +109,16 @@ def test_a_picture_title_goes_without_the_page_as_context(tmp_path):
               Block("b2", "heading", "Preliminaries", 1, parts=[Part(1, (0, 40, 10, 50), size=20)])]
     translate_book(Book("x.pdf", "x", blocks), JobStore(tmp_path / "job.sqlite"), translate)
     assert seen["Chapter 1"] is None and seen["Preliminaries"] is not None
+
+
+@needs_tesseract
+def test_a_rule_close_under_a_title_is_not_covered(tmp_path, monkeypatch):
+    """A thin rule is a fraction of a percent of the margin around the words: the patch stops short of it."""
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    book = extract(_book(tmp_path, rule_at=104))
+    translations = {b.id: {"Chapter 2": "Capítulo 2"}.get(b.text, b.text) for b in book.blocks if b.translatable}
+    assert "Chapter 2" in [b.text for b in book.blocks if b.kind == "picture"]
+    page = pymupdf.open(write_layout_pdf(book, translations, tmp_path / "book.pt.pdf"))[0]
+    # the rule runs from x 90 to 330 on the page, at y 144; the translation ends well before 330
+    pix = page.get_pixmap(dpi=144, clip=pymupdf.Rect(300, 141, 320, 147), colorspace=pymupdf.csGRAY)
+    assert min(pix.samples) < 100  # still drawn

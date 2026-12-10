@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import figurines, glyph_images, picturetext
+from . import figurines, glyph_images
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import Block, Book, Part
 from .pdfsave import save_compact
@@ -305,12 +305,9 @@ def _plan_picture(part: Part, block: Block, body: str) -> Placement:
 
 
 def _patch(p: Placement, box: pymupdf.Rect) -> list[pymupdf.Rect]:
-    """The background put over a picture's words: each original line with a margin of plain background around
-    it, and the room the translation is written in."""
-    patches = []
-    for line in _boxes(p.part):
-        pad = picturetext.RING * line.height * 0.8
-        patches.append(line + (-pad, -pad, pad, pad))
+    """The background put over a picture's words: each original line with the margin of plain background
+    around it (its box, see ``picturetext``), and the room the translation is written in."""
+    patches = list(_boxes(p.part))
     written = pymupdf.Rect(box.x0, p.part.rect[1], box.x1, p.part.rect[3]) & pymupdf.Rect(p.part.room)
     if not written.is_empty:
         patches.append(written)

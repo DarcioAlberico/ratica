@@ -33,7 +33,11 @@ BOARD_RATIO, BOARD_AREA = (0.75, 1.33), 0.5
 MIN_CONF = 70  # Tesseract's mean confidence in the words of a line
 MIN_WORD_CONF = 40  # … and in each of them
 RING = 0.12  # line heights around a line that must be plain background (rules drawn near a title are not)
-PLAIN = 0.985  # share of the ring's pixels close to the background colour
+PLAIN = 0.8  # share of the ring's pixels close to the background colour: a rule near the words is not a busy
+# background, a photograph or a drawing all around them is
+CLEAN = 0.999  # share of the margin a patch covers that is background: no rule or drawing goes under it
+SLACK = 0.15  # line heights: Tesseract's box may cut a letter's edge this short ("1" in "Family 1"); ink
+# further away is something else
 TOLERANCE = 48  # how close, per channel
 SAMPLE = 3000  # characters of the book's text, to tell its language
 
@@ -92,7 +96,7 @@ def _is_text(line: Line) -> bool:
 
 
 def _plain(rgb: np.ndarray, box, pad: int):
-    """The background colour around ``box`` when it is one plain colour, else None."""
+    """The background colour around ``box`` when it is mostly one plain colour, else None."""
     h, w = rgb.shape[:2]
     x0, y0, x1, y1 = box
     X0, Y0, X1, Y1 = max(x0 - pad, 0), max(y0 - pad, 0), min(x1 + pad, w), min(y1 + pad, h)
@@ -108,19 +112,56 @@ def _plain(rgb: np.ndarray, box, pad: int):
     return bg
 
 
+def _ink_box(rgb: np.ndarray, box, bg) -> tuple[int, int, int, int]:
+    """``box`` grown over the ink of its letters that Tesseract's box cut off, on every side."""
+    h, w = rgb.shape[:2]
+    x0, y0, x1, y1 = box
+    reach = max(2, round(SLACK * (y1 - y0)))
+
+    def inky(y_lo, y_hi, x_lo, x_hi):
+        return bool((np.abs(rgb[y_lo:y_hi, x_lo:x_hi].astype(int) - bg).max(axis=2) > TOLERANCE).any())
+
+    # Only as far as the ink runs on without a break: a rule or a drawing close by stays out.
+    for _ in range(2):  # a letter cut at the side may also run past the top or foot
+        start = (x0, y0, x1, y1)
+        while x0 > 0 and start[0] - x0 < reach and inky(y0, y1, x0 - 1, x0):
+            x0 -= 1
+        while x1 < w and x1 - start[2] < reach and inky(y0, y1, x1, x1 + 1):
+            x1 += 1
+        while y0 > 0 and start[1] - y0 < reach and inky(y0 - 1, y0, x0, x1):
+            y0 -= 1
+        while y1 < h and y1 - start[3] < reach and inky(y1, y1 + 1, x0, x1):
+            y1 += 1
+    return x0, y0, x1, y1
+
+
+def _clean_pad(rgb: np.ndarray, box, bg, most: int) -> int | None:
+    """The widest margin, up to ``most`` pixels, all around ``box`` that holds nothing but background: what a
+    patch over the words may cover. None when not even a thin one does."""
+    h, w = rgb.shape[:2]
+    x0, y0, x1, y1 = box
+    for pad in range(most, 1, -1):
+        X0, Y0, X1, Y1 = max(x0 - pad, 0), max(y0 - pad, 0), min(x1 + pad, w), min(y1 + pad, h)
+        other = np.abs(rgb[Y0:Y1, X0:X1].astype(int) - bg).max(axis=2) > TOLERANCE
+        other[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = False  # the words themselves
+        ring = other.size - (y1 - y0) * (x1 - x0)
+        if other.sum() <= (1 - CLEAN) * ring:
+            return pad
+    return None
+
+
 def _free(rgb: np.ndarray, box, bg) -> tuple[int, int]:
     """How far the plain background reaches left and right of ``box``, over the letters' own rows (rules drawn
     above and below a title may come close)."""
     w = rgb.shape[1]
     plain = (np.abs(rgb[box[1]:box[3]].astype(int) - bg).max(axis=2) <= TOLERANCE).all(axis=0)
-    edge = 3  # the soft edge of the first and last letters
-    left = max(box[0] - edge, 0)
+    left = box[0]
     while left > 0 and plain[left - 1]:
         left -= 1
-    right = min(box[2] + edge, w)
+    right = box[2]
     while right < w and plain[right]:
         right += 1
-    return min(left, box[0]), max(right, box[2])
+    return left, right
 
 
 def _colour(rgb: np.ndarray, box, bg) -> int:
@@ -152,6 +193,11 @@ def _paragraphs(lines: list[Line], rgb: np.ndarray, clip: pymupdf.Rect, page_no:
         if any(bg is None for bg in backgrounds):
             continue
         bg = np.median(np.array(backgrounds), axis=0)
+        inked = [_ink_box(rgb, l.box, bg) for l in group]
+        pads = [_clean_pad(rgb, box, bg, pad) for box in inked]
+        if any(p is None for p in pads):
+            continue
+        group = [Line(l.words, box, l.conf, l.key) for l, box in zip(group, inked)]
         colour = _colour(rgb, group[0].box, bg)
         # The ink box runs from the top of the tallest letter to the foot of the lowest: about 0.7 of the size
         # without descenders, 0.92 with.
@@ -167,6 +213,8 @@ def _paragraphs(lines: list[Line], rgb: np.ndarray, clip: pymupdf.Rect, page_no:
         boxes = [(clip.x0 + l.box[0] * scale, clip.y0 + l.box[1] * scale,
                   clip.x0 + l.box[2] * scale, clip.y0 + l.box[3] * scale) for l in group]
         rect = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+        # The part's line boxes are the patches: each line with the margin of plain background around it.
+        boxes = [(b[0] - q * scale, b[1] - q * scale, b[2] + q * scale, b[3] + q * scale) for b, q in zip(boxes, pads)]
         spans = [_free(rgb, l.box, bg) for l in group]
         room_px = (max(s[0] for s in spans), min(s[1] for s in spans))
         middle = (rect[0] + rect[2]) / 2 - clip.x0
