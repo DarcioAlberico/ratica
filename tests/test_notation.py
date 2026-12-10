@@ -152,3 +152,26 @@ def test_the_label_of_a_variation_stays_with_it(text, expected, rest):
     assert [text[a:b] for a, b in spans(text)] == expected
     cut = leading(text)
     assert (text[cut:] if cut else None) == rest
+
+
+@pytest.mark.parametrize("text, expected", [
+    # a Black move named without its number keeps its dots: the model dropped them when they were left out
+    ("Threatening ...f6-f5 and then ...Rb1†.", ["...f6-f5", "...Rb1†"]),
+    ("Black waits with …Qc7, or plays ...0-0.", ["…Qc7", "...0-0"]),
+    ("(...Nc8) was also possible", ["(...Nc8)"]),
+    ("after 12.Nf3 ...Nd7 13.Bd3", ["12.Nf3 ...Nd7 13.Bd3"]),
+    # dots that belong to a word, a move number or a space before the move are not a Black move's
+    ("and so on...Nf3", ["Nf3"]),
+    ("12...Nd7 13 ...Nf6", ["12...Nd7 13 ...Nf6"]),
+    ("He hesitated... Nf3 came later", ["Nf3"]),
+])
+def test_a_black_move_keeps_its_dots(text, expected):
+    assert kept(text) == expected
+
+
+def test_the_dots_are_part_of_the_move():
+    assert [(k, t) for k, a, b in notation.tokens("allowing ...Be1!") for t in ["allowing ...Be1!"[a:b]]] == [
+        ("move", "...Be1!")]
+    tagged, spans_kept = protect("Threatening ...f6-f5.")
+    assert spans_kept == ["...f6-f5"] and "<keep>...f6-f5</keep>" in tagged
+    assert notation.localise("then ...Rb1 and ...Nc8", "letters", "en", "pt") == "then ...Tb1 and ...Cc8"

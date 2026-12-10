@@ -1,6 +1,7 @@
 """Find chess notation in text, so a translation can leave it as it is.
 
-Recognised: move numbers in every form books use (``12.``, ``12...``, ``12…``, ``12. ...``), moves in
+Recognised: move numbers in every form books use (``12.``, ``12...``, ``12…``, ``12. ...``), a Black move
+without its number but with its dots (``...Nf6``, ``…Nf6``, the dots part of the move), moves in
 short algebraic with piece letters of any language or figurines (``Nf3``, ``Cf3``, ``♘f3``), long
 algebraic (``e2-e4``, ``Ng1-f3``), castling (``O-O``, ``0-0-0``), captures with ``x``, ``:`` or ``×``,
 promotion in its four forms (``e8=Q``, ``e8Q``, ``e8(Q)``, ``e8/Q``), descriptive notation (``P-K4``,
@@ -59,13 +60,18 @@ _DESCRIPTIVE = (
     r"|[RDTBCAP](?:[1-8](?:[TCBA][RD]?|[RD])|(?:[TCBA]?[RD])?x[RDTBCAP](?:[TCBA]?[RD])?)"
     r")(?:\s?(?:dis\.?\s|dbl\.?\s)?ch\b\.?|[+#])?(?:[!?]{1,2})?(?![A-Za-z0-9])")
 
+# A Black move named without its number ("threatening ...f6-f5", "…Qc7") keeps its dots: they say whose move
+# it is, and left out of the move they were outside the kept span, where the model dropped them. The dots are
+# glued to the move and stand apart from a word ("so on...Nf3" is prose and the move Nf3).
+_BLACK_DOTS = r"(?:(?<![\w.…])(?:\.\.\.|…)|(?<![A-Za-z0-9]))"
+
 TOKEN = re.compile(
     r"(?P<diagram>\(D\))"
     r"|(?P<number>" + _NUMBER + r")(?P<numbered>\s*" + _MOVE + _SUFFIX + _END + r")?"
     r"|(?P<placement>(?<![A-Za-z])[" + COLOUR_PREFIXES + r"][" + FIGURINES + PAWN_FIGURINES + r"][a-h][1-8])"
     r"|(?P<descriptive>" + _DESCRIPTIVE + r")"
     r"|(?P<broken>(?<![A-Za-z])[" + FIGURINES + r"]\s+" + _CAPTURE + r"?\s?[a-h][1-8]" + _END + r")"
-    r"|(?P<move>(?<![A-Za-z0-9])" + _MOVE + _SUFFIX + _END + r")"
+    r"|(?P<move>" + _BLACK_DOTS + _MOVE + _SUFFIX + _END + r")"
     r"|(?P<result>(?<![\w.])(?:1[-–—]0|0[-–—]1|½[-–—]½|1/2[-–—]1/2)(?![\w]))"
     r"|(?P<sign>(?<![\w!?])(?:" + _SIGN + r")(?![\w]))")
 
