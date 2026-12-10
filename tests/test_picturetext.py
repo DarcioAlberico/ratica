@@ -1,0 +1,111 @@
+"""Titles drawn as pictures: read with Tesseract, translated, and written back over the picture in place."""
+import pymupdf
+import pytest
+
+from ratica import picturetext, render, textocr
+from ratica.docmodel import Block, Book, Part
+from ratica.extract import extract
+from ratica.layout import write_layout_pdf
+from ratica.queue import JobStore, translate_book
+
+needs_tesseract = pytest.mark.skipif(textocr.find_tesseract() is None, reason="Tesseract is not installed")
+BODY = ("The next four chapters in this book are all grouped into a family of topics. What all these chapters "
+        "have in common is that the material imbalances can be categorized as fair trades.")
+
+
+def _title_picture(busy: bool = False) -> bytes:
+    """A chapter title page drawn as one picture: two lines of big bold letters, a rule between them, and a
+    drawing below. ``busy``: the second line stands on a checkered pattern."""
+    art = pymupdf.open()
+    page = art.new_page(width=550, height=500)
+    page.insert_text((60, 90), "Chapter 2", fontname="tibo", fontsize=48)
+    page.draw_line((60, 115), (300, 115), width=1.5)
+    if busy:
+        for i in range(0, 550, 14):
+            page.draw_rect(pymupdf.Rect(i, 140, i + 7, 200), color=None, fill=(0.4, 0.4, 0.4))
+    page.insert_text((60, 185), "Bishop against Knight", fontname="tibo", fontsize=44)
+    for i in range(8):  # the drawing
+        page.draw_rect(pymupdf.Rect(100 + 40 * i, 260 + 20 * (i % 2), 130 + 40 * i, 460), color=None, fill=(0, 0, 0))
+    return page.get_pixmap(dpi=200).tobytes("png")
+
+
+def _book(tmp_path, busy=False):
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_image(pymupdf.Rect(30, 40, 580, 540), stream=_title_picture(busy))
+    page.insert_textbox(pymupdf.Rect(72, 600, 540, 700), BODY, fontname="tiro", fontsize=11)
+    path = tmp_path / "book.pdf"
+    doc.save(path)
+    return path
+
+
+@needs_tesseract
+def test_a_title_drawn_as_a_picture_is_read_line_by_line(tmp_path, monkeypatch):
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    book = extract(_book(tmp_path))
+    found = [b for b in book.blocks if b.kind == "picture"]
+    assert [b.text for b in found] == ["Chapter 2", "Bishop against Knight"]
+    part = found[1].parts[0]
+    assert part.fill == 0xFFFFFF and part.color < 0x202020
+    assert 40 < part.size < 60  # 44 pt letters, drawn at 550/550 scale
+    # it may grow over the plain background to its right, not over the picture's edge
+    assert part.room[0] <= part.rect[0] and part.rect[2] < part.room[2] <= 581
+    assert not book.scanned  # a picture title does not make the book a scan
+    assert [b.kind for b in book.blocks].index("picture") < [b.kind for b in book.blocks].index("paragraph")
+
+
+@needs_tesseract
+def test_words_on_a_busy_background_are_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    texts = [b.text for b in extract(_book(tmp_path, busy=True)).blocks if b.kind == "picture"]
+    assert texts == ["Chapter 2"]  # no patch could hide the second line
+
+
+def test_reading_pictures_can_be_turned_off(tmp_path):
+    assert not any(b.kind == "picture" for b in extract(_book(tmp_path), picture_text=False).blocks)
+
+
+@needs_tesseract
+def test_the_translation_is_written_over_the_picture(tmp_path, monkeypatch):
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    book = extract(_book(tmp_path))
+    translations = {b.id: {"Chapter 2": "Capítulo 2", "Bishop against Knight": "Bispo contra Cavalo"}.get(b.text, b.text)
+                    for b in book.blocks if b.translatable}
+    unplaced = {}
+    out = write_layout_pdf(book, translations, tmp_path / "book.pt.pdf", unplaced)
+    assert not unplaced
+    page = pymupdf.open(out)[0]
+    text = " ".join(page.get_text().split())
+    assert "Capítulo 2" in text and "Bispo contra Cavalo" in text
+    # The English words are gone from the picture: Tesseract reads only the translation there.
+    pix = page.get_pixmap(dpi=200, clip=pymupdf.Rect(30, 40, 580, 300))
+    png = tmp_path / "out.png"
+    pix.save(png)
+    read = " ".join(" ".join(line.words) for line in picturetext._read(textocr.find_tesseract(), png, "eng"))
+    assert "Chapter" not in read and "Knight" not in read and "Cavalo" in read
+
+
+def test_a_picture_title_is_only_in_the_page_layout():
+    block = Block("t1", "picture", "Chapter 2", 1, parts=[Part(1, (0, 0, 10, 10), fill=0xFFFFFF, room=(0, 0, 50, 10))])
+    # its page is a picture over the whole page, as a scan is; the text of the book is on another
+    book = Book("x.pdf", "x", [block, Block("b1", "paragraph", "Text.", 2)], scanned_pages={1})
+    assert block.translatable
+    assert [b.id for b in render._reflowable(book)] == ["b1"]
+    assert not book.scanned
+
+
+def test_a_picture_title_goes_without_the_page_as_context(tmp_path):
+    """Told a label must fit a small space, the model shortens "Chapter 1" to "Cap. 1"; a picture title has
+    room."""
+    seen = {}
+
+    def translate(text, context=None):
+        seen[text] = context
+        return text.upper()
+    translate.accepts_context = True
+    blocks = [Block("t0", "picture", "Chapter 1", 1, parts=[Part(1, (0, 0, 10, 10), size=40, fill=0xFFFFFF,
+                                                                  room=(0, 0, 50, 10))]),
+              Block("b1", "paragraph", BODY, 1, parts=[Part(1, (0, 20, 10, 30), size=11)]),
+              Block("b2", "heading", "Preliminaries", 1, parts=[Part(1, (0, 40, 10, 50), size=20)])]
+    translate_book(Book("x.pdf", "x", blocks), JobStore(tmp_path / "job.sqlite"), translate)
+    assert seen["Chapter 1"] is None and seen["Preliminaries"] is not None

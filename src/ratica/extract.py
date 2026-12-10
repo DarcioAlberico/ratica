@@ -16,7 +16,7 @@ from statistics import median
 
 import pymupdf
 
-from . import chessfonts, glyph_images, notation, pictures, positions, scanned, textocr
+from . import chessfonts, glyph_images, notation, pictures, picturetext, positions, scanned, textocr
 from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -1336,7 +1336,8 @@ def _picture_diagrams(doc, blocks: list[Block]) -> list[Block]:
     return [b for b in blocks if id(b) not in taken]
 
 
-def extract(path) -> Book:
+def extract(path, picture_text: bool = True) -> Book:
+    """``picture_text``: read the text drawn inside pictures too (``picturetext``), with Tesseract."""
     path = Path(path)
     doc = pymupdf.open(path)
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
@@ -1405,6 +1406,10 @@ def extract(path) -> Book:
     blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
     blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})
+    # Titles drawn as pictures, on the pages written over in place (a book typeset anew keeps its pictures).
+    layered_pages = {b.page for b in blocks if b.page in scans and b.translatable}
+    if picture_text and not layered_pages and any(b.translatable for b in blocks):
+        blocks = picturetext.find(doc, blocks)
 
     title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
     book = Book(source=str(path), title=title, blocks=blocks, scanned_pages=scans)
