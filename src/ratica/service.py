@@ -16,6 +16,7 @@ from .extract import extract
 from .layout import write_layout_pdf
 from .contractions import contract_all
 from .notation import localise_all
+from . import pairs as translation_pairs
 from .queue import JobStore, translate_book
 from .render import write_epub, write_pdf
 from .report import write_report
@@ -183,7 +184,8 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         with Engine(settings.engine_config(), log_path=work / "llama-server.log") as engine:
             finished = run(engine.url, settings.slots)
 
-    result = {"finished": finished, "pdf": None, "epub": None, "report": None, "seconds": time.monotonic() - t0}
+    result = {"finished": finished, "pdf": None, "epub": None, "report": None, "pairs": None,
+              "seconds": time.monotonic() - t0}
     # Learn this computer's real speed from whole books run on the installed engine.
     if finished and settings and settings.llama_build and new_words >= LEARN_MIN_WORDS:
         save_settings(learn_speed(settings, new_words, result["seconds"]))
@@ -198,6 +200,10 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         else:
             result["pdf"] = write_layout_pdf(book, translations, pdf_out, unplaced)
         result["epub"] = write_epub(book, translations, out_dir / f"{pdf.stem}.{lang}.epub", lang=lang, board=board)
+        # The pairs for the PGN Tradutor Pro, its moves in each language's letters (see ``pairs``).
+        result["pairs"] = translation_pairs.write_csv(
+            translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang),
+            out_dir / f"{pdf.stem}.{lang}.csv", source, lang)
         result["report"] = write_report(book, translations, store.statuses(), store.reasons(),
                                         out_dir / f"{pdf.stem}.{lang}.review.html", lang, unplaced=unplaced)
     return result
