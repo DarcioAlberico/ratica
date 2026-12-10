@@ -159,6 +159,8 @@ def translate_command(a) -> int:
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     if result.get("report"):
         _err(f"Wrote {result['report']} (where the translation needs a look)")
+    if result.get("pairs"):
+        _err(f"Wrote {result['pairs']} (translation pairs for the PGN Tradutor Pro)")
     return 0
 
 

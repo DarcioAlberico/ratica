@@ -598,7 +598,8 @@ class MainWindow(QMainWindow):
         self.pause_button.setVisible(False)
         self.result = value
         if value["finished"]:
-            self.status.setText(f"Done in {_fmt_minutes(value['seconds'])}. Saved next to the original PDF.")
+            pairs = " (with the translation pairs, .csv, for the PGN Tradutor Pro)" if value.get("pairs") else ""
+            self.status.setText(f"Done in {_fmt_minutes(value['seconds'])}. Saved next to the original PDF{pairs}.")
             for b in (self.open_pdf_button, self.open_epub_button, self.open_folder_button):
                 b.setEnabled(True)
             self.open_review_button.setEnabled(bool(value.get("report")))
