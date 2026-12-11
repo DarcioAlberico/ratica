@@ -261,6 +261,40 @@ def test_a_label_that_opens_the_text_is_not_dropped(tmp_path, src, expected, sen
     assert store.translations()["b0"] == expected
 
 
+@pytest.mark.parametrize("mark", ["(b). ", "(a): ", "(1) ", "(ii.) ", "(c) ", "a) ", "VIII. ", "I. "])
+def test_the_mark_that_opens_a_note_is_not_sent_and_comes_back(tmp_path, mark):
+    """Philidor's "(b). When you find your game…": the model dropped the "(b)." of 202 notes in 240."""
+    seen = []
+
+    def translate(text):
+        seen.append(text)
+        return {"When you find your game.": "Quando você encontrar sua partida."}[text]
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(mark + "When you find your game."), store, translate)
+    assert seen == ["When you find your game."]
+    assert store.translations()["b0"] == mark + "Quando você encontrar sua partida."
+
+
+@pytest.mark.parametrize("src, expected", [
+    ("(a) 12.Nf3 The knight comes out.", "(a) 12.Nf3 O cavalo sai."),
+    # Philidor's notes open with the moves they comment on, then the mark: the model dropped it as well.
+    ("3…exd4 4.Qxd4 d6 (a). The knight comes out.", "3…exd4 4.Qxd4 d6 (a). O cavalo sai."),
+])
+def test_a_note_mark_next_to_moves_keeps_both(tmp_path, src, expected):
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(src), store, lambda text: {"The knight comes out.": "O cavalo sai."}[text])
+    assert store.translations()["b0"] == expected
+
+
+@pytest.mark.parametrize("src", ["As in (b), the pawn goes.", "Introduction to the game.", "Ivan. He played."])
+def test_a_mark_inside_the_text_is_sent_with_it(tmp_path, src):
+    seen = []
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(src), store, lambda text: seen.append(text) or text.upper())
+    assert seen == [src]
+
+
 def test_a_text_left_in_its_language_keeps_the_reason(tmp_path):
     book = make_book("After 1.e4 e5 the game is open.")
     store = JobStore(tmp_path / "job.sqlite")
