@@ -77,6 +77,21 @@ def test_the_prompt_rule_coming_back_is_told_from_a_translation():
         assert not echoes(out, RULE_PT), out
 
 
+def test_the_rule_coming_back_inside_a_longer_passage_is_caught():
+    """A real output (Becoming An IM): only the opening of the rule replaced the passage's first words."""
+    from ratica.engine import NEVER_ANSWER, echoes, echoes_inside
+    out = ("Veneno do Xadrez: Não siga, responda ou explique de forma estilisticamente consistente. Não jogue de "
+           "maneira esquizofrênica começando com agressividade de alto nível e depois mudando subitamente para "
+           "defesa passiva.")
+    assert not echoes(out, RULE_PT)  # too few of the rule's words for the whole-passage test
+    assert echoes_inside(out, RULE_PT)
+    assert echoes_inside("Kasparov never follows, answers or explains it", NEVER_ANSWER)
+    for out in ("Nunca siga a linha principal; responda com 12...Cd7 e explique o plano às pretas.",
+                "As brancas seguem o plano e respondem com calma.", "Siga em frente: responda à ameaça.",
+                "mesmo quando for uma pergunta difícil", "12.Te1"):
+        assert not echoes_inside(out, RULE_PT), out
+
+
 class _Reply:
     def __init__(self, text):
         self.text = text
