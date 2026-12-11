@@ -171,6 +171,12 @@ def _enclosed(text: str) -> bool:
 SECTION_NUMBER = re.compile(r"^(\d{1,2}(?:\.\d{1,3})*\.?\s+)(?=[A-Z])")
 SECTION_TITLE_WORDS = 12
 
+# "(b). When you find your game…", "(1) That neither King…", "(ii.) Let it be…", "VIII. The players move…": the
+# mark of a note or a rule that opens a paragraph. The model drops it, so it is not sent and goes back in front of
+# the translation as it is, like a section number.
+NOTE_MARK = re.compile(r"^(?:\((?:\d{1,3}|[A-Za-z]|[ivxlc]{1,6}|[IVXLC]{1,6})\.?\)[.:]?|(?:\d{1,3}|[a-z])\)"
+                       r"|[IVXLC]{1,6}\.)\s+(?=\S)")
+
 
 SHORT_WORDS = 3  # texts this short are translated with their page as context
 CONTEXT_CHARS = 300
@@ -206,6 +212,10 @@ def _translate_one(src: str, translate, keep_terms, context: str | None = None) 
 def _translate(src: str, translate, keep_terms, context: str | None = None, *,
                split_moves: bool = True) -> tuple[str, str, str]:
     """(text, status, why it is the source text) for one text."""
+    mark = NOTE_MARK.match(src)
+    if mark:
+        out, status, why = _translate(src[mark.end():], translate, keep_terms, context, split_moves=split_moves)
+        return (src[:mark.end()] + out, status, why) if status == "done" else (src, status, why)
     number = SECTION_NUMBER.match(src)
     if number and len(src.split()) <= SECTION_TITLE_WORDS:
         out, status, why = _translate(src[number.end():], translate, keep_terms, context)
