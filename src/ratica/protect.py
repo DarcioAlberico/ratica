@@ -23,6 +23,54 @@ GAME_HEADER = re.compile(r"(?<![\w'’])" + _NAME + r"\s?,\s?" + _NAME + _RATING
                          + r"(?:\s?,\s?" + _NAME + r")?" + _RATING + r"\s\[[A-E]\d{2}\]")
 
 
+# A header that is a block of its own, two players and nothing else: "Smyslov – Darga", "Short – Fenton" (Engqvist).
+# A match between countries comes with more ("USSR – USA Match 1945") and is no header.
+_SIDE = _NAME + r"(?:\s?,\s?" + _NAME + r")?" + _RATING
+_PLAYERS_BLOCK = re.compile(r"^\s*" + _SIDE + r"\s[-–]\s" + _SIDE + r"\s*$")
+_LOWER_WORD = re.compile(r"(?<![\w'’])[a-z][a-z'’]+")
+_NOT_NAMES = {"White", "Black", "King", "Queen", "Rook", "Bishop", "Knight", "Pawn", "Draw", "Game", "Match", "Round",
+              "Defense", "Defence", "Attack", "Opening", "Gambit", "Variation", "System", "Chess", "Master", "Solutions",
+              "Exercises", "Practice", "Drills", "Training", "Unknown", "The", "Introduction", "Chapter", "Part",
+              "Endgame", "Lines", "Editor", "Publisher", "Artwork", "Author", "Translator"}
+
+
+def book_players(texts) -> list[str]:
+    """The players a book names in its game headers, to keep in all its text: the surnames that are no word of the
+    book ("Darga" came back "Dama" in "Smyslov – Darga" and in the prose; "Partos" "Partidas"), and each header with
+    such a surname whole ("Short – Fenton": its Short is a word, "short", and came back "Curto").
+
+    A surname written in small letters somewhere in the book is a word there ("Short", "Attack" of "Attack –
+    Defence"): it is translated as usual outside its own header."""
+    words = {w for t in texts for w in _LOWER_WORD.findall(t)}
+
+    def players_block(text):  # not a running head or a title: "Improve Your Attacking Chess – Simon Williams",
+        if not _PLAYERS_BLOCK.match(text) or re.search(r"['’]s\b", text):  # "Petrov’s Defense – Russian Game"
+            return False
+        sides = [[w for w in side.split() if w not in ("Dr", "de", "da", "del", "di", "der", "van", "von", "le", "la")]
+                 for side in re.split(r"\s[-–]\s", text.strip(), maxsplit=1)]
+        tokens = [w.lower() for side in sides for w in side]
+        lone_word = [len(side) == 1 for side in sides if any(w.lower() in words for w in side)]
+        return (all(len(side) <= 2 for side in sides) and sum(w in words for w in tokens) <= 1
+                and all(lone_word)  # "Kasparov – Short", not "Fundamental Checkmates – Antonio Gude"
+                and not any(w in _NOT_NAMES for side in sides for w in side))  # "Practice Drills - Solutions"
+
+    names, headers = set(), []
+    for text in texts:
+        found = [m.group() for m in GAME_HEADER.finditer(text)]
+        whole = players_block(text)
+        if whole:
+            found.append(text.strip())
+        for header in found:
+            sides = re.split(r"\s[-–]\s", header.split("[")[0], maxsplit=1)
+            surnames = {w for side in sides for w in re.sub(r"\(\d+\)", "", side).split(",")[0].split()
+                        if len(w) >= 3 and w[0].isupper() and w.lower() not in words and w not in _NOT_NAMES}
+            if surnames:
+                names |= surnames
+                if whole and header == text.strip():
+                    headers.append(header)
+    return sorted(names) + headers
+
+
 def _trim_url(url: str) -> str:
     """Drop sentence punctuation and unbalanced closing parentheses from a URL's end."""
     while url and url[-1] in ".,;:!?)":

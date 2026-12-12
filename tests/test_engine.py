@@ -1,3 +1,4 @@
+import pytest
 from ratica.engine import EngineConfig, make_translator, server_args
 
 
@@ -229,3 +230,40 @@ def test_an_opening_named_without_its_last_word_is_not_given_it():
     assert terms["Two Knights Defence"] == "Defesa dos Dois Cavalos"
     assert any(a.startswith("Two Knights (") and b == "Dois Cavalos" for a, b in terms.items())
     assert any(a.startswith("Four Knights (") and b == "Quatro Cavalos" for a, b in terms.items())
+
+
+def _names_model(monkeypatch, first, second):
+    """A model that answers ``first`` and, asked again with the note on names, ``second``."""
+    from ratica.engine import NEVER_ANSWER
+    return _model(monkeypatch, lambda system, text: RULE_PT if text.lower() == NEVER_ANSWER else
+                  (second if "never an opening" in system else first))
+
+
+@pytest.mark.parametrize("text, first, second", [
+    # the glossary's openings came back for names: a city, a composer, a player
+    ("London 1951", "Sistema Londres 1951", "Londres 1951"),
+    ("Lolli", "Sistema Londres", "Lolli"),
+    ("Weenink", "Vienense", "Weenink"),
+    ("Nimzowitsch wrote it.", "Nimzo-Índia escreveu.", "Nimzowitsch escreveu."),
+])
+def test_an_opening_the_text_does_not_name_is_asked_again(monkeypatch, text, first, second):
+    asked = _names_model(monkeypatch, first, second)
+    assert make_translator("http://x", "en", "pt")(text) == second
+    assert "never an opening" in asked[-1][0]
+
+
+@pytest.mark.parametrize("text, out", [
+    ("The London System is solid.", "O Sistema Londres é sólido."),  # the text names the opening
+    ("He played in London in 1951.", "Ele jogou em Londres em 1951."),  # the city, in its Portuguese form
+    ("The Dutch team won.", "A equipe holandesa venceu."),
+    ("2.f4 against the Si cil ian De fence", "2.f4 contra a Defesa Siciliana"),  # hyphenation points as spaces
+])
+def test_an_opening_or_name_the_text_has_is_not_asked_again(monkeypatch, text, out):
+    asked = _names_model(monkeypatch, out, "WRONG")
+    assert make_translator("http://x", "en", "pt")(text) == out
+    assert not any("never an opening" in system for system, _ in asked)
+
+
+def test_a_spanish_book_checks_against_its_spanish_openings(monkeypatch):
+    asked = _names_model(monkeypatch, "Ele jogou a Defesa Berlim.", "WRONG")
+    assert make_translator("http://x", "es", "pt")("Jugó la Defensa Berlinesa.") == "Ele jogou a Defesa Berlim."

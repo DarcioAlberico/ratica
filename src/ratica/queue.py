@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .docmodel import LABEL, Book
 from .notation import is_notation_only, leading
-from .protect import fill_placeholders, is_intact, protect, unprotect, with_placeholders
+from .protect import book_players, fill_placeholders, is_intact, protect, unprotect, with_placeholders
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS blocks (
@@ -291,6 +291,8 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
     """
     store.load(book)
     inline_code = {b.id: b.keep for b in book.blocks}
+    # The players of the book's game headers come back as they are in all its text ("Darga" is no "Dama").
+    players = book_players([b.text for b in book.blocks if b.translatable])
 
     # Group pending blocks by source text; reuse anything already translated.
     groups: dict[str, list[str]] = {}
@@ -309,7 +311,7 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
             continue
         groups.setdefault(h, []).append(block_id)
         sources[h] = src
-        terms[h] = [*keep_terms, *inline_code.get(block_id, [])]
+        terms[h] = [*keep_terms, *players, *inline_code.get(block_id, [])]
         if h not in contexts:
             short = len(src.split()) <= SHORT_WORDS and block_id not in roomy
             contexts[h] = page_context.get(page_of.get(block_id)) if short else None

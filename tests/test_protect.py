@@ -1,4 +1,4 @@
-from ratica.protect import is_intact, protect, unprotect
+from ratica.protect import is_intact, protect, unprotect, book_players
 
 
 def test_urls_are_kept():
@@ -142,3 +142,23 @@ def test_two_thousand_names_are_quick():
     for i in range(2000):
         protect(f"In game {i} Player{i} met Player{i + 1} in the final.", keep_terms=terms)
     assert time.perf_counter() - start < 5
+
+
+def test_the_players_of_a_book_are_its_header_surnames_that_are_no_words():
+    # Engqvist's headers are a block of their own: "Smyslov – Darga" came back "Smyslov – Dama", "Andersson – Partos"
+    # "Andersson – Partidas", and the surnames in the prose too ("Darga's king")
+    texts = ["Smyslov – Darga", "Interzonal, Amsterdam 1964", "Andersson – Partos", "Short – Fenton",
+             "USSR – USA Match 1945", "Attack – Defence", "Black is short of time: the attack and the defence.",
+             "King, Daniel J (2475) - Mainka, Gregor (2305) [B85] Dortmund, 1987", "Darga's king is weak."]
+    players = book_players(texts)
+    for name in ("Darga", "Partos", "Fenton", "Mainka", "Smyslov", "Andersson"):
+        assert name in players
+    for word in ("Short", "Attack", "Defence", "USSR", "USA", "Match", "King"):  # a word of the book, or no header
+        assert word not in players
+    assert "Short – Fenton" in players  # the header itself: its word surname comes back as it is too
+
+
+def test_the_book_players_are_kept_in_the_prose():
+    players = book_players(["Smyslov – Darga"])
+    tagged, spans = protect("Darga's king was safe.", players)
+    assert "Darga" in spans
