@@ -51,6 +51,10 @@ FIGGEORG = {
     "²": "⩲", "³": "⩱", "µ": "∓", "©": "⯹", "‰": "⟳", "‚": "→", "ƒ": "↑", "„": "⇄", "™": "□", "¹": "⌓",
     "‹": "≤", "‡": "⊞", "¸": "⟫", "«": "⟪", "¬": "⊥", "º": "⯼", "¼": "⯽", "†": "⊕", "ª": "∟", "¦": "♖",
 }
+# CAChess (CAChess, CAChess,Bold), the figurine font of the Spanish magazines "Amateur" (2020s): ChessBase SP's
+# codes for the pieces, nothing else measured (its "°" and "›" pass as they came). Its name says "chess": without
+# this entry it was a diagram font and every piece of the magazines' games was dropped ("¥xe4" came out "e4").
+CACHESS = {"¢": "♔", "£": "♕", "¦": "♖", "¥": "♗", "¤": "♘", "§": "♙"}
 # Any other figurine font: only the capitals are pieces.
 FIGURINE = {"K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙"}
 # New in Chess text fonts (NICJoannaNova, NICHelvetica…): evaluation signs in private code points, two signs
@@ -71,8 +75,14 @@ _FONT_TABLES = (
     ("figurinecbariessp", CHESSBASE_SP),
     ("skaknewfigurine", SKAKNEW),
     ("figgeorg", FIGGEORG),
+    ("cachess", CACHESS),
     ("figurine", FIGURINE),
 )
+# New in Chess text fonts with the pieces in Latin-1 letters (NIC-JoannaA, NIC-Akzidenz-Medium of Sveshnikov's "Grand
+# Prix Attack"): "3.Àf3 Àc6 8.Ãe3 ©b6 22.Õhg1 ®f7". The same codes are letters and signs in the prose ("© 2016"), so
+# they are pieces only right before a square.
+NIC_PIECES = {"À": "♘", "Ã": "♗", "©": "♕", "Õ": "♖", "®": "♔"}
+_NIC_PIECE = re.compile(r"[ÀÃ©Õ®](?=[a-h]?[1-8]?x?[a-h][1-8])")
 _TEXT_FONT_TABLES = (("nic", NEW_IN_CHESS),)  # matched at the start of the name only
 
 DIAGRAM_NAME = re.compile(r"chess|skak|merida|diagram|schach|echecs|scacchi|ajedrez|xadrez|leipzig|kingdom|linares"
@@ -167,6 +177,8 @@ def decode(font: str, text: str, figurines=(), chessbase=()) -> str:
     ``figurines`` are fonts known to be figurine fonts although their name does not say so; ``chessbase`` are fonts
     known to set ChessBase's codes (``chessbase_fonts``), of which only the spans made of codes are read."""
     key = _key(font)
+    if key.startswith("nic") and not is_diagram_font(font):
+        text = _NIC_PIECE.sub(lambda m: NIC_PIECES[m.group()], text)
     table = (figurine_table(font) or (CHESSBASE if font in chessbase and _CODED.match(text) else None)
              or (FIGURINE if font in figurines else None)
              or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None))

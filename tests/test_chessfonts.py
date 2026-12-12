@@ -21,6 +21,12 @@ from ratica.extract import extract
     ("NICHelveticaUtf-8-Bold", "♔e8!䩱", "♔e8!⩱"),
     ("NICHelveticaCOMYBUtf-8", "30.♗xg5⩱", "30.♗xg5⩲"),  # NIC fonts print ⩲ at U+2A71 …
     ("NICJoannaNova-Book", "b6⩲", "b6⩱"),  # … and ⩱ at U+2A72
+    ("NIC-Akzidenz-Medium", "3.Àf3 Àc6 8.Ãe3 ©b6 22.Õhg1 ®f7", "3.♘f3 ♘c6 8.♗e3 ♕b6 22.♖hg1 ♔f7"),  # NIC pieces
+    ("NIC-JoannaA", "Af ter 2...d5 3.exd5 ©xd5 the", "Af ter 2...d5 3.exd5 ♕xd5 the"),  # … in the prose too
+    ("NIC-JoannaA", "© 2016 New In Chess", "© 2016 New In Chess"),  # … but only before a square
+    ("CAChess,Bold", "¤", "♘"),  # the Spanish magazines' figurines: ChessBase SP codes …
+    ("CAChess", "¦xd5 £c ¥ ¢", "♖xd5 ♕c ♗ ♔"),
+    ("CAChess", " °", " °"),  # … and only the pieces
     ("TimesNewRomanPSMT", "N", "N"),  # other fonts pass as they came
     ("FiggeorgNormal", "²³µ©„ƒ™", "⩲⩱∓⯹⇄↑□"),  # Informator's sign font keeps ChessBase's codes …
     ("FiggeorgBold", "!µ", "!∓"),
@@ -107,6 +113,7 @@ def test_font_kinds():
     assert is_figurine_font("SemFigNormal") and not is_diagram_font("SemFigNormal")
     assert is_diagram_font("Chess-Merida") and is_diagram_font("SkakNew-Diagram") and is_diagram_font("NICRoest")
     assert not is_diagram_font("TimesNewRomanPSMT") and not is_figurine_font("ArialMT")
+    assert is_figurine_font("CAChess,Bold") and not is_diagram_font("CAChess")  # "chess" in a figurine font's name
 
 
 def test_board_rows():
