@@ -146,10 +146,30 @@ def test_localise_all_covers_notation_only_blocks():
     ("b2) The knight goes to d5.", ["b2)", "d5"], "The knight goes to d5."),
     ("A) 1.e4 e5", ["A) 1.e4 e5"], None),
     ("The a) line is better.", [], None),  # a label opens the text
+    # labels that number a branch of a branch ("1a)", "2c11)", "3a2)"): the model dropped them
+    ("1a) 14.De2 Bg4 15.h3 and White is better.", ["1a) 14.De2 Bg4 15.h3"], "and White is better."),
+    ("2c11) The knight goes to d5.", ["2c11)", "d5"], "The knight goes to d5."),
+    ("3a2) 9...Nf6 10.Bb5+", ["3a2) 9...Nf6 10.Bb5+"], None),
 ])
 def test_the_label_of_a_variation_stays_with_it(text, expected, rest):
     """Models write "a)" as a word of their language ("a)" → "e)" in Portuguese): the label is kept."""
     assert [text[a:b] for a, b in spans(text)] == expected
+    cut = leading(text)
+    assert (text[cut:] if cut else None) == rest
+
+
+@pytest.mark.parametrize("text, expected, rest", [
+    # the clock time a player had left, after each move ("[4]", "[4:21]", "[1:02:13]"): the model dropped it
+    ("46.Qd7+ [4] Kh6 [8] 47.Qh3+ [6] The threefold repetition is a draw.",
+     ["46.Qd7+ [4] Kh6 [8] 47.Qh3+ [6]"], "The threefold repetition is a draw."),
+    ("30.Qc4 [4:21] Crushing. 30...e5 [1:59] 31.Bxe5 [1:02:13]",
+     ["30.Qc4 [4:21]", "30...e5 [1:59] 31.Bxe5 [1:02:13]"], "Crushing. 30...e5 [1:59] 31.Bxe5 [1:02:13]"),
+    # a number in brackets away from a move is a reference, not a clock
+    ("See the notes [12] and [3:4].", [], None),
+])
+def test_the_clock_time_stays_with_its_move(text, expected, rest):
+    """Books of a match give the time each player had left after a move; the model dropped it."""
+    assert kept(text) == expected
     cut = leading(text)
     assert (text[cut:] if cut else None) == rest
 
