@@ -386,6 +386,15 @@ def test_a_title_wrapped_onto_a_row_with_a_page_number_continues(tmp_path):
     assert texts == ["Resizing a Hash Table While Readers Keep Working"]
 
 
+def test_a_font_that_sets_another_alphabet_is_not_a_math_font():
+    """Kalinichenko's Fischer book: its Russian text, in PragmaticaCTT, was taken for a formula and not translated."""
+    from ratica.extract import symbolic_fonts
+    spans = [("PragmaticaCTT-Regular", "Гениальный шахматист Бобби Фишер не оставил учебника"),
+             ("GreekFont", "Ο σκακιστής"), ("TurkishFont", "şah çekti, ölüm"),
+             ("AdvP4C4E74", "¼ ð Þ")]
+    assert symbolic_fonts(spans) == {"AdvP4C4E74"}
+
+
 def test_a_font_used_mostly_for_numbers_is_not_a_math_font():
     from ratica.extract import symbolic_fonts
     spans = [("AdvOTnum", "A.1"), ("AdvOTnum", "1.10"), ("AdvOTnum", "2.3"), ("AdvOTnum", "Appendix D")]
@@ -606,3 +615,43 @@ def test_a_hyphen_before_a_capital_at_the_line_end_stays_without_a_space():
     assert _join_lines(["see Chapter 3 -", "The Endgame"]) == "see Chapter 3 - The Endgame"  # a dash, not a hyphen
     words = Counter({"introduction": 3})
     assert _join_lines(["INTRO-", "DUCTION"], words) == "INTRODUCTION"  # a heading broken in a word
+
+
+def test_a_drop_capital_goes_back_in_front_of_its_paragraph(tmp_path):
+    """Kalinichenko's Fischer: "Г" printed large beside "ениальный шахматист…" was translated apart ("G.") and the
+    paragraph read "enigmático". A capital that is a word of its own keeps its space ("В партиях", "A game")."""
+    helv = pymupdf.Font("helv")
+    doc = pymupdf.open()
+    for cap, first, second, rest in (
+            ("T", "he great player Bobby Fischer", "left no textbook for", "the young players, but one book he wrote."),
+            ("A", "game by Robert Fischer is", "always a lesson in", "tactics and strategy at the same time.")):
+        page = doc.new_page()
+        tw = pymupdf.TextWriter(page.rect)
+        tw.append((72, 110), cap, font=helv, fontsize=32)
+        tw.append((100, 96), first, font=helv, fontsize=11)
+        tw.append((100, 110), second, font=helv, fontsize=11)
+        tw.append((72, 124), rest, font=helv, fontsize=11)
+        tw.append((72, 300), "Every game counts, and the next game too.", font=helv, fontsize=11)
+        tw.write_text(page)
+    doc.save(tmp_path / "cap.pdf")
+    texts = [b.text for b in extract(tmp_path / "cap.pdf").blocks if b.translatable]
+    assert any(t.startswith("The great player Bobby Fischer left") for t in texts)
+    assert any(t.startswith("A game by Robert Fischer") for t in texts)
+    assert "T" not in texts and "A" not in texts
+
+
+def test_an_item_whose_marker_is_a_span_of_its_own_starts_after_it(tmp_path):
+    """Kalinichenko's Fischer: "24." in a span of its own, the move text after it, the next line back at the
+    margin; the indent was measured from the marker and the translation was written over it."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    tw.append((72, 100), "24.", font=pymupdf.Font("hebo"), fontsize=11)
+    tw.append((92, 100), "The knight comes back to f3 and the queen", font=pymupdf.Font("helv"), fontsize=11)
+    tw.append((72, 114), "goes to c2, after which White resigned.", font=pymupdf.Font("helv"), fontsize=11)
+    tw.write_text(page)
+    doc.save(tmp_path / "item.pdf")
+    item = next(b for b in extract(tmp_path / "item.pdf").blocks if b.kind == "item")
+    part = item.parts[0]
+    assert item.marker == "24." and not part.marker_in_box
+    assert part.rect[0] + part.indent >= 91  # where "The knight" starts, past the marker
