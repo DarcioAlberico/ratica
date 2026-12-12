@@ -1,7 +1,7 @@
 """Mark spans that must survive translation unchanged with <keep>…</keep> tags.
 
 Kept: URLs, function calls such as ``parse_config()``, snake_case identifiers, chess notation
-(``1.e4 e5 2.Nf3``, ``♘xd4+``, ``±``; see ``notation``) and any terms from the user's do-not-translate list. After translation, ``is_intact`` checks that
+(``1.e4 e5 2.Nf3``, ``♘xd4+``, ``±``; see ``notation``), the players of a game header and any terms from the user's do-not-translate list. After translation, ``is_intact`` checks that
 every kept span came back verbatim.
 """
 import functools
@@ -14,6 +14,13 @@ KEEP_OPEN, KEEP_CLOSE = "<keep>", "</keep>"
 URL = re.compile(r"https?://[^\s<>\"']+")
 CALL = re.compile(r"\b[A-Za-z_][\w.]*\(\)")
 SNAKE = re.compile(r"\b[A-Za-z]\w*_\w+\b")
+# The players of a game header, up to its opening code: "King, Daniel J (2475) - Mainka, Gregor (2305) [B85]".
+# A surname that is also a word ("King", "White") was translated ("Rei, Daniel J", "As brancas, Ian"). The first
+# player is written surname, given name, and the code says it is a game.
+_NAME = r"[A-Z][\w'’.]*(?:[ -](?:(?:de|da|del|di|der|van|von|le|la) )?[A-Z][\w'’.]*)*"
+_RATING = r"(?:\s?\(\d{3,4}\))?"
+GAME_HEADER = re.compile(r"(?<![\w'’])" + _NAME + r"\s?,\s?" + _NAME + _RATING + r"\s[-–]\s" + _NAME
+                         + r"(?:\s?,\s?" + _NAME + r")?" + _RATING + r"\s\[[A-E]\d{2}\]")
 
 
 def _trim_url(url: str) -> str:
@@ -40,7 +47,7 @@ def _find_spans(text: str, keep_terms) -> list[tuple[int, int]]:
     found = []
     for m in URL.finditer(text):
         found.append((m.start(), m.start() + len(_trim_url(m.group()))))
-    for pattern in (CALL, SNAKE):
+    for pattern in (CALL, SNAKE, GAME_HEADER):
         found += [(m.start(), m.end()) for m in pattern.finditer(text)]
     found += notation.spans(text)
     if keep_terms:

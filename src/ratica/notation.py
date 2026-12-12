@@ -65,8 +65,13 @@ _DESCRIPTIVE = (
 # glued to the move and stand apart from a word ("so on...Nf3" is prose and the move Nf3).
 _BLACK_DOTS = r"(?:(?<![\w.…])(?:\.\.\.|…)|(?<![A-Za-z0-9]))"
 
+# The time a player had left after a move ("27.Qd2 [4:21] Rf8 [59]"), in the books of a match. Kept only beside a
+# move: on its own "[12]" is a reference.
+_CLOCK = r"\[\d{1,2}(?::\d{2}){0,2}\]"
+
 TOKEN = re.compile(
     r"(?P<diagram>\(D\))"
+    r"|(?P<clock>" + _CLOCK + r")"
     r"|(?P<number>" + _NUMBER + r")(?P<numbered>\s*" + _MOVE + _SUFFIX + _END + r")?"
     r"|(?P<placement>(?<![A-Za-z])[" + COLOUR_PREFIXES + r"][" + FIGURINES + PAWN_FIGURINES + r"][a-h][1-8])"
     r"|(?P<descriptive>" + _DESCRIPTIVE + r")"
@@ -88,7 +93,7 @@ _BARE_NUMBER_BEFORE = re.compile(r"(?<![\w.,/])\d{1,3}\s+$")
 
 def tokens(text: str) -> list[tuple[str, int, int]]:
     """(kind, start, end) of every piece of notation, in order. Kinds: number, move, sign, result,
-    descriptive, broken (a figurine apart from its square), placement, diagram."""
+    descriptive, broken (a figurine apart from its square), placement, diagram, clock."""
     out = []
     for m in TOKEN.finditer(text):
         if m.group("number"):
@@ -103,7 +108,7 @@ def spans(text: str) -> list[tuple[int, int]]:
     """Character ranges of ``text`` that are chess notation, neighbours joined into one range."""
     runs: list[list] = []  # [start, end, has_move]
     for kind, start, end in tokens(text):
-        solid = kind not in ("number", "sign")
+        solid = kind not in ("number", "sign", "clock")
         if runs and _GAP.fullmatch(text, runs[-1][1], start):
             runs[-1][1] = end
             runs[-1][2] = runs[-1][2] or solid
@@ -132,9 +137,9 @@ def spans(text: str) -> list[tuple[int, int]]:
     return out
 
 
-# "a) 7...♕c7 8.exd6", "b2) The knight…": the label of a variation that opens a text. Models write it as a word
-# of their language ("a)" → "e)" in Portuguese).
-VARIATION_LABEL = re.compile(r"\s*([A-Za-z]\d{0,2}\))(?=\s)")
+# "a) 7...♕c7 8.exd6", "b2) The knight…", "1a) 14.Qe2", "2c11) The knight…": the label of a variation that opens
+# a text. Models write it as a word of their language ("a)" → "e)" in Portuguese) or drop it ("1a)").
+VARIATION_LABEL = re.compile(r"\s*((?:[A-Za-z]\d{0,2}|\d{1,2}[a-z](?:\d{1,2}[a-z]?)*)\))(?=\s)")
 
 
 def is_notation_only(text: str) -> bool:

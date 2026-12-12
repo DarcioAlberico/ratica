@@ -69,6 +69,35 @@ def test_the_longest_name_wins_and_names_stay_whole_words():
     assert text.endswith("not Dvoretskyy.")
 
 
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("text, players", [
+    # a surname that is also a word ("King", "White") was translated: "Rei, Daniel J", "As brancas, Ian"
+    ("King, Daniel J (2475) - Mainka, Gregor (2305) [B85] Dortmund, 1987",
+     "King, Daniel J (2475) - Mainka, Gregor (2305) [B85]"),
+    ("White, Ian (2150) - Guy, David T (2055) [C54] Swansea, 2000", "White, Ian (2150) - Guy, David T (2055) [C54]"),
+    ("Game #74: Piay Augusto, Diego (2240) - Devesa Raris, Victor Hugo [C21]",
+     "Piay Augusto, Diego (2240) - Devesa Raris, Victor Hugo [C21]"),
+    ("Anand,Viswanathan (2770) - Aronian,Levon (2830) [C88]", "Anand,Viswanathan (2770) - Aronian,Levon (2830) [C88]"),
+    ("Game #6: Edwards, J (2550) – Mihalko ,J (2530) [B90]", "Edwards, J (2550) – Mihalko ,J (2530) [B90]"),
+    ("Lasker, Emanuel - Mc Bride, CR [C30]", "Lasker, Emanuel - Mc Bride, CR [C30]"),
+    ("Greco, Gioacchino - NN [C33]", "Greco, Gioacchino - NN [C33]"),
+])
+def test_the_players_of_a_game_header_are_kept(text, players):
+    _, spans = protect(text)
+    assert players in spans
+
+
+@pytest.mark.parametrize("text", [
+    "White - Black [B90] is how the database lists it.",  # no surname, given name
+    "King, Daniel J played well - very well.",  # no opening code
+])
+def test_prose_is_no_game_header(text):
+    _, spans = protect(text)
+    assert not any("," in s for s in spans)
+
+
 def _one_name_at_a_time(text, keep_terms):
     """The search as it was before the list became one pattern: a reference for the test below."""
     import re

@@ -220,3 +220,12 @@ def test_an_extra_pawn_is_a_peao_a_mais():
     from ratica.engine import glossary
     terms = dict(glossary("en", "pt"))
     assert terms["extra pawn"] == "peão a mais" and terms["a pawn down"] == "com um peão a menos"
+
+
+def test_an_opening_named_without_its_last_word_is_not_given_it():
+    """"the Two Knights" came out "a Defesa dos Dois Cavalos": the model gave it the word the glossary's term has."""
+    from ratica.engine import glossary
+    terms = dict(glossary("en", "pt"))
+    assert terms["Two Knights Defence"] == "Defesa dos Dois Cavalos"
+    assert any(a.startswith("Two Knights (") and b == "Dois Cavalos" for a, b in terms.items())
+    assert any(a.startswith("Four Knights (") and b == "Quatro Cavalos" for a, b in terms.items())
