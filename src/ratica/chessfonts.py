@@ -184,6 +184,58 @@ def decode_span(span: dict, figurines=(), chessbase=()) -> dict:
     return span if text == span["text"] else {**span, "text": text}
 
 
+# Chess Merida as Eksmo sets it in the text of its Russian books (Kalinichenko's "Bobby Fischer", 2014): the
+# board font's own pieces in low codes, read from the printed glyphs, and the rook in the code of the space, so
+# "17.♘e1 ♖ae8" comes out "17. \x02e1  ae8". The same font draws the book's diagrams in other codes, and in
+# another Merida "!" is a corner of the board: only a span of nothing but these codes, on a line of text in
+# another font, is read this way.
+MERIDA_INLINE = {"\x02": "♘", "\x03": "♗", "\x04": "♕", "!": "♔", " ": "♖"}
+_MERIDA_INLINE_SPAN = re.compile(r"^[\x02\x03\x04! ]+$")
+# Russian books type some squares with the Cyrillic letters that look like a, c and e ("1. е4 с5 21. а3"): one
+# move in twenty in the Fischer book. Next to a rank and outside a word they are the file letters.
+_CYRILLIC_FILES = str.maketrans("асех", "acex")  # and х, the Cyrillic kha, for the x of a capture ("♘хе7")
+_CYRILLIC_SQUARE = re.compile(r"(?<![^\W\d_])([♔-♟KQRBN]?[a-hасе]?[x×:х]?[a-hасе][1-8])(?!\w)")
+# A pawn's capture named by its two files ("bа", "dс"): one of them Latin, the files side by side.
+_CYRILLIC_PAWN_CAPTURE = re.compile(r"(?<![^\W\d_])([a-hасе])([a-hасе])(?![^\W\d_])")
+
+
+def _pawn_capture(m) -> str:
+    a, b = (c.translate(_CYRILLIC_FILES) for c in m.groups())
+    one_latin = (m.group(1) == a) != (m.group(2) == b)
+    return a + b if one_latin and abs(ord(a) - ord(b)) == 1 else m.group()
+
+
+# The same in an opening's ECO code: "Испанская партия (С87)", "(Е86)".
+_CYRILLIC_ECO = re.compile(r"\(([АВСЕ])(\d{2})\)")
+_CYRILLIC_VOLUMES = str.maketrans("АВСЕ", "ABCE")
+
+
+def latin_squares(text: str) -> str:
+    """``text`` with the squares and ECO codes typed in Cyrillic look-alike letters written in Latin ones ("е4" ->
+    "e4", "(С87)" -> "(C87)")."""
+    text = _CYRILLIC_SQUARE.sub(lambda m: m.group(1).translate(_CYRILLIC_FILES), text)
+    text = _CYRILLIC_PAWN_CAPTURE.sub(_pawn_capture, text)
+    return _CYRILLIC_ECO.sub(lambda m: f"({m.group(1).translate(_CYRILLIC_VOLUMES)}{m.group(2)})", text)
+
+
+def decode_line(spans: list[dict], figurines=(), chessbase=()) -> list[dict]:
+    """The spans of one line, decoded (``decode_span``), with Chess Merida's figurines read where it sets them in
+    the text (``MERIDA_INLINE``) and the squares typed in Cyrillic letters in Latin ones."""
+    spans = [decode_span(s, figurines, chessbase) for s in spans]
+    text_fonts = {s["font"] for s in spans if not is_diagram_font(s["font"]) and s["text"].strip()}
+    out = []
+    for s in spans:
+        if (text_fonts and "merida" in _key(s["font"]) and is_diagram_font(s["font"])
+                and _MERIDA_INLINE_SPAN.match(s["text"])):
+            s = {**s, "text": "".join(MERIDA_INLINE[c] for c in s["text"])}
+        elif not is_diagram_font(s["font"]):
+            text = latin_squares(s["text"])
+            if text != s["text"]:
+                s = {**s, "text": text}
+        out.append(s)
+    return out
+
+
 # The coordinates printed along a diagram's edge: "a b c d e f g h", "8 7 6 5 4 3 2 1", or a piece of them.
 BOARD_AXIS = re.compile(r"^(?:[a-h](?:\s+[a-h])*|[1-8](?:\s+[1-8])*)$")
 

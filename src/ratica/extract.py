@@ -355,8 +355,11 @@ def _split_items(lines: list[dict], dots=()):
             marker = m.group(1).replace(" ", "")
             spans = line["spans"]
             own = len(spans) > 1 and spans[0]["text"].strip() == marker
+            # Without its marker the line starts at its text: the first line's indent is measured from there, or
+            # the translation is written over the marker ("24. ♘f3 d4!" in Kalinichenko's Fischer).
+            bbox = (spans[1]["bbox"][0], *line["bbox"][1:]) if own else line["bbox"]
             segments.append([marker, [{**line, "text": line["text"][m.end():], "spans": spans[1:] if own else spans,
-                                       "own_marker": own}]])
+                                       "bbox": bbox, "own_marker": own}]])
         else:
             segments[-1][1].append(line)
     return [(marker, seg) for marker, seg in segments if any(l["text"].strip() for l in seg)]
@@ -632,6 +635,13 @@ def _font(span) -> str:
     return _base_name(span["font"])
 
 
+def _is_letter(c: str) -> bool:
+    """A letter or digit of a text: ASCII ("A.1": numbers are text too) or any alphabet past Latin-1 (Cyrillic,
+    Greek, "ş"). Not the Latin-1 letters a math font maps its glyphs to (``ð Þ`` for parentheses): counted, a
+    Russian book's whole text was taken for mathematics and left untranslated."""
+    return c.isalnum() and (c.isascii() or ord(c) > 0xFF)
+
+
 def symbolic_fonts(spans) -> set[str]:
     """Fonts that set mathematics: named like one, or mostly symbols rather than letters.
 
@@ -643,7 +653,7 @@ def symbolic_fonts(spans) -> set[str]:
         font = _base_name(font)
         chars = [c for c in text if not c.isspace()]
         total[font] += len(chars)
-        letters[font] += sum(c.isascii() and c.isalnum() for c in chars)  # numbers are text too ("A.1")
+        letters[font] += sum(_is_letter(c) for c in chars)
     return {f for f in total if MATH_FONT.search(f) or (total[f] and letters[f] < 0.5 * total[f])}
 
 
@@ -942,8 +952,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 continue
             lines = []
             for l in b["lines"]:
-                line_spans = [_recognise(page, chessfonts.decode_span(sp, figurines, chessbase), symbolic)
-                              for sp in drop_accents(l["spans"])]
+                line_spans = [_recognise(page, sp, symbolic)
+                              for sp in chessfonts.decode_line(drop_accents(l["spans"]), figurines, chessbase)]
                 if pno in scans:
                     _even_sizes(line_spans)
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
@@ -1129,6 +1139,36 @@ def _absorb_fragments(blocks: list[Block]):
                 if page == b.page and f.y0 - reach <= mid <= f.y1 + reach:
                     b.kind, b.level = "formula", 0
                     break
+
+
+DROP_CAP_SIZE = 2.0  # a drop capital is at least this many times the size of the text it opens
+
+
+def _join_drop_caps(blocks: list[Block], words: Counter | None = None):
+    """A chapter that opens with a drop capital ("Г" beside "ениальный шахматист…"): the letter goes back in
+    front of its paragraph, which it belongs to, and its own block stays on the page as it is printed (a mark).
+    Sent apart, the model read "ениальный" as "enigmático" and "Г" as "G.". The paragraph is the one whose first
+    line starts beside the letter, in a far smaller type, with a lower-case letter. The letter joins the word that
+    follows unless that is a word the book writes on its own and the two together are not ("В партиях")."""
+    words = words or Counter()
+    for cap in blocks:
+        text = cap.text.strip()
+        if not (cap.translatable and cap.parts and len(text) == 1 and text.isalpha() and text.isupper()):
+            continue
+        c = pymupdf.Rect(cap.parts[0].rect)
+        near = [b for b in blocks
+                if b is not cap and b.page == cap.page and b.kind == "paragraph" and b.parts
+                and b.text[:1].islower() and b.parts[0].size * DROP_CAP_SIZE <= cap.parts[0].size
+                and abs(b.parts[0].rect[1] - c.y0) <= c.height / 2
+                and c.x0 - 2 <= b.parts[0].rect[0] <= c.x1 + c.width < b.parts[0].rect[2]]
+        if not near:
+            continue
+        para = min(near, key=lambda b: abs(b.parts[0].rect[1] - c.y0))
+        first = WORD.match(para.text)
+        word = first.group().lower() if first else ""
+        joined = not word or words[text.lower() + word] > 0 or words[word] <= 1
+        para.text = text + ("" if joined else " ") + para.text
+        cap.kind, cap.level = "mark", 0
 
 
 def _merge(blocks: list[Block], words: Counter | None = None, scans=frozenset()) -> list[Block]:
@@ -1402,6 +1442,7 @@ def extract(path, picture_text: bool = True) -> Book:
     blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
     blocks = _ocr_paragraphs(blocks, scans, words)
     blocks = _merge(blocks, words, scans)
+    _join_drop_caps(blocks, words)
     _mark_centred(blocks, page_dicts)
     blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.

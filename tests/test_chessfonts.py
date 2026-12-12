@@ -284,3 +284,34 @@ def test_text_in_the_block_of_a_board_is_read_as_text(tmp_path, monkeypatch):
     kinds = {b.text.split("\n")[0]: b.kind for b in extract(tmp_path / "b.pdf").blocks}
     assert {k for t, k in kinds.items() if t in BOARD} == {"diagram"}
     assert kinds["26.c5! axb4 27.cxd6 c5 Even worse is 27...cxd6"] == "paragraph"
+
+
+def _span(font, text):
+    return {"font": font, "text": text}
+
+
+def test_chess_merida_in_the_text_of_a_russian_book_is_read_as_figurines():
+    """Kalinichenko's "Bobby Fischer" (Eksmo, 2014): "17.♘e1 ♖ae8" came out "17. \\x02e1  ae8", the rook a space."""
+    font, text = "HBJNGJ+Chess-Merida-Regular", "HBJMHM+JournalC"
+    line = [_span(text, "17. "), _span(font, "\x02"), _span(text, "e1 "), _span(font, " "), _span(text, "ae8 "),
+            _span(font, "\x04"), _span(text, "h5 "), _span(font, "\x03"), _span(text, "c4 "), _span(font, "!"),
+            _span(text, "g7")]
+    assert "".join(s["text"] for s in chessfonts.decode_line(line)) == "17. ♘e1 ♖ae8 ♕h5 ♗c4 ♔g7"
+
+
+def test_a_line_of_a_merida_board_is_not_read_as_figurines():
+    board = [_span("Chess-Merida-Regular", "!\"\"\"\"\"\"\"\"#"), _span("Chess-Merida-Regular", " ")]
+    assert chessfonts.decode_line(board) == board
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("1. е4 с5 21. а3", "1. e4 c5 21. a3"),  # Cyrillic е, с, а
+    ("23. ♘xе4 ♖xс5+", "23. ♘xe4 ♖xc5+"),
+    ("с 5 ходами, село, ас2а", "с 5 ходами, село, ас2а"),  # words and a preposition stay as they are
+    ("№ 4 Испанская партия (С87)", "№ 4 Испанская партия (C87)"),  # an ECO code in Cyrillic С
+    ("25.♘хе7+ ♖хс8", "25.♘xe7+ ♖xc8"),  # the Cyrillic kha as the x of a capture
+    ("27. bа bа 28. c5 dс", "27. ba ba 28. c5 dc"),  # pawn captures with a Cyrillic file
+    ("её и се, ее", "её и се, ее"),  # Russian words of those letters are no captures
+])
+def test_squares_typed_in_cyrillic_letters_are_written_in_latin_ones(text, expected):
+    assert chessfonts.latin_squares(text) == expected

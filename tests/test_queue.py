@@ -261,7 +261,7 @@ def test_a_label_that_opens_the_text_is_not_dropped(tmp_path, src, expected, sen
     assert store.translations()["b0"] == expected
 
 
-@pytest.mark.parametrize("mark", ["(b). ", "(a): ", "(1) ", "(ii.) ", "(c) ", "a) ", "VIII. ", "I. "])
+@pytest.mark.parametrize("mark", ["(b). ", "(a): ", "№ 3 ", "(1) ", "(ii.) ", "(c) ", "a) ", "VIII. ", "I. "])
 def test_the_mark_that_opens_a_note_is_not_sent_and_comes_back(tmp_path, mark):
     """Philidor's "(b). When you find your game…": the model dropped the "(b)." of 202 notes in 240."""
     seen = []
@@ -293,6 +293,20 @@ def test_a_mark_inside_the_text_is_sent_with_it(tmp_path, src):
     store = JobStore(tmp_path / "job.sqlite")
     translate_book(make_book(src), store, lambda text: seen.append(text) or text.upper())
     assert seen == [src]
+
+
+def test_the_number_and_eco_code_of_a_game_come_back_around_its_opening(tmp_path):
+    """Kalinichenko's Fischer: "№ 3 Сицилианская защита (B90)" came back "Defesa Siciliana", without either."""
+    seen = []
+
+    def translate(text):
+        seen.append(text)
+        return {"Сицилианская защита": "Defesa Siciliana"}[text]
+
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book("№ 3 Сицилианская защита (B90)"), store, translate)
+    assert seen == ["Сицилианская защита"]
+    assert store.translations()["b0"] == "№ 3 Defesa Siciliana (B90)"
 
 
 def test_a_text_left_in_its_language_keeps_the_reason(tmp_path):
