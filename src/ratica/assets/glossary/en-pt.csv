@@ -46,34 +46,34 @@ file,coluna
 open file,coluna aberta
 half-open file,coluna semiaberta
 rank,fileira
-kingside,ala do rei
-queenside,ala da dama
+kingside,"ala do rei (never ""lado do rei"" or ""flanco do rei"")"
+queenside,"ala da dama (never ""lado da dama"" or ""flanco da dama"")"
 to castle,rocar
 castling,roque
 en passant,en passant
 promotion,promoção
 underpromotion,subpromoção
 stalemate,afogamento
-checkmate,xeque-mate
+checkmate,mate (xeque-mate also; mate in 3 = mate em 3)
 zugzwang,zugzwang
 tempo,tempo
 opening,abertura
 middlegame,meio-jogo
-endgame,final
-fianchetto,fianqueto
+endgame,"final (never ""final de jogo"")"
+fianchetto,fianchetto
 gambit,gambito
 novelty,novidade
 initiative,iniciativa
 blunder,erro grave
 draw,empate
-move (in a game),lance
+move (in a game),"lance (never ""movimento"" or ""jogada"")"
 game (one played between two players),partida
 to resign,abandonar
 counterplay,contrajogo
-and wins (end of a line),e ganham
-and draws (end of a line),e empatam
-light-squared bishop,bispo de casas brancas
-dark-squared bishop,bispo de casas pretas
+and wins (after a line of moves: 3.Qb3 and wins),e ganha
+and draws (after a line of moves: 3.Kb3 and draws),e empata
+light-squared bishop,bispo de casas claras
+dark-squared bishop,bispo de casas escuras
 opposition (of the kings),oposição
 distant opposition,oposição distante
 key square,casa-chave
@@ -107,3 +107,43 @@ Four Knights Game,Abertura dos Quatro Cavalos
 "Four Knights (alone, without ""Game"")",Quatro Cavalos
 Vienna Game,Abertura Vienense
 Petroff Defence (Russian Defence),Defesa Petrov (Defesa Russa)
+"light squares, dark squares","casas claras, casas escuras"
+square (of the board),"casa (never ""quadrado"")"
+variation (a line of moves),"variante (never ""variação"")"
+main line,linha principal
+sideline,linha secundária
+"a-pawn, d4-pawn (a pawn named by its file or square)","peão a, peão d4 (never ""peão de a"", ""peão de d4"")"
+"White's king, Black's rook","rei das brancas, torre das pretas (never ""rei branco"", ""torre preta"")"
+"this game, the games (played between two players)","esta partida, as partidas (never ""jogo"")"
+match (a series of games),match
+"flank, wing, side (of the board)",ala
+"White to move, White to play",as brancas jogam
+"Black to move, Black to play",as pretas jogam
+IM (International Master),MI
+hanging pawns,peões pendentes
+pawn break,ruptura
+pawn structure,estrutura de peões
+minority attack,ataque de minoria
+"in-between move, zwischenzug",lance intermediário
+quiet move,lance tranquilo
+setup (of the pieces),esquema
+to meet (a move with another),responder a
+winning (a winning position),"ganha (posição ganha; never ""vencedora"")"
+camp (a side's position),campo
+transposes,transpõe
+resigned,abandonou
+score (the written record of a game),registro da partida
+finesse,sutileza
+rating,rating
+chess player,"enxadrista (never ""xadrezista"")"
+e.g.,por exemplo
+"and so on, &c.",etc.
+(diagram),(diagrama)
+Hint,Dica
+No. 5 (a number),nº 5
+"a numbered game: Game # 5, Game No. 5",Partida nº 5
+"QB, KB (old: Queen's Bishop, King's Bishop)","bispo da dama, bispo do rei"
+"QKt, KKt, Kt (old: Queen's Knight, King's Knight, Knight)","cavalo da dama, cavalo do rei, cavalo"
+"White to move and win, White to move and draw","as brancas jogam e ganham, as brancas jogam e empatam"
+"Black to move and win, Black to move and draw","as pretas jogam e ganham, as pretas jogam e empatam"
+"a rook ahead, an extra rook (more material)",uma torre a mais

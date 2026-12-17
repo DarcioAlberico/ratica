@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .docmodel import LABEL, Book
 from .notation import is_notation_only, leading
+from .postedit import postedit
 from .protect import book_players, fill_placeholders, is_intact, protect, unprotect, with_placeholders
 
 SCHEMA = """
@@ -278,7 +279,7 @@ def _translate(src: str, translate, keep_terms, context: str | None = None, *,
         elif not looks_like_translation(tagged, out):
             why = TOO_LONG
         else:
-            return unprotect(out), "done", ""
+            return postedit(unprotect(out), target), "done", ""
     return src, "kept_source", why
 
 
