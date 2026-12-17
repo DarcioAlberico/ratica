@@ -52,26 +52,26 @@ coronación,promoção
 coronar,promover
 subpromoción,subpromoção
 ahogado (rey sin jugadas y sin jaque),afogamento
-jaque mate,xeque-mate
+jaque mate,mate (xeque-mate also; mate en 3 = mate em 3)
 zugzwang,zugzwang
 tiempo (una jugada),tempo
 apertura,abertura
 medio juego,meio-jogo
 final,final
-fianchetto,fianqueto
+fianchetto,fianchetto
 gambito,gambito
 novedad,novidade
 iniciativa,iniciativa
 error grave,erro grave
 tablas,empate
 hacer tablas,empatar
-jugada,lance
+jugada,"lance (never ""jogada"" or ""movimento"")"
 abandonar,abandonar
 contrajuego,contrajogo
-y ganan (fin de una línea),e ganham
+y ganan (tras una línea de jugadas: 3.Db3 y ganan),e ganha
 y tablas (fin de una línea),e empate
-alfil de casillas blancas,bispo de casas brancas
-alfil de casillas negras,bispo de casas pretas
+alfil de casillas blancas,bispo de casas claras
+alfil de casillas negras,bispo de casas escuras
 oposición,oposição
 oposición distante,oposição distante
 oposición a distancia,oposição distante
@@ -106,3 +106,28 @@ Defensa de los Dos Caballos,Defesa dos Dois Cavalos
 Apertura de los Cuatro Caballos,Abertura dos Quatro Cavalos
 Apertura Vienesa,Abertura Vienense
 Defensa Petrov (Defensa Rusa),Defesa Petrov (Defesa Russa)
+"casillas blancas, casillas negras","casas claras, casas escuras"
+variante,"variante (never ""variação"")"
+línea principal,linha principal
+línea secundaria,linha secundária
+"peón a, peón d4 (un peón nombrado por su columna o casilla)","peão a, peão d4 (never ""peão de a"")"
+"rey blanco, torre negra (de un bando)","rei das brancas, torre das pretas (never ""rei branco"")"
+flanco,ala
+"juegan las blancas, mueven blancas",as brancas jogam
+"juegan las negras, mueven negras",as pretas jogam
+match (serie de partidas),match
+MI (Maestro Internacional),MI
+peones colgantes,peões pendentes
+ruptura de peones,ruptura
+estructura de peones,estrutura de peões
+ataque de minorías,ataque de minoria
+jugada intermedia,lance intermediário
+jugada tranquila,lance tranquilo
+ganadora (posición ganadora),"ganhadora, ganha (posição ganha; never ""vencedora"")"
+ronda (de un torneo),rodada
+Olimpiada (de ajedrez),"Olimpíada (never ""Campeonato Mundial"")"
+ajedrecista,"enxadrista (never ""xadrezista"")"
+abandonó,abandonou
+transpone,transpõe
+equipo (de ajedrez),"equipe (never ""time"" or ""equipa"")"
+"juegan las blancas y ganan, juegan las blancas y hacen tablas","as brancas jogam e ganham, as brancas jogam e empatam"
