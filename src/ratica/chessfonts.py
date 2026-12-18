@@ -55,6 +55,14 @@ FIGGEORG = {
 # codes for the pieces, nothing else measured (its "°" and "›" pass as they came). Its name says "chess": without
 # this entry it was a diagram font and every piece of the magazines' games was dropped ("¥xe4" came out "e4").
 CACHESS = {"¢": "♔", "£": "♕", "¦": "♖", "¥": "♗", "¤": "♘", "§": "♙"}
+# The "Habs" figurine fonts. FigurineHlvHabs (the Spanish magazine "TT", whole paragraphs set in it) keeps ChessBase
+# SP's codes, and its letters are letters: with the generic table below, "Pelikan" came out "♙elikan" and every "¥g7"
+# lost its piece. FigurineTmsHabs (Everyman's "Move by Move" books) sets only the pieces, in Ê Ë Ì Í Î, each piece a
+# span of its own between spans of the text font ("4 " "Ì" "c3"). These are capitals of Spanish and Portuguese words
+# ("Índice"), so they are pieces only alone in their span or right before a square. "DiagramHabsburg" is a board.
+HABS = dict(CHESSBASE_SP)  # a table of its own: only these fonts read Ê Ë Ì Í Î
+HABS_PIECES = {"Ê": "♔", "Ë": "♕", "Ì": "♘", "Í": "♗", "Î": "♖"}
+_HABS_PIECE = re.compile(r"^[ÊËÌÍÎ]+$|[ÊËÌÍÎ](?=[a-h]?[1-8]?x?[a-h][1-8])")
 # Any other figurine font: only the capitals are pieces.
 FIGURINE = {"K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙"}
 # New in Chess text fonts (NICJoannaNova, NICHelvetica…): evaluation signs in private code points, two signs
@@ -76,6 +84,9 @@ _FONT_TABLES = (
     ("skaknewfigurine", SKAKNEW),
     ("figgeorg", FIGGEORG),
     ("cachess", CACHESS),
+    ("figurinehlvhabs", HABS),
+    ("figurinehelvhabs", HABS),
+    ("figurinetmshabs", HABS),
     ("figurine", FIGURINE),
 )
 # New in Chess text fonts with the pieces in Latin-1 letters (NIC-JoannaA, NIC-Akzidenz-Medium of Sveshnikov's "Grand
@@ -179,6 +190,8 @@ def decode(font: str, text: str, figurines=(), chessbase=()) -> str:
     key = _key(font)
     if key.startswith("nic") and not is_diagram_font(font):
         text = _NIC_PIECE.sub(lambda m: NIC_PIECES[m.group()], text)
+    if figurine_table(font) is HABS:
+        text = _HABS_PIECE.sub(lambda m: "".join(HABS_PIECES[c] for c in m.group()), text)
     table = (figurine_table(font) or (CHESSBASE if font in chessbase and _CODED.match(text) else None)
              or (FIGURINE if font in figurines else None)
              or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None))

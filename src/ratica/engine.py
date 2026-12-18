@@ -145,6 +145,25 @@ def _openings(terms) -> list[tuple[list[str], list[str]]]:
 
 
 _CITIES = {"london", "berlin", "vienna"}  # "London 1951" names the city, not the London System
+# The city in Portuguese, for when the model keeps the opening even after the note on names (the Lloyds Bank
+# bulletins: "LONDON" came back "Sistema Londres" twice).
+_CITIES_PT = {"london": "Londres", "berlin": "Berlim", "vienna": "Viena"}
+
+
+def city_for_opening(text: str, translation: str, invented, openings) -> str:
+    """``translation`` with each opening of ``invented`` whose name holds a city of ``text`` ("London System" for
+    "LONDON") written as that city in Portuguese ("Sistema Londres" -> "Londres")."""
+    low = text.lower()
+    for sources, targets in openings:
+        if sources[0] not in invented:
+            continue
+        city = next((c for s in sources for c in _CITIES if c in s.lower().split() and
+                     re.search(rf"(?<!\w){c}(?!\w)", low)), None)
+        for t in sorted(targets, key=len, reverse=True) if city else ():
+            translation = re.sub(rf"(?<!\w)(?:[ao] )?{re.escape(t)}(?!\w)", _CITIES_PT[city], translation)
+    return translation
+
+
 _ACRONYMS = {"Queen's Gambit": ("qgd", "qga"), "King's Indian Defence": ("kid",), "Queen's Indian Defence": ("qid",)}
 
 
@@ -154,13 +173,19 @@ def invented_openings(text: str, translation: str, openings) -> list[str]:
     a word of its own in any case ("vienense")."""
     def plain(s):  # "Queen’s Gambit", "the French Defense": the glossary's "Queen's", "Defence"
         return s.lower().replace("’", "'").replace("defense", "defence")
-    src, out = plain(text), translation.replace("’", "'")
-    src += " " + src.replace(" ", "")  # a book set with its hyphenation points as spaces: "the Si cil ian De fence"
+    spaced, out = plain(text), translation.replace("’", "'")
+    joined = spaced.replace(" ", "")  # a book set with its hyphenation points as spaces: "the Si cil ian De fence"
+    src = spaced + " " + joined
+    words = re.findall(r"[\w']+", spaced)
+
+    def says(w):  # the word, or the word with an ending ("Siciliana"), but not another word ("Petrovac", a city)
+        return bool(re.search(rf"(?<![\w']){re.escape(w)}\w?(?!\w)", spaced)
+                    or (w in joined and not any(w in t and t != w for t in words)))
     found = []
     for sources, targets in openings:
         named = {w for s in sources for w in plain(s).split()} - _OPENING_WORDS - _CITIES  # "the Sicilian"
         acronyms = _ACRONYMS.get(sources[0], ())
-        if (any(plain(s) in src for s in sources) or any(w in src for w in named)
+        if (any(plain(s) in src for s in sources) or any(says(w) for w in named)
                 or any(re.search(rf"(?<!\w){a}(?!\w)", src) for a in acronyms)):
             continue
         own = {w for t in targets for w in plain(t).split()} - _OPENING_WORDS - _NAMES_OF_THEIR_OWN
@@ -274,6 +299,8 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
             out = ask(f"{system} The text does not name the opening {', '.join(invented)}: its names of people, "
                       f"places, events and books are names, kept as they are (a city in its usual "
                       f"{language_name(target)} form), never an opening.", text, limit)
+            if target == "pt":
+                out = city_for_opening(text, out, invented_openings(text, out, openings), openings)
         return out
 
     translate.accepts_context = True

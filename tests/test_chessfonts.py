@@ -27,6 +27,13 @@ from ratica.extract import extract
     ("CAChess,Bold", "¤", "♘"),  # the Spanish magazines' figurines: ChessBase SP codes …
     ("CAChess", "¦xd5 £c ¥ ¢", "♖xd5 ♕c ♗ ♔"),
     ("CAChess", " °", " °"),  # … and only the pieces
+    ("FigurineHlvHabs", "1.e4 g6 2.d4 ¥g7 3.¤c3", "1.e4 g6 2.d4 ♗g7 3.♘c3"),  # "Habs" fonts: SP codes …
+    ("FigurineHlvHabsBold", "Pelikan, Ba", "Pelikan, Ba"),  # … and letters that are letters
+    ("FigurineTmsHabsRoman", "Ì", "♘"),  # Everyman's sets each piece alone in its span …
+    ("FigurineTmsHabsBold", "Ëxd4 Íf5", "♕xd4 ♗f5"),  # … or right before its square
+    ("FigurineHlvHabs", "Índice Î", "Índice Î"),  # a capital of a word stays a letter
+    ("FigurineHelvHabs", "¥", "♗"),
+    ("DiagramHabsburg-Normal", "Ì", "Ì"),  # a board font, not a figurine one
     ("TimesNewRomanPSMT", "N", "N"),  # other fonts pass as they came
     ("FiggeorgNormal", "²³µ©„ƒ™", "⩲⩱∓⯹⇄↑□"),  # Informator's sign font keeps ChessBase's codes …
     ("FiggeorgBold", "!µ", "!∓"),

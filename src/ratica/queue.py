@@ -182,6 +182,28 @@ NOTE_MARK = re.compile(r"^(?:\((?:\d{1,3}|[A-Za-z]|[ivxlc]{1,6}|[IVXLC]{1,6})\.?
 TRAILING_ECO = re.compile(r"\s*\([A-E]\d{2}\)$")
 
 
+# Square brackets that hold the comments of a game ("25.Axc3 [el alfil controla los saltos…] [25.bxc3 Td8 ganaba…]",
+# the Spanish magazine ZGZ): the model dropped them, turned them into quotation marks or moved them, 20 to 50 times
+# in a magazine. The text is cut at each bracket, each piece translated on its own and the brackets put back where
+# they were. Only when a piece the brackets hold has a sentence of its own: "[sic]" or "[B85]" is left to the model.
+_BRACKET = re.compile(r"[\[\]]")
+_WORD = re.compile(r"[^\W\d_]{2,}")
+BRACKET_WORDS = 5
+
+
+def bracket_pieces(src: str) -> list[str] | None:
+    """``src`` cut at its square brackets, brackets included as pieces of their own, when a piece they hold (after
+    an opening bracket or before a closing one) has ``BRACKET_WORDS`` words; else None."""
+    if not _BRACKET.search(src):
+        return None
+    pieces = [p for p in re.split(r"([\[\]])", src) if p]
+    for i, p in enumerate(pieces):
+        held = (i and pieces[i - 1] == "[") or (i + 1 < len(pieces) and pieces[i + 1] == "]")
+        if p not in "[]" and held and len(_WORD.findall(p)) >= BRACKET_WORDS:
+            return pieces
+    return None
+
+
 SHORT_WORDS = 3  # texts this short are translated with their page as context
 CONTEXT_CHARS = 300
 
@@ -241,6 +263,20 @@ def _translate(src: str, translate, keep_terms, context: str | None = None, *,
         return (head + out, status, why) if status == "done" else (src, status, why)
     if is_notation_only(src):  # "23.axb3 Bc8!?": the same in every language, and left as it is on the page
         return src, "done", ""
+    pieces = bracket_pieces(src)
+    if pieces:
+        out = []
+        for piece in pieces:
+            core = piece.strip()
+            if piece in "[]" or not _WORD.search(core):
+                out.append(piece)
+                continue
+            done, status, why = _translate(core, translate, keep_terms, context, split_moves=split_moves)
+            if status != "done":
+                return src, status, why
+            lead = piece[:len(piece) - len(piece.lstrip())]
+            out.append(lead + done + piece[len(piece.rstrip()):])
+        return "".join(out), "done", ""
     moves = leading(src) if split_moves else 0
     if moves:  # a line of moves that opens a comment stays in front of the translated comment
         out, status, why = _translate(src[moves:], translate, keep_terms, context)

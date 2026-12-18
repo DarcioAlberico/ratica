@@ -1,7 +1,7 @@
 source,target
 partida (una jugada entre dos jugadores),partida
-las blancas (el jugador),as brancas
-las negras (el jugador),as pretas
+"las blancas, el blanco (el jugador)","as brancas (never ""o Branco"")"
+"las negras, el negro (el jugador)","as pretas (never ""o Negro"")"
 dama,dama
 torre,torre
 alfil,bispo
@@ -21,7 +21,7 @@ rayos X,raio X
 ataque a la descubierta,ataque descoberto
 jaque a la descubierta,xeque descoberto
 jaque doble,xeque duplo
-jaque perpetuo,xeque perpétuo
+"jaque perpetuo, jaque continuo","xeque perpétuo (never ""xeque contínuo"")"
 batería,bateria
 desviación,desvio
 atracción,atração
@@ -110,9 +110,9 @@ Defensa Petrov (Defensa Rusa),Defesa Petrov (Defesa Russa)
 variante,"variante (never ""variação"")"
 línea principal,linha principal
 línea secundaria,linha secundária
-"peón a, peón d4 (un peón nombrado por su columna o casilla)","peão a, peão d4 (never ""peão de a"")"
+"peón a, peón d4, peón de ""d4"" (un peón nombrado por su columna o casilla)","peão a, peão d4 (never ""peão de a"", ""peão de “d4”"")"
 "rey blanco, torre negra (de un bando)","rei das brancas, torre das pretas (never ""rei branco"")"
-flanco,ala
+flanco,"a ala, sua ala (feminine; never ""o ala"", ""seu ala"")"
 "juegan las blancas, mueven blancas",as brancas jogam
 "juegan las negras, mueven negras",as pretas jogam
 match (serie de partidas),match
@@ -131,3 +131,8 @@ abandonó,abandonou
 transpone,transpõe
 equipo (de ajedrez),"equipe (never ""time"" or ""equipa"")"
 "juegan las blancas y ganan, juegan las blancas y hacen tablas","as brancas jogam e ganham, as brancas jogam e empatam"
+"alfil blanco, alfil negro (el alfil de las blancas, el de las negras)","bispo das brancas, bispo das pretas (never ""bispo de casas claras"" for these)"
+Cto (abreviatura de Campeonato),Campeonato
+cambio (de piezas),"troca (never ""mudança"")"
+por supuesto,"é claro, naturalmente"
+"Elo, ranking (de un jugador)","rating (never ""classificação"")"
