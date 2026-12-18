@@ -116,7 +116,7 @@ sideline,linha secundária
 "White's king, Black's rook","rei das brancas, torre das pretas (never ""rei branco"", ""torre preta"")"
 "this game, the games (played between two players)","esta partida, as partidas (never ""jogo"")"
 match (a series of games),match
-"flank, wing, side (of the board)",ala
+"flank, wing, side (of the board)","a ala, sua ala (feminine; never ""o ala"", ""seu ala"")"
 "White to move, White to play",as brancas jogam
 "Black to move, Black to play",as pretas jogam
 IM (International Master),MI
@@ -125,16 +125,16 @@ pawn break,ruptura
 pawn structure,estrutura de peões
 minority attack,ataque de minoria
 "in-between move, zwischenzug",lance intermediário
-quiet move,lance tranquilo
+"quiet move, quiet manoeuvre","lance tranquilo, manobra tranquila (never ""silencioso"")"
 setup (of the pieces),esquema
 to meet (a move with another),responder a
 winning (a winning position),"ganha (posição ganha; never ""vencedora"")"
 camp (a side's position),campo
 transposes,transpõe
 resigned,abandonou
-score (the written record of a game),registro da partida
+"score (the written record of a game: ""the score of the game"")","registro da partida (but ""record score"", a points total = pontuação recorde)"
 finesse,sutileza
-rating,rating
+"rating, rated (counting for rating)","rating, com rating (never ""classificação"", ""classificado"")"
 chess player,"enxadrista (never ""xadrezista"")"
 e.g.,por exemplo
 "and so on, &c.",etc.
@@ -147,3 +147,21 @@ No. 5 (a number),nº 5
 "White to move and win, White to move and draw","as brancas jogam e ganham, as brancas jogam e empatam"
 "Black to move and win, Black to move and draw","as pretas jogam e ganham, as pretas jogam e empatam"
 "a rook ahead, an extra rook (more material)",uma torre a mais
+FIDE Rated (a field of a tournament notice),Rating FIDE
+back rank,"última fileira (never ""fileira de trás"")"
+"the text move (the move played in the game)","o lance do texto (never ""lance de texto"")"
+"by force (to win by force)","à força (never ""por força"")"
+"en prise (attacked and undefended)","en prise (never ""em xeque"" or ""em perigo"")"
+opposite-coloured bishops,"bispos de cores opostas (never ""par de bispos"")"
+"the point (the idea of a move: ""That's the point!"")","a ideia (""Essa é a ideia!""; never ""o ponto"")"
+"rapid, blitz (games)","partidas rápidas, blitz (feminine: ""(rápidas)"")"
+"with interest (to give back with interest)",com juros
+"cut off (a king cut off on a file or rank)","cortado (rei cortado na coluna; never ""isolado"")"
+curtains (the game is over),acabou
+"the Lucena position, the Philidor position","a posição de Lucena, a posição de Philidor"
+"in opening names, Indian (King's Indian Defence, King's Indian Attack, Old Indian)","Índia with Defesa, Índio with Ataque (Defesa Índia do Rei, Ataque Índio do Rei; never ""Indiana"", ""Indiano"")"
+"round (of a tournament)","rodada (never ""ronda"")"
+"White:, Black: (naming the players at the head of a game)","Brancas:, Pretas: (without article)"
+"in an event line, ch (championship: French ch, ch-URS)","Campeonato (Campeonato Francês, Campeonato da URSS)"
+"in an event line, tt or Team ch (team championship)",Campeonato por Equipes
+"in an event line, ol (Olympiad: Turin ol 2006)","Olimpíada (Turim, Olimpíada 2006)"

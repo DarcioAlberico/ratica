@@ -178,6 +178,32 @@ def test_a_lost_full_stop_or_brackets_around_the_source_are_put_back():
     assert _clean("(rodeo)", "(flanqueamento)") == "(flanqueamento)"
 
 
+def test_brackets_that_hold_comments_come_back_where_they_were():
+    """ZGZ: the model dropped the brackets of the comments, made them quotation marks or moved them."""
+    from ratica.queue import _translate_one
+    seen = []
+
+    def translate(text):
+        seen.append(text)
+        return "«" + text.replace("alfil", "bispo") + "»"  # a model that would lose the brackets
+    src = ("25.Axc3 [el alfil controla los saltos de caballo y el peón de d3 puede ahora ser defendido.] "
+           "[25.bxc3 Td8 ganaba directamente] 26.Cd5")
+    out, status = _translate_one(src, translate, ())
+    assert status == "done"
+    assert out.count("[") == 2 and out.count("]") == 2
+    assert out.startswith("25.Axc3 [«el bispo controla") and out.endswith("] 26.Cd5")
+    assert all("[" not in s and "]" not in s for s in seen)
+    # a paragraph that closes the comment opened in the one before
+    out, _ = _translate_one("las blancas van mejorando las piezas para ocupar d5.] 24.hxg6!", translate, ())
+    assert out.endswith(".»] 24.hxg6!")
+
+
+def test_a_short_bracket_is_left_to_the_model():
+    from ratica.queue import bracket_pieces
+    assert bracket_pieces("He wrote it [sic] in the preface of his famous book.") is None
+    assert bracket_pieces("No brackets here at all, none.") is None
+
+
 def test_a_section_number_before_a_short_title_is_kept_as_it_is():
     from ratica.queue import _translate_one
     seen = []

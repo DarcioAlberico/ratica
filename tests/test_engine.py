@@ -264,6 +264,19 @@ def test_an_opening_or_name_the_text_has_is_not_asked_again(monkeypatch, text, o
     assert not any("never an opening" in system for system, _ in asked)
 
 
+def test_a_city_the_model_keeps_as_an_opening_becomes_the_city(monkeypatch):
+    """Lloyds Bank bulletins: "LONDON" came back "Sistema Londres" even when asked again."""
+    _names_model(monkeypatch, "Sistema Londres 1986", "Sistema Londres 1986")
+    assert make_translator("http://x", "en", "pt")("LONDON 1986") == "Londres 1986"
+
+
+def test_a_name_that_starts_like_an_opening_is_not_that_opening(monkeypatch):
+    """"Petrovac" (a city) is not the Petroff: its Defesa Petrov is invented and asked again."""
+    asked = _names_model(monkeypatch, "Defesa Petrov 1993", "Petrovac 1993")
+    assert make_translator("http://x", "es", "pt")("Petrovac 1993") == "Petrovac 1993"
+    assert "never an opening" in asked[-1][0]
+
+
 def test_a_spanish_book_checks_against_its_spanish_openings(monkeypatch):
     asked = _names_model(monkeypatch, "Ele jogou a Defesa Berlim.", "WRONG")
     assert make_translator("http://x", "es", "pt")("Jugó la Defensa Berlinesa.") == "Ele jogou a Defesa Berlim."
