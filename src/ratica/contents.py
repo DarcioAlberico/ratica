@@ -1,0 +1,286 @@
+"""Tables of contents and indexes: pages made of entries, a title and its page number, one entry a line.
+
+Read as prose, their lines ran together into paragraphs, and the row of dots before a page number went to the
+model with the title: it came back shorter or longer, or not at all, and the page numbers no longer stood under
+each other. Here each entry is a text of its own, and only its title is translated: the dots (``Leader``) and the
+page number stay where the book prints them.
+"""
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from statistics import median
+
+# A row of dots up to the page number: five or more, two when set apart (". ."), or ellipses. Three set tight
+# are an ellipsis, four one that ends a sentence.
+_DOT = "[.·․‧…]"
+LEADER = re.compile(rf"(?<!\.)(?:\.\.\.\s+(?=\.{{4}}))?(?!\.\.\.\s+\.{{4}})"
+                    rf"(?P<dots>{_DOT}(?:\s{{0,3}}{_DOT}){{4,}}|{_DOT}(?:\s{{1,3}}{_DOT})+|…(?:\s?…)+)")
+# What may follow the dots on the line: a page number, or pages ("12", "xiv", "A-3", "7, 9-12").
+PAGES = re.compile(r"^\s*(?:[A-Z]-)?(?:\d{1,4}|[ivxlc]{1,7})(?:\s*[-–,]\s*\d{1,4})*\s*$", re.I)
+TITLE = re.compile(r"""^\W*(?:(?:table\ of\ )?contents?(?:\ in\ brief)?|(?:\w+\ )?ind(?:ex|exes|ices)(?:\ of\ .{3,40})?
+                       |índice(?:\s.{3,40})?|[íi]ndice(?:\s.{3,40})?|sum[áa]rio|contenidos?|conteúdo|tabla\ de\ contenidos?
+                       |inhalt(?:sverzeichnis|sübersicht)?|(?:\w+)?(?:register|verzeichnis)|inhoud(?:sopgave)?
+                       |sommaire|table\ des\ matières|sommario|spis\ treści|obsah|içindekiler|cuprins
+                       |содержание|оглавление|(?:\w+\ )?указатель(?:\s.{3,40})?)\W*$""", re.I | re.X)
+DOT_STEP = 0.2  # font sizes: dots set closer than this are the same one
+TALL = 2.0  # font sizes: a line of one size that is taller than this has a font with a wrong height
+TITLE_AT = 0.45  # the title stands in this share of the page from its top
+LEADER_ROWS = 4  # rows of dots that make a page one of contents, whatever its title
+NUMBERED_ROWS = 6  # the page after one of contents goes on with it when it has this many rows with a page number …
+NUMBERED_SHARE = 0.35  # … and they are this share of its rows
+_LETTER = re.compile(r"[^\W\d_]")
+_JOINERS = re.compile("[\u200b\u2060\ufeff]")  # take no room; Calibre sets one before each page number
+_CONTROLS = "".join(map(chr, range(32)))
+_HYPHEN = re.compile(r"(?<=[^\W\d_])\x02(?=[^\W\d_])")  # InDesign's hyphen, when its font has no name for it
+_ENDS_IN_PAGES = re.compile(r"(?:^|[\s.…,])\d{1,4}\s*$")
+
+
+@dataclass
+class Leader:
+    """The dots between a title and its page number, in points on the page."""
+    x0: float
+    x1: float
+    pitch: float  # from one dot to the next
+    baseline: float
+    size: float
+    color: int = 0
+    serif: bool = False
+    dots: list = field(default_factory=list)  # where each dot starts
+    char: str = "."
+    bold: bool = False
+
+
+def spans_of(content, dots: bool) -> list[tuple[str, str]]:
+    """(font, text) of the page's spans, without its rows of dots unless ``dots``: counted, they outnumber the
+    letters of a font that sets little more than the contents, which then passes for one of symbols."""
+    out = []
+    for b in content["blocks"]:
+        for line in b.get("lines", []):
+            text = "".join(s["text"] for s in line["spans"])
+            cut = [] if dots else [m.span("dots") for m in LEADER.finditer(text)]
+            at = 0
+            for s in line["spans"]:
+                kept = "".join(c for i, c in enumerate(s["text"], at) if not any(a <= i < z for a, z in cut))
+                at += len(s["text"])
+                out.append((s["font"], kept))
+    return out
+
+
+def _line_chars(chars: list, line: dict) -> list:
+    """The page's characters that lie on ``line``, left to right."""
+    x0, _, x1, _ = line["bbox"]
+    bases = {s["origin"][1] for s in line["spans"]}  # not its box: a font may give it the height of five lines
+    return sorted((c for c in chars if x0 - 0.5 <= (c[1] + c[2]) / 2 <= x1 + 0.5
+                   and any(abs(c[3] - y) < 1 for y in bases)), key=lambda c: c[1])
+
+
+def trim_tall_lines(content) -> None:
+    """Give the lines of the page (in place) the height of their letters, where the font claims several lines'
+    worth: the boxes of neighbouring entries lay over each other, and so none of them could be rewritten."""
+    for b in content["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                x0, y0, x1, y1 = s["bbox"]
+                if y1 - y0 > TALL * s["size"]:
+                    base = s["origin"][1]
+                    s["bbox"] = (x0, max(y0, base - s["size"]), x1, min(y1, base + 0.3 * s["size"]))
+            if l["spans"] and l["bbox"][3] - l["bbox"][1] > TALL * max(s["size"] for s in l["spans"]):
+                l["bbox"] = (l["bbox"][0], min(s["bbox"][1] for s in l["spans"]),
+                             l["bbox"][2], max(s["bbox"][3] for s in l["spans"]))
+
+
+def page_chars(page) -> list:
+    """(character, x0, x1, baseline) of everything on the page."""
+    return [c for b in page.get_text("rawdict")["blocks"] for l in b.get("lines", []) for s in l["spans"]
+            for c in _placed([(c["c"], c["bbox"][0], c["bbox"][2], c["origin"][1]) for c in s["chars"]])]
+
+
+def _placed(chars: list[tuple]) -> list[tuple]:
+    """A font may draw " ." as one letter: the dot is then given no width, at the end of the space it is drawn in."""
+    out = []
+    for i, (c, x0, x1, y) in enumerate(chars):
+        if re.match(_DOT, c) and x1 - x0 < 0.1 and i and chars[i - 1][0].isspace() and abs(chars[i - 1][2] - x0) < 0.1:
+            x0, x1 = chars[i - 1][1:3]
+        out.append((c, x0, x1, y))
+    return out
+
+
+def drop_tabs(content, chars: list) -> None:
+    """Take the tabs before the page numbers out of the page's lines (in place). Some PDFs map them to a control
+    character ("Preface\\x08"), which passes for a symbol nothing is known of, and the entry for a formula."""
+    for b in content["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                text = _HYPHEN.sub("-", s["text"])
+                kept = text.strip(_CONTROLS)
+                if kept != text:
+                    x0, y0, x1, y1 = s["bbox"]
+                    ink = [c for c in chars if c[0] not in _CONTROLS and not c[0].isspace()
+                           and x0 - 0.5 <= (c[1] + c[2]) / 2 <= x1 + 0.5 and abs(c[3] - s["origin"][1]) < 1]
+                    if ink:
+                        s["bbox"] = (min(c[1] for c in ink), y0, max(c[2] for c in ink), y1)
+                s["text"] = kept
+            l["spans"] = [s for s in l["spans"] if s["text"]]
+            if l["spans"]:
+                l["bbox"] = (min(s["bbox"][0] for s in l["spans"]), l["bbox"][1],
+                             max(s["bbox"][2] for s in l["spans"]), l["bbox"][3])
+        if "lines" in b:
+            b["lines"] = [l for l in b["lines"] if l["spans"]]
+
+
+def split_leaders(lines: list[dict], chars) -> None:
+    """Take the rows of dots out of ``lines`` (in place). The text before a row of dots gets it as the "leader" of
+    its last span, the page number after it becomes a span of its own. ``chars()`` gives the page's characters,
+    asked for only when there is something to split."""
+    found = []
+    for line in lines:
+        text = "".join(s["text"] for s in line["spans"])
+        dots = LEADER.search(text)
+        if not dots:
+            continue
+        a, z = dots.span("dots")
+        if text[z:].strip() and not PAGES.match(_JOINERS.sub("", text[z:])):
+            continue
+        here = _line_chars(chars(), line)
+        marks = [c for c in here if re.match(_DOT, c[0])]
+        want = sum(1 for c in text[a:z] if re.match(_DOT, c))
+        after = sum(1 for c in text[z:] if re.match(_DOT, c))
+        marks = marks[:len(marks) - after] if after else marks
+        marks = marks[-want:]
+        size = line["spans"][0]["size"]
+        steps = marks[:1]  # a PDF may print its dots twice, one on the other
+        for m in marks[1:]:
+            if m[1] - steps[-1][1] >= DOT_STEP * size:
+                steps.append(m)
+        if len(steps) < 2:
+            continue
+        pitch = median(b[1] - a_[1] for a_, b in zip(steps, steps[1:]))
+        before, dotted, behind = _cut(line["spans"], a, z, marks[0][1], marks[-1][2])
+        look = (dotted or before or behind)[0]
+        leader = Leader(marks[0][1], marks[-1][2], pitch, marks[0][3], look["size"], look["color"],
+                        bool(look["flags"] & 4), [m[1] for m in marks],
+                        Counter(m[0] for m in marks).most_common(1)[0][0], bool(look["flags"] & 16))
+        line["spans"] = before + behind
+        line["text"] = "".join(s["text"] for s in line["spans"])
+        found.append((leader, before, line))
+    for leader, before, line in found:
+        title = before or _left_of(lines, line, leader)
+        if title and any(c.isalnum() for s in title for c in s["text"]):
+            title[-1]["leader"] = leader
+
+
+def _left_of(lines: list[dict], line: dict, leader: Leader) -> list[dict]:
+    """The spans of the line that ends left of the dots, when the PDF stores them apart from their title."""
+    beside = [l for l in lines if l is not line and l["spans"] and abs(l["spans"][-1]["origin"][1] - leader.baseline) < 2
+              and l["spans"][-1]["bbox"][2] <= leader.x0 + 2]
+    return max(beside, key=lambda l: l["bbox"][2])["spans"] if beside else []
+
+
+def _cut(spans: list[dict], a: int, z: int, x0: float, x1: float):
+    """``spans`` before, inside and after the characters ``a:z`` of their text, which lie from ``x0`` to ``x1``."""
+    before, inside, after, at = [], [], [], 0
+    for s in spans:
+        n, text = len(s["text"]), s["text"]
+        bx0, by0, bx1, by1 = s["bbox"]
+        for into, lo, hi, left, right in ((before, 0, a - at, bx0, min(bx1, x0)),
+                                          (inside, a - at, z - at, max(bx0, x0), min(bx1, x1)),
+                                          (after, z - at, n, max(bx0, x1), bx1)):
+            piece = text[max(lo, 0):max(hi, 0)]
+            if piece.strip():
+                into.append({**s, "text": piece, "bbox": (left, by0, max(right, left + 0.1), by1),
+                             "origin": (left, s["origin"][1])})
+        at += n
+    return before, inside, after
+
+
+def contents_pages(page_dicts) -> set[int]:
+    """The pages (from 1) that are a table of contents or an index: by their title, by their rows of dots, or as
+    the next page of one."""
+    pages = set()
+    for pno, content in enumerate(page_dicts, start=1):
+        rows = [(y, _JOINERS.sub("", t)) for y, t in _row_texts(content)]
+        if not rows:
+            continue
+        numbered = sum(bool(_ENDS_IN_PAGES.search(t) and _LETTER.search(t)) for _, t in rows)
+        # Line by line, not by rows: on a spread the title stands beside the facing page's text.
+        titled = any(TITLE.match("".join(s["text"] for s in l["spans"]).strip())
+                     and l["bbox"][1] < TITLE_AT * content["height"]
+                     for b in content["blocks"] for l in b.get("lines", []))
+        dotted = sum(_leads_to_pages(t) for _, t in rows)
+        goes_on = pno - 1 in pages and numbered >= NUMBERED_ROWS and numbered >= NUMBERED_SHARE * len(rows)
+        if dotted >= LEADER_ROWS or goes_on or (titled and len(rows) >= LEADER_ROWS):
+            pages.add(pno)
+    return pages
+
+
+def _leads_to_pages(text: str) -> bool:
+    """A title, a row of dots and its page number; not "English ......... K Q R B Kt P"."""
+    dots = LEADER.search(text)
+    return bool(dots and text[:dots.start()].strip() and PAGES.match(text[dots.end():]))
+
+
+def _row_texts(content) -> list[tuple[float, str]]:
+    """(top, text) of the page's lines, those on one baseline joined."""
+    rows: list[list] = []
+    for b in content["blocks"]:
+        for l in b.get("lines", []):
+            text = "".join(s["text"] for s in l["spans"]).strip()
+            if not text:
+                continue
+            for r in reversed(rows):  # the page numbers may be a block of their own
+                if abs(r[0] - l["bbox"][1]) < 2:
+                    r[1].append((l["bbox"][0], text))
+                    break
+            else:
+                rows.append([l["bbox"][1], [(l["bbox"][0], text)]])
+    return [(y, " ".join(t for _, t in sorted(cells))) for y, cells in rows]
+
+
+COLUMN_REACH = 60.0  # points: lines that start this close to a block's left edge are of its column
+COLUMN_ROWS = 4  # lines of the page that start at one place make it the start of a column
+
+
+def line_boxes(content) -> list[tuple]:
+    """The boxes of the page's lines of text."""
+    return [tuple(l["bbox"]) for b in content["blocks"] for l in b.get("lines", [])
+            if any(s["text"].strip() for s in l["spans"])]
+
+
+def column_edge(boxes: list[tuple], x0: float) -> float:
+    """How far right the lines of the column that starts at ``x0`` reach."""
+    return max((b[2] for b in boxes if abs(b[0] - x0) <= COLUMN_REACH), default=0.0)
+
+
+def column_starts(boxes: list[tuple]) -> list[float]:
+    """Where the page's columns start: a cell set close to the one before it is told from it there ("Game" over the
+    games' numbers, "Players, opening, event" over their players)."""
+    return [x for x in {round(b[0], 1) for b in boxes} if sum(abs(b[0] - x) < 1 for b in boxes) >= COLUMN_ROWS]
+
+
+def has_label(row: dict, boxes: list[tuple]) -> bool:
+    """Something of the page's stands before ``row`` on its line ("Chapter 14"): it opens an entry of its own."""
+    x0, y0, _, y1 = row["bbox"]
+    return any(b[2] <= x0 + 1 and x0 - b[2] < 2 * COLUMN_REACH
+               and min(y1, b[3]) - max(y0, b[1]) > 0.5 * (y1 - y0) for b in boxes)
+
+
+def goes_on(prev: dict, row: dict, edge: float) -> bool:
+    """True when ``row`` is the rest of the title on the row above: that title has no page number yet, and either
+    this row starts in lower case or its first word did not fit up there."""
+    last, first = prev["spans"][-1], row["spans"][0]
+    if last.get("leader") or _ENDS_IN_PAGES.search(prev["text"]):
+        return False
+    text = row["text"].strip()
+    if (last["font"], round(last["size"], 1)) != (first["font"], round(first["size"], 1)):
+        return False
+    if text[:1].islower() and not re.match(r"^[a-z]?\d*[).]", text):
+        return True
+    return prev["bbox"][2] + (len(text.split()[0]) if text else 0) * 0.5 * first["size"] > edge + 1
+
+
+def is_prose(rows: list[dict], edge: float) -> bool:
+    """A paragraph on a page of contents (an editorial beside it): nearly all its lines run to the edge."""
+    if len(rows) < 3 or any("leader" in s for r in rows for s in r["spans"]):
+        return False
+    return sum(goes_on(a, b, edge) for a, b in zip(rows, rows[1:])) >= 0.6 * (len(rows) - 1)
+
