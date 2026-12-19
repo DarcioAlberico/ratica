@@ -4,7 +4,8 @@ import re
 import pymupdf
 import pytest
 
-from ratica.contents import LEADER, TITLE, _placed, contents_pages, drop_tabs, is_prose, trim_tall_lines
+from ratica.contents import (LEADER, PAGES, TITLE, _placed, contents_pages, drop_tabs, is_prose, split_leaders,
+                              trim_tall_lines)
 from ratica.extract import extract
 from ratica.htmltext import text_html
 from ratica.layout import _characters, _put_back, write_layout_pdf
@@ -225,6 +226,44 @@ def test_labels_of_contents_have_the_page_as_context_but_no_limit(tmp_path):
     assert asked["Set 5"] == (True, False)
 
 
+def link_list(path, lines):
+    """A table of contents without page numbers; ``lines``: (text, room above it)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Table of Contents", fontname="tibo", fontsize=20)
+    y = 110
+    for text, above in lines:
+        y += above
+        page.insert_text((72, y), text, fontname="tiro", fontsize=11)
+    doc.save(path)
+    return [b.text for b in extract(path).blocks][1:]
+
+
+def test_entries_without_page_numbers_that_reach_the_edge_stay_apart(tmp_path):
+    entries = ["Introduction", "First up: Some easy Damiano combinations", "Sacrifices to set up the Damiano sacrifices",
+               "Edwards, John (2470) - Norman, Tom [C12]", "About the author of this book",
+               "(1) Anand, Viswanathan - Carlsen, Magnus", "(2) Carlsen, Magnus - Anand, Viswanathan"]
+    assert link_list(tmp_path / "c.pdf", [(e, 16) for e in entries]) == entries
+
+
+def test_a_title_without_page_number_goes_on_where_its_lines_stand_closer(tmp_path):
+    lines = [("Introduction", 20), ("The most important positions in the Opening", 20), ("Middlegame and Ending", 13),
+             ("The Knight Manoeuvre", 20), ("The Bishop Manoeuvre", 20), ("The Minority Attack", 20)]
+    assert "The most important positions in the Opening Middlegame and Ending" in link_list(tmp_path / "c.pdf", lines)
+
+
+def test_a_raised_ordinal_does_not_make_an_entry_a_formula(tmp_path):
+    path = tmp_path / "c.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_htmlbox(pymupdf.Rect(72, 60, 400, 300), "<h2>Contents</h2>" + "".join(
+        f"<p>{t}</p>" for t in ("Introduction", "The Attack with Other 3<sup>rd</sup> Moves", "The Moscow Attack",
+                                "The Closed Sicilian", "Other Lines")))
+    doc.save(path)
+    kinds = {b.text: b.kind for b in extract(path).blocks}
+    assert "formula" not in kinds.values()
+
+
 def test_one_long_title_does_not_make_the_others_small(tmp_path):
     entries = [(f"Title {w}", str(i + 5)) for i, w in enumerate("one two three four five six seven".split())]
     book = extract(contents_book(tmp_path / "c.pdf", entries))
@@ -312,5 +351,187 @@ def test_rows_of_dots_that_run_to_the_edge_are_no_paragraph():
     assert not is_prose(rows, 429)
 
 
+def test_two_entries_of_two_lines_are_no_paragraph():
+    def row(text, y, x1=234):
+        return {"text": text, "bbox": (29, y, x1, y + 12),
+                "spans": [{"text": text, "bbox": (29, y, x1, y + 12), "font": "Times", "size": 11}]}
+
+    rows = [row("Wang – Shetty, Nationals", 100), row("Grade Championship 2022", 113, 190),
+            row("Zilberstein – Lakdawala, U.S.", 126), row("Championship, San Diego 2004", 139, 220)]
+    assert not is_prose(rows, 236)
+
+
 def test_a_dot_drawn_with_its_space_stands_where_the_space_does():
     assert _placed([("e", 90, 95, 100), (" ", 95, 97.5, 100), (".", 97.5, 97.5, 100)])[-1] == (".", 95, 97.5, 100)
+
+
+def test_a_line_whose_letters_the_pdf_does_not_give_keeps_its_height():
+    """Nothing of it could be written again, so its neighbours must not erase it."""
+    box = (72, 80, 200, 141)
+    span = {"bbox": box, "origin": (72, 115), "size": 10, "text": "\x83\x8c\x03\x06×\x8f\x91"}
+    content = {"blocks": [{"lines": [{"bbox": box, "spans": [span]}]}]}
+    trim_tall_lines(content)
+    assert content["blocks"][0]["lines"][0]["bbox"] == box
+
+
+def test_an_entry_starts_at_its_first_letter_not_at_its_indent():
+    span = {"bbox": (72, 90, 130, 102), "origin": (72, 100), "size": 10, "text": "   Title"}
+    content = {"blocks": [{"lines": [{"bbox": (72, 90, 130, 102), "spans": [span]}]}]}
+    chars = [(" ", 72 + 11 * i, 83 + 11 * i, 100) for i in range(3)] + [
+        (c, 105 + 5 * i, 110 + 5 * i, 100) for i, c in enumerate("Title")]
+    drop_tabs(content, chars)
+    line = content["blocks"][0]["lines"][0]
+    assert line["spans"][0]["text"] == "Title" and line["bbox"][0] == 105
+
+
+def test_dots_of_a_font_scaled_elsewhere_are_as_large_as_the_title():
+    def span(text, x0, x1, size):
+        return {"bbox": (x0, 90, x1, 102), "origin": (x0, 100), "size": size, "text": text, "color": 0, "flags": 4}
+
+    line = {"bbox": (72, 90, 200, 102), "spans": [span("Title ", 72, 100, 10), span("........ ", 100, 180, 2),
+                                                  span("1 1 9", 185, 200, 10)]}
+    chars = [(c, 72 + 5 * i, 77 + 5 * i, 100) for i, c in enumerate("Title")] + [
+        (".", 100 + 10 * i, 103 + 10 * i, 100) for i in range(8)]
+    split_leaders([line], lambda: chars)
+    assert line["spans"][0]["leader"].size == 10
+    assert [s["text"].strip() for s in line["spans"]] == ["Title", "1 1 9"]
+    assert PAGES.match(" 26 1") and not PAGES.match(" 7.5")
+
+
+@pytest.mark.parametrize("src, reply, want", [
+    ("A. Comprender la partida", "Compreender a partida", "A. Compreender a partida"),
+    ("1. ¿Qué hace que juegues peor?", "1. O que faz você jogar pior?", "1. O que faz você jogar pior?"),
+    ("a) Aperturas", "A abertura", "a) A abertura"),
+    ("1.2 ...e7-e5 set-ups", "esquemas ...e7-e5", "1.2 esquemas ...e7-e5"),
+    ("12 rooks", "Doze torres", "Doze torres"),
+    ("I", "Eu", "I"),
+])
+def test_the_label_of_an_entry_stays(src, reply, want):
+    assert _translate_entry(src, lambda text: reply, ())[0] == want
+
+
+def test_surnames_that_are_words_stay_in_an_index_of_players(tmp_path):
+    names = "Dreev Dubov Dudin Duke Dukic Eljanov Erdos Fedorov Filip Flom".split()
+    path = tmp_path / "i.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Index of Players", fontname="tibo", fontsize=20)
+    for i, name in enumerate(names):
+        page.insert_text((72, 120 + 18 * i), f"{name} {i + 11}, {i + 60}", fontname="tiro", fontsize=11)
+    doc.save(path)
+    book, store = extract(path), JobStore(tmp_path / "j.sqlite")
+    translate_book(book, store, lambda text: text.replace("Duke", "Duque").replace("Index of Players", "Índice de Jogadores"))
+    done = store.translations()
+    out = [done[b.id] for b in book.blocks]
+    assert "Duke 14, 63" in out and "Índice de Jogadores" in out
+
+
+def test_the_year_of_a_game_is_not_taken_for_the_page_of_a_surname(tmp_path):
+    path = tmp_path / "i.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Index of games", fontname="tibo", fontsize=20)
+    for i, place in enumerate(["Vienna 1882", *(f"Breslau {1889 + i}" for i in range(11))]):
+        page.insert_text((72, 120 + 18 * i), place, fontname="tiro", fontsize=11)
+        page.insert_text((380, 120 + 18 * i), str(i + 11), fontname="tiro", fontsize=11)
+    doc.save(path)
+    book, store = extract(path), JobStore(tmp_path / "j.sqlite")
+    translate_book(book, store, lambda text: text.replace("Vienna", "Viena"))
+    assert "Viena 1882" in store.translations().values()
+
+
+def test_surnames_stay_when_their_pages_are_a_column_of_their_own(tmp_path):
+    names = [f"{a}{b}" for a in ("Lam", "Kor", "Mar", "Nov", "Pet") for b in ("ov", "in", "enko", "sky")]
+    names += ["L'Ami", "Training position"]
+    path = tmp_path / "i.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Name Index", fontname="tibo", fontsize=20)
+    for i, name in enumerate(names):
+        page.insert_text((72, 120 + 18 * i), name, fontname="tiro", fontsize=11)
+        page.insert_text((380, 120 + 18 * i), str(i + 11), fontname="tiro", fontsize=11)
+    doc.save(path)
+    book, store = extract(path), JobStore(tmp_path / "j.sqlite")
+    pt = {"L'Ami": "O Amigo", "Name Index": "Índice de Nomes", "Training position": "Posição de treino"}
+    translate_book(book, store, lambda text: pt.get(text, text))
+    done = store.translations()
+    out = [done[b.id] for b in book.blocks]
+    assert "L'Ami" in out and "Índice de Nomes" in out and "Posição de treino" in out
+
+
+def test_the_cells_of_a_table_are_asked_to_fit(tmp_path):
+    path = tmp_path / "t.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Index of games", fontname="tibo", fontsize=20)
+    for i in range(6):
+        for x, cell in ((72, f"White {i}a"), (180, f"Black {i}b"), (280, f"Moscow {1950 + i}x"), (400, str(11 + i))):
+            page.insert_text((x, 120 + 18 * i), cell, fontname="tiro", fontsize=11)
+    doc.save(path)
+    asked = {}
+
+    def translate(text, context=None, tight=True):
+        asked[text] = tight
+        return text
+
+    translate.accepts_context = translate.accepts_tight = True
+    translate_book(extract(path), JobStore(tmp_path / "j.sqlite"), translate)
+    assert asked["Moscow 1950x"] is True and asked["Index of games"] is False
+
+
+def test_the_short_words_for_events_stay_in_a_table_of_games(tmp_path):
+    path = tmp_path / "t.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Index of games", fontname="tibo", fontsize=20)
+    for i, event in enumerate(("Moscow Wch match", "Zurich ct 1953", "Riga ch-URS 1958", "Baku 1977")):
+        for x, cell in ((72, f"White {i}a"), (180, f"Black {i}b"), (280, event), (400, str(11 + i))):
+            page.insert_text((x, 120 + 18 * i), cell, fontname="tiro", fontsize=11)
+    doc.save(path)
+    asked = []
+    translate_book(extract(path), JobStore(tmp_path / "j.sqlite"), lambda text: asked.append(text) or text)
+    assert {"Moscow <keep>Wch match</keep>", "Riga <keep>ch-URS</keep> 1958", "Baku 1977"} <= set(asked)
+
+
+def test_both_lines_of_an_entry_with_dots_are_erased(tmp_path):
+    """The first line has no dots: it was erased only up to where those of the second begin."""
+    path = tmp_path / "c.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Contents", fontname="tibo", fontsize=20)
+    page.insert_text((72, 120), "Game 41: Bogoljubow, Réti and Spielmann against Englund, Jacobson and", fontname="tiro", fontsize=11)
+    dotted_line(page, 134, "Olson", "122")
+    for i, (text, number) in enumerate(ENTRIES):
+        dotted_line(page, 152 + 18 * i, text, number)
+    doc.save(path)
+    book = extract(path)
+    long = next(b for b in book.blocks if b.text.startswith("Game 41"))
+    assert long.text.endswith("Olson")
+    out = pymupdf.open(write_layout_pdf(book, {long.id: "Partida 41: Réti contra Olson"}, tmp_path / "o.pdf"))[0]
+    assert "Spielmann" not in out.get_text() and "122" in numbers(out)
+
+
+def test_chapters_are_written_out_like_those_around_them():
+    def translate(text):
+        return "Cap. 5"
+
+    translate.target = "pt"
+    assert _translate_entry("Chapter 5", translate, ())[0] == "Capítulo 5"
+    assert _translate_entry("Ch. 5", translate, ())[0] == "Cap. 5"
+
+
+def test_a_raised_ending_does_not_make_an_entry_a_formula(tmp_path):
+    path = tmp_path / "c.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Contents", fontname="tibo", fontsize=20)
+    page.insert_text((400, 120), "11", fontname="tiro", fontsize=12)
+    titles = ["(The Grand Prix Attack) Tj", "(The Closed Sicilians) Tj",
+              "(The Attack with Other 3) Tj /tiro 7 Tf 4 Ts (rd ) Tj 0 Ts /tiro 12 Tf (Moves) Tj", "(The Moscow Attack) Tj"]
+    ops = " ".join(f"BT /tiro 12 Tf 72 {560 - 20 * i} Td {title} ET" for i, title in enumerate(titles))
+    doc.update_stream(page.get_contents()[-1], doc.xref_stream(page.get_contents()[-1]) + b" " + ops.encode())
+    for i in range(1, 4):
+        page.insert_text((400, 120 + 20 * i), str(11 + 7 * i), fontname="tiro", fontsize=12)
+    doc.save(path)
+    kinds = {b.text: b.kind for b in extract(path).blocks}
+    assert kinds["The Attack with Other 3rd Moves"] != "formula"

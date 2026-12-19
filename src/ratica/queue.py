@@ -10,6 +10,7 @@ import string
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from . import contents
 from .docmodel import LABEL, Book
 from .notation import is_notation_only, leading
 from .postedit import postedit
@@ -333,13 +334,28 @@ def _without_limit(translate):
     return ask
 
 
+_ENTRY_LABEL = re.compile(r"^(?:([A-Za-z]|\d{1,2}|[IVX]{1,5})[.)]|\d{1,2}(?:\.\d{1,2}){1,2})\s+(?=\S)")
+_NAME_AND_PAGES = re.compile(r"^[^\d]*[^\W\d_][^\d]*\d[\d\s,.;–-]*$")  # "Duke 435", "Fier 178, 196, 352-353"
+_PLACE_AND_YEAR = re.compile(r"^\D*\b(?:1[89]|20)\d\d$")  # "Vienna 1882", in an index of games
+_NAME_ALONE = re.compile(r"^[^\W\d_]\S+(?: \S+){0,2}$")  # "L'Ami", its pages in a column of their own
+ALONE_ROWS, ALONE_SHARE = 20, 0.9  # less sure signs than a name with its pages
+NAME_ROWS = 8  # an index of players has at least this many such rows on a page …
+NAME_SHARE = 0.6  # … and this share of them comes back as it was
+# Where a game was played, as tables of games shorten it ("Moscow Wch match", "Zurich ct 1953", "Riga ch-URS"):
+# written out, the words do not fit the column.
+_EVENT = re.compile(r"\b(?:Wch|Ech|izt|ct|ol|tt|jr|cr|ch(?:-[A-Z]{3})?)\b(?: match\b)?")
+TABLE_CELLS = 3  # texts side by side: a table, whose columns are narrow
 _NUMBER_SIGN = re.compile(r"\b(?:no|nr|núm|num)\b\.?|[#№º]", re.I)
 
 
 def _translate_entry(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str, str]:
     """``_translate`` for an entry of a table of contents or an index, which stands among others of its form."""
+    if len(src.strip()) == 1:
+        return src, "done", ""  # the letter over the names that start with it: "I" came back as "Eu"
     ask = _without_limit(translate)
     out, status, why = _translate(src, ask, keep_terms, context)
+    if getattr(translate, "target", None) == "pt" and re.match(r"chapter\b", src, re.I):
+        out = re.sub(r"^Cap\.", "Capítulo", out)  # two in twenty came back short, among others written out
     if src.isupper() and len(src) > 3:
         if status != "done" or out == src:  # capitals pass for a name ("STALEMATE")
             again = _translate(string.capwords(src), ask, keep_terms, context)
@@ -349,7 +365,42 @@ def _translate_entry(src: str, translate, keep_terms, context: str | None = None
             out = out.upper()  # one in three came back in small letters
     if status == "done" and not _NUMBER_SIGN.search(src):  # "Partida 4.", "Partida nº 5.", "Partida 6."
         out = re.sub(r"(?<=\w )[Nn][º°]\s?(?=\d)", "", out)
+    label = _ENTRY_LABEL.match(src)
+    if label and status == "done" and not re.match(
+            re.escape(label.group(1)) + r"\s*[.):–-]" if label.group(1) else re.escape(label.group().strip()) + r"\b",
+            out, re.I):
+        out = label.group() + out  # "A. Understanding …" came back without its "A."
     return out, status, why
+
+
+def _in_tables(book: Book) -> set[str]:
+    """The entries that stand in a table ("White  Black  Event  Page"): their column has no room for long words."""
+    rows: dict[tuple, list[str]] = {}
+    for b in book.blocks:
+        if b.page in book.contents_pages and b.translatable and b.parts:
+            rows.setdefault((b.page, round(b.parts[0].rect[1])), []).append(b.id)
+    return {i for ids in rows.values() if len(ids) >= TABLE_CELLS for i in ids}
+
+
+def _keep_names(book: Book, store: JobStore) -> None:
+    """In an index of players the few surnames that are also words ("Duke", "Baron") stay as the others did."""
+    pages: dict[tuple, list] = {}
+    for b in book.blocks:
+        if b.page in book.contents_pages and b.translatable and not contents.TITLE.match(b.text):
+            text = b.text.strip()
+            words = re.findall(r"[^\W\d_]\S*", text)
+            if not words or not words[-1][0].isupper() or _PLACE_AND_YEAR.match(text):
+                continue  # "Training position", "Draws by repetition 45": a name ends in a capital
+            if _NAME_AND_PAGES.match(text):
+                pages.setdefault((b.page, NAME_ROWS, NAME_SHARE), []).append(b)
+            elif _NAME_ALONE.match(text) and not re.search(r"\d", text):
+                pages.setdefault((b.page, ALONE_ROWS, ALONE_SHARE), []).append(b)
+    done = store.translations()
+    for (_, enough, share), rows in pages.items():
+        changed = [b for b in rows if done.get(b.id, b.text) != b.text]
+        if len(rows) >= enough and len(rows) - len(changed) >= share * len(rows):
+            for b in changed:
+                store.save([b.id], b.text, "done")
 
 
 def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, keep_terms=(), on_progress=None,
@@ -375,7 +426,8 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
     # (some chapters came back as "Capítulo", others as "Cap."), but needs the context: alone, "Set 5" came back as
     # "Sete".
     roomy = {b.id for b in book.blocks if b.kind == "picture"}
-    entries = {b.id for b in book.blocks if b.page in book.contents_pages}
+    cells = _in_tables(book)
+    entries = {b.id for b in book.blocks if b.page in book.contents_pages} - cells
     listed: set[str] = set()
     page_context = page_contexts(book)
     for block_id, h, src in store.pending():
@@ -386,6 +438,8 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
         groups.setdefault(h, []).append(block_id)
         sources[h] = src
         terms[h] = [*keep_terms, *players, *inline_code.get(block_id, [])]
+        if block_id in cells:
+            terms[h] += _EVENT.findall(src)
         if h not in contexts:
             if block_id in entries:
                 listed.add(h)
@@ -417,4 +471,6 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
             out, status, why = fut.result()  # an engine error propagates; finished work is already saved
             store.save(groups[h], out, status, why)
             report()
+    if not todo:
+        _keep_names(book, store)
     return not todo

@@ -584,7 +584,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                                            row.baseline + 0.3 * row.size))
             for box in _boxes(p.part):  # line by line: a label the text wraps under stays
                 box = _to_line_end(box, p.part.size, untouched[pno])
-                if p.part.leader is not None:
+                if p.part.leader is not None and box.y0 < p.part.leader.baseline <= box.y1:  # the line of the dots
                     box.x1 = min(box.x1, max(p.part.leader.x0 - 0.2, box.x0 + 1))
                 page.add_redact_annot(box + (0, INSET, 0, -INSET), fill=False)
                 erased.append(box)
