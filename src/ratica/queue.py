@@ -6,6 +6,7 @@ replaced by the source text, so code and URLs are never corrupted.
 """
 import re
 import sqlite3
+import string
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -168,8 +169,8 @@ def _enclosed(text: str) -> bool:
     return True
 
 
-# "2 How Maps Are Made", "2.1 Measuring the ground": models tend to drop such numbers.
-SECTION_NUMBER = re.compile(r"^(\d{1,2}(?:\.\d{1,3})*\.?\s+)(?=[A-Z])")
+# "2 How Maps Are Made", "2.1 Measuring the ground", "2- Las piezas": models tend to drop such numbers.
+SECTION_NUMBER = re.compile(r"^(\d{1,2}(?:\.\d{1,3})*(?:\.|\s?[-–])?\s+)(?=[A-ZÀ-ÖØ-Þ])")
 SECTION_TITLE_WORDS = 12
 
 # "(b). When you find your game…", "(1) That neither King…", "(ii.) Let it be…", "VIII. The players move…": the
@@ -251,7 +252,8 @@ def _translate(src: str, translate, keep_terms, context: str | None = None, *,
         out, status, why = _translate(src[number.end():], translate, keep_terms, context)
         return (number.group(1) + out, status, why) if status == "done" else (src, status, why)
     label = LABEL.match(src)
-    if label:  # translated on its own, unless it is a number
+    # "Chapter 1: The Early Years" goes whole, as the book has it elsewhere without the colon.
+    if label and not re.search(r"[^\W\d_].*\d", label.group()):  # translated on its own, unless it is a number
         head = label.group()
         if any(c.isalpha() for c in head):
             # Its context is the text it heads: the page's would make "Answer:" a word of the page.
@@ -319,6 +321,37 @@ def _translate(src: str, translate, keep_terms, context: str | None = None, *,
     return src, "kept_source", why
 
 
+def _without_limit(translate):
+    """``translate`` for labels that may take the room they need, when it can be told so."""
+    if not getattr(translate, "accepts_tight", False):
+        return translate
+
+    def ask(text: str, context: str | None = None) -> str:
+        return translate(text, context=context, tight=False)
+
+    ask.accepts_context, ask.target = True, getattr(translate, "target", None)
+    return ask
+
+
+_NUMBER_SIGN = re.compile(r"\b(?:no|nr|núm|num)\b\.?|[#№º]", re.I)
+
+
+def _translate_entry(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str, str]:
+    """``_translate`` for an entry of a table of contents or an index, which stands among others of its form."""
+    ask = _without_limit(translate)
+    out, status, why = _translate(src, ask, keep_terms, context)
+    if src.isupper() and len(src) > 3:
+        if status != "done" or out == src:  # capitals pass for a name ("STALEMATE")
+            again = _translate(string.capwords(src), ask, keep_terms, context)
+            if again[1] == "done":
+                out, status, why = again
+        if status == "done":
+            out = out.upper()  # one in three came back in small letters
+    if status == "done" and not _NUMBER_SIGN.search(src):  # "Partida 4.", "Partida nº 5.", "Partida 6."
+        out = re.sub(r"(?<=\w )[Nn][º°]\s?(?=\d)", "", out)
+    return out, status, why
+
+
 def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, keep_terms=(), on_progress=None,
                    should_stop=None) -> bool:
     """Translate every pending block of ``book`` with ``translate(text) -> text`` and save it in ``store``.
@@ -338,8 +371,12 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
     contexts: dict[str, str | None] = {}
     page_of = {b.id: b.page for b in book.blocks}
     # A title read inside a picture has room around it, and the model shortens a label it is told must fit
-    # ("Chapter 1" → "Cap. 1"): it goes without the page as context.
+    # ("Chapter 1" → "Cap. 1"): it goes without the page as context. An entry of a table of contents has room too
+    # (some chapters came back as "Capítulo", others as "Cap."), but needs the context: alone, "Set 5" came back as
+    # "Sete".
     roomy = {b.id for b in book.blocks if b.kind == "picture"}
+    entries = {b.id for b in book.blocks if b.page in book.contents_pages}
+    listed: set[str] = set()
     page_context = page_contexts(book)
     for block_id, h, src in store.pending():
         prior = store.done_for_hash(h)
@@ -350,6 +387,8 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
         sources[h] = src
         terms[h] = [*keep_terms, *players, *inline_code.get(block_id, [])]
         if h not in contexts:
+            if block_id in entries:
+                listed.add(h)
             short = len(src.split()) <= SHORT_WORDS and block_id not in roomy
             contexts[h] = page_context.get(page_of.get(block_id)) if short else None
 
@@ -369,7 +408,8 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
                     stopped = True
                     break
                 h = todo.pop(0)
-                in_flight[pool.submit(_translate, sources[h], translate, terms[h], contexts[h])] = h
+                work = _translate_entry if h in listed else _translate
+                in_flight[pool.submit(work, sources[h], translate, terms[h], contexts[h])] = h
             if not in_flight:
                 break
             fut = next(as_completed(in_flight))

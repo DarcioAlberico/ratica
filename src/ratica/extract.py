@@ -10,13 +10,14 @@ into the original layout.
 """
 import re
 from collections import Counter
+from functools import cache, partial
 from itertools import pairwise
 from pathlib import Path
 from statistics import median
 
 import pymupdf
 
-from . import chessfonts, glyph_images, notation, pictures, picturetext, positions, scanned, textocr
+from . import chessfonts, contents, glyph_images, notation, pictures, picturetext, positions, scanned, textocr
 from .docmodel import LABEL, Block, Book, Part
 
 MARGIN = 0.08  # top/bottom share of the page where running headers and footers live
@@ -483,7 +484,7 @@ PROSE_LINE_WORDS = 5
 SAME_MIDDLE_LINES = 3  # lines of prose around a text that tell where its column's middle is
 
 
-def _mark_centred(blocks: list[Block], page_dicts) -> None:
+def _mark_centred(blocks: list[Block], page_dicts, listed=frozenset()) -> None:
     """Mark the parts the book centres, so the translation is centred on the same middle. A centred text
     starts away from its column's left edge, ends away from its right one and has its middle on the
     column's; the column is that of the page's lines of prose around it, or of the book's on pages of the
@@ -496,7 +497,8 @@ def _mark_centred(blocks: list[Block], page_dicts) -> None:
         side[pno % 2] += lines
     for b in blocks:
         for p in b.parts:
-            if p.boxes and _centred(p, prose.get(p.page, []), side[p.page % 2]):
+            if p.boxes and (_centred(p, prose.get(p.page, []), side[p.page % 2])
+                            or (p.page in listed and _centred_over_entries(p, page_dicts[p.page - 1]))):
                 p.centred, p.indent = True, 0.0
 
 
@@ -520,6 +522,23 @@ def _centred(part: Part, page_lines, book_lines) -> bool:
     if sum(abs(a - x0) < 1 for a, _ in around) >= 2:  # it starts where the column's paragraphs are indented
         return False
     return x0 > left + size and x1 < right - size and abs(middle - (left + right) / 2) < COLUMN_MIDDLE * size
+
+
+def _centred_over_entries(part: Part, content) -> bool:
+    """The same on a page of contents, which has no prose to tell its column: a line whose middle is that of the
+    page or of its lines together, and that starts well inside them, where no other line does."""
+    if part.leader or part.limit is not None:
+        return False
+    x0, x1, size = min(b[0] for b in part.boxes), max(b[2] for b in part.boxes), part.size
+    lines = [(l["bbox"][0], l["bbox"][2]) for b in content["blocks"] for l in b.get("lines", [])
+             if any(s["text"].strip() for s in l["spans"]) and not (l["bbox"][0] < x1 and l["bbox"][2] > x0
+             and any(abs(l["bbox"][1] - box[1]) < 2 for box in part.boxes))]
+    if len(lines) < SAME_MIDDLE_LINES or sum(abs(a - x0) < 2 for a, _ in lines) >= 2:
+        return False
+    left, right, middle = min(a for a, _ in lines), max(z for _, z in lines), (x0 + x1) / 2
+    middles = ((left + right) / 2, content["width"] / 2)
+    return (x0 > left + 2 * size and x1 < right - 2 * size
+            and any(abs(middle - m) < COLUMN_MIDDLE * size for m in middles))
 
 
 HEADING_MEASURE = 0.8  # a line narrower than this share of the page's usual line is short
@@ -711,8 +730,9 @@ def _rows(lines: list[dict]) -> list[dict]:
     return rows
 
 
-def _cells(row: dict) -> list[dict]:
-    """Split a row at wide gaps into cells; a row without such gaps is one cell."""
+def _cells(row: dict, columns=()) -> list[dict]:
+    """Split a row at wide gaps into cells; a row without such gaps is one cell. A narrower gap is enough where one
+    of the page's ``columns`` starts."""
     spans = row["spans"]
     runs = [[spans[0]]]
     for s in spans[1:]:
@@ -723,7 +743,8 @@ def _cells(row: dict) -> list[dict]:
         sentence_goes_on = last["text"].rstrip()[-1:] in ",;:" or s["text"].lstrip()[:1].islower()
         # A number set apart from words is a cell of its own ("Units.   1.258   1.397").
         number_edge = bool(NO_WORDS.match(_span_text(runs[-1]).strip())) != bool(NO_WORDS.match(s["text"].strip()))
-        if not bullet and (gap > LABEL_GAP * last["size"]
+        at_column = gap > STYLE_GAP * last["size"] and any(abs(_ink_rect(s).x0 - x) < 1.5 for x in columns)
+        if last.get("leader") or at_column or not bullet and (gap > LABEL_GAP * last["size"]
                            or (gap > STYLE_GAP * last["size"] and (number_edge or _looks(s) != _looks(last))
                                and not sentence_goes_on)):
             runs.append([])
@@ -731,11 +752,12 @@ def _cells(row: dict) -> list[dict]:
     if len(runs) == 1:
         return [row]
     cells = []
-    for run in runs:
+    for run, after in zip(runs, [*runs[1:], None]):
         bbox = _ink_rect(run[0])
         for s in run[1:]:
             bbox |= _ink_rect(s)
-        cells.append({"text": _span_text(run), "bbox": tuple(bbox), "spans": run})
+        cells.append({"text": _span_text(run), "bbox": tuple(bbox), "spans": run,
+                      "limit": _ink_rect(after[0]).x0 if after else None})
     return cells
 
 
@@ -802,6 +824,31 @@ def _cell_segments(rows: list[list[dict]], page_cells: list[dict] | None = None)
             segments.append([cell])
             columns.append((cell["bbox"][0], segments[-1]))
         columns.sort(key=lambda c: c[0])
+    return segments
+
+
+def _entry_segments(rows: list[list[dict]], page_lines: list[tuple]) -> list[list[dict]]:
+    """The rows of a table of contents or an index: every cell is a text of its own, and a title that did not fit
+    on its line takes the cell below it. Only the last cell of the row above can be such a title: one with a page
+    number after it is whole."""
+    segments, above = [], []
+    for cells in rows:
+        row = []
+        for i, cell in enumerate(cells):
+            seg = above[-1] if above else None
+            x0 = cell["bbox"][0]
+            if (seg is not None and not NO_WORDS.match(cell["text"].strip())
+                    and not NO_WORDS.match(seg[-1]["text"].strip())
+                    and (abs(seg[0]["bbox"][0] - x0) < 3 or (i == 0 and len(above) == 1))
+                    and contents.goes_on(seg[-1], cell, contents.column_edge(page_lines, seg[0]["bbox"][0]))
+                    and (i > 0 or not contents.has_label(cell, page_lines))):
+                seg.append(cell)
+                row.append(seg)
+                above = []
+                continue
+            segments.append([cell])
+            row.append(segments[-1])
+        above = row
     return segments
 
 
@@ -930,13 +977,16 @@ def _even_sizes(spans: list[dict]) -> None:
 
 
 def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset(),
-                words: Counter | None = None, chessbase=()):
+                words: Counter | None = None, chessbase=(), listed=frozenset()):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
         page_cells = None
         measure = None
         dots = drawn_dots(page)
+        page_chars = cache(partial(contents.page_chars, page))
+        page_lines = contents.line_boxes(content) if pno in listed else []
+        columns = contents.column_starts(page_lines)
         for b in content["blocks"]:
             if b["type"] == 1:
                 x0, y0, x1, y1 = b["bbox"]
@@ -958,6 +1008,9 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                     _even_sizes(line_spans)
                 lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
                               "spans": [s for s in line_spans if s["text"].strip()]})
+            if pno in listed:
+                contents.split_leaders(lines, page_chars)
+            lines = [l for l in lines if l["spans"]] or lines
             spans = [s for l in lines for s in l["spans"]]
             if not spans:
                 continue
@@ -994,9 +1047,12 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 yield {**base, "text": text, "keep": [], "marker": "", "mark": False,
                        "formula": not mono and not base["figure"], "size": part.size, "part": part}
                 continue
-            cells = [_cells(r) for r in rows]
+            cells = [_cells(r, columns) for r in rows]
             cells = [[r] if _justified_words(c, r, rows, cells) else c for c, r in zip(cells, rows)]
-            if any(len(c) > 1 for c in cells):
+            if pno in listed and not contents.is_prose(rows, contents.column_edge(page_lines,
+                                                                                      rows[0]["bbox"][0])):
+                segments = [("", seg) for seg in _entry_segments(cells, page_lines)]
+            elif any(len(c) > 1 for c in cells):
                 if page_cells is None:
                     page_cells = _page_cells(content)
                 segments = [("", seg) for seg in _cell_segments(cells, page_cells)]
@@ -1024,6 +1080,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 part.indent = round(max(0.0, seg[0]["bbox"][0] - min(l["bbox"][0] for l in seg)), 2)
                 part.marker_in_box = not seg[0].get("own_marker")
                 part.boxes = [tuple(round(v, 2) for v in _line_box(l)) for l in seg if l["spans"]]
+                part.leader = seg[-1]["spans"][-1].get("leader")
+                part.limit = seg[0].get("limit") if len(seg) == 1 else None
                 part.ascent = round(seg_spans[0]["origin"][1] - rect.y0, 2)
                 if len(seg) >= 3:
                     rights = [l["bbox"][2] for l in seg[:-1]]
@@ -1122,13 +1180,13 @@ def _continues(prev: Block, cur: Block, scans=frozenset()) -> bool:
             and (a.serif, a.bold, a.italic) == (b.serif, b.bold, b.italic))
 
 
-def _absorb_fragments(blocks: list[Block]):
+def _absorb_fragments(blocks: list[Block], listed=frozenset()):
     """Short text pieces within a line's height above or below a formula (numerators, denominators,
     labels of a fraction) are part of that formula and must not be translated on their own."""
     for _ in range(2):  # a second pass catches stacked fractions
         # A lone glyph (a dingbat beside a game's heading) is no fraction to have numerators.
         formulas = [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks
-                    if b.kind == "formula" and b.parts and len(b.text.strip()) > 1]
+                    if b.kind == "formula" and b.parts and len(b.text.strip()) > 1 and b.page not in listed]
         for b in blocks:
             if b.kind not in ("paragraph", "heading") or not b.parts or len(b.text) > FRAGMENT_MAX_CHARS:
                 continue
@@ -1388,13 +1446,18 @@ def extract(path, picture_text: bool = True) -> Book:
                  for l in b.get("lines", []) for s in l["spans"]]
     figurines = chessfonts.lone_piece_fonts(all_spans)
     chessbase = chessfonts.chessbase_fonts(all_spans)
-    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
-    symbolic = {f for f in symbolic_fonts(all_spans)
-                if not chessfonts.is_figurine_font(f)} - {_base_name(f) for f in chessbase}
     scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
+    listed = contents.contents_pages(page_dicts) - scans
+    letters = [pair for pno, d in enumerate(page_dicts, start=1) for pair in contents.spans_of(d, dots=pno not in listed)]
+    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
+    symbolic = {f for f in symbolic_fonts(letters)
+                if not chessfonts.is_figurine_font(f)} - {_base_name(f) for f in chessbase}
     shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
     words = book_words(page_dicts)
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase))
+    for pno in listed:
+        contents.trim_tall_lines(page_dicts[pno - 1])
+        contents.drop_tabs(page_dicts[pno - 1], contents.page_chars(doc[pno - 1]))
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase, listed))
     furniture = _furniture_keys(raw, len(doc))
     offsets = _page_offsets(raw, len(doc))
     # Running headers are translated in place; bare page numbers are dropped.
@@ -1438,12 +1501,12 @@ def extract(path, picture_text: bool = True) -> Book:
             kind, level = "paragraph", 0
         blocks.append(Block(id=f"b{n:05d}", kind=kind, text=r["text"], page=r["page"], level=level,
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
-    _absorb_fragments(blocks)
+    _absorb_fragments(blocks, listed)
     blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
     blocks = _ocr_paragraphs(blocks, scans, words)
     blocks = _merge(blocks, words, scans)
     _join_drop_caps(blocks, words)
-    _mark_centred(blocks, page_dicts)
+    _mark_centred(blocks, page_dicts, listed)
     blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
     blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})
@@ -1453,7 +1516,7 @@ def extract(path, picture_text: bool = True) -> Book:
         blocks = picturetext.find(doc, blocks)
 
     title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
-    book = Book(source=str(path), title=title, blocks=blocks, scanned_pages=scans)
+    book = Book(source=str(path), title=title, blocks=blocks, scanned_pages=scans, contents_pages=listed)
     meta = doc.metadata or {}
     ocr = chessfonts.ocr_layer({_base_name(f) for f, _ in all_spans},
                                " ".join(filter(None, (meta.get("producer"), meta.get("creator")))))

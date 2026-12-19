@@ -3,6 +3,8 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
+from .contents import Leader
+
 TRANSLATABLE = {"heading", "paragraph", "item", "header", "picture"}
 ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram", "picture"}  # running headers, figure text, page
 # references, boards set in a chess diagram font (as text they are rows of glyphs) and text read inside a picture
@@ -11,7 +13,7 @@ ONLY_IN_PAGE_LAYOUT = {"header", "figure", "mark", "diagram", "picture"}  # runn
 
 # "Answer: Capture.", "8: 10.Nc3 and 11.Bf4 were calm…": a short label that opens a text. It is translated on
 # its own (the model drops it) and keeps its own style when it is written back.
-LABEL = re.compile(r"^(?:\d{1,3}|[^\W\d_][\w’'-]*(?: [^\W\d_][\w’'-]*)?):\s+(?=\S)")
+LABEL = re.compile(r"^(?:\d{1,3}|[^\W\d_][\w’'-]*(?: (?:[^\W\d_][\w’'-]*|\d{1,3}))?):\s+(?=\S)")
 
 
 def text_hash(text: str) -> str:
@@ -41,6 +43,8 @@ class Part:
     # plain background around them, which the translation may take.
     fill: int | None = None
     room: tuple | None = None
+    leader: Leader | None = None  # the row of dots from the text to its page number (see ``contents``)
+    limit: float | None = None  # where the next cell of its row starts: the translation ends before it
 
 
 @dataclass
@@ -77,6 +81,7 @@ class Book:
     warnings: list[str] = field(default_factory=list)  # things the reader should know before translating
     # Pages that are a scan with an invisible OCR text layer: never rewritten in place (see ``scanned``).
     scanned_pages: set[int] = field(default_factory=set)
+    contents_pages: set[int] = field(default_factory=set)  # tables of contents and indexes (see ``contents``)
 
     @property
     def scanned(self) -> bool:
