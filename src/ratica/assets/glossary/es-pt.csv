@@ -21,7 +21,7 @@ rayos X,raio X
 ataque a la descubierta,ataque descoberto
 jaque a la descubierta,xeque descoberto
 jaque doble,xeque duplo
-"jaque perpetuo, jaque continuo","xeque perpétuo (never ""xeque contínuo"")"
+"jaque perpetuo, jaque continuo, perpetuo","xeque perpétuo (never ""xeque contínuo"")"
 batería,bateria
 desviación,desvio
 atracción,atração
@@ -43,8 +43,8 @@ columna,coluna
 columna abierta,coluna aberta
 columna semiabierta,coluna semiaberta
 fila (horizontal),fileira
-flanco de rey,ala do rei
-flanco de dama,ala da dama
+"flanco de rey, flanco del rey",ala do rei
+"flanco de dama, flanco de la dama",ala da dama
 enrocar,rocar
 enroque,roque
 al paso,en passant
@@ -65,8 +65,8 @@ iniciativa,iniciativa
 error grave,erro grave
 tablas,empate
 hacer tablas,empatar
-jugada,"lance (never ""jogada"" or ""movimento"")"
-abandonar,abandonar
+jugada,"lance (masculine: pocas jugadas = poucos lances; never ""jogada"" or ""movimento"")"
+"abandonar, rendirse (se rinde, se rindieron)","abandonar (abandona, abandonaram; never ""se render"", ""desistir"")"
 contrajuego,contrajogo
 y ganan (tras una línea de jugadas: 3.Db3 y ganan),e ganha
 y tablas (fin de una línea),e empate
@@ -126,7 +126,7 @@ jugada tranquila,lance tranquilo
 ganadora (posición ganadora),"ganhadora, ganha (posição ganha; never ""vencedora"")"
 ronda (de un torneo),rodada
 Olimpiada (de ajedrez),"Olimpíada (never ""Campeonato Mundial"")"
-ajedrecista,"enxadrista (never ""xadrezista"")"
+"ajedrecista, ajedrecístico","enxadrista, enxadrístico (never ""xadrezista"", ""xadrezístico"")"
 abandonó,abandonou
 transpone,transpõe
 equipo (de ajedrez),"equipe (never ""time"" or ""equipa"")"
@@ -136,3 +136,29 @@ Cto (abreviatura de Campeonato),Campeonato
 cambio (de piezas),"troca (never ""mudança"")"
 por supuesto,"é claro, naturalmente"
 "Elo, ranking (de un jugador)","rating (never ""classificação"")"
+"tú, te, -te (al lector)","você (Brazilian Portuguese; never ""tu"", ""-te"", ""o teu"")"
+variante del cambio (Francesa del cambio),variante da troca (Francesa da troca)
+"enroque corto, enroque largo","roque pequeno, roque grande (never ""roque curto"", ""roque longo"")"
+"declinado, aceptado (en aperturas)","Recusado, Aceito (Gambito da Dama Recusado)"
+Ataque Indio de Rey,"Ataque Índio do Rei (not ""Defesa"")"
+Gambito Elefante,Gambito Elefante
+Apertura Orangután (Orangután),Abertura Orangotango (Orangotango)
+"estructura erizo, el erizo","estrutura Ouriço, o Ouriço"
+aperturas de flanco,"aberturas de flanco (never ""aberturas da ala"")"
+el punto h7 (una casilla),"a casa h7 (never ""o ponto"")"
+"diagonal blanca, diagonal negra","diagonal de casas claras, de casas escuras"
+alfiles de distinto color,"bispos de cores opostas (never ""par de bispos"")"
+"última fila, primera fila","última fileira, primeira fileira"
+"peón torre rey, peón torre dama","peão da torre do rei, peão da torre da dama"
+encerrar (al alfil),"encerrar (never ""cercar"")"
+entregar (una pieza: sacrificarla),"sacrificar, entregar"
+trebejos,peças
+la jugada del texto,"o lance do texto (never ""lance de texto"")"
+"planteamiento, planteo","esquema, abordagem"
+"Blancas:, Negras: (cabecera de partida)","Brancas:, Pretas: (without article)"
+op (en una línea de torneo: Virginia op 1997),Aberto (Virginia Aberto 1997)
+cuartos de final,quartas de final
+"entrenamiento, entrenar","treinamento, treinar (never ""treino"")"
+descargar (un archivo),"baixar (never ""descarregar"")"
+deportista,"atleta (never ""desportista"")"
+"lograr, aportar, plantear, en cambio, multitud de","conseguir, trazer, propor, por outro lado, uma infinidade de"
