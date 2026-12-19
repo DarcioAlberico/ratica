@@ -313,6 +313,28 @@ def test_chess_merida_in_the_text_of_a_russian_book_is_read_as_figurines():
     assert "".join(s["text"] for s in chessfonts.decode_line(line)) == "17. ♘e1 ♖ae8 ♕h5 ♗c4 ♔g7"
 
 
+@pytest.mark.parametrize("font, parts, expected", [
+    # A queen and a rook in "Two Rooks Save the Day" (2026), which came out "1.Ixa7+! Kxa7 2.Ga2+".
+    ("ISChess", ["1.", "I", "xa7+! ", "K", "xa7 2.", "G", "a2+"], "1.♕xa7+! ♔xa7 2.♖a2+"),
+    ("ISChess", ["6.", "E", "b5 ", "C", "gf6"], "6.♗b5 ♘gf6"),
+    ("ISChess", ["38. ", "K", "е3 ", "C", ":a4"], "38. ♔e3 ♘:a4"),  # the file in Cyrillic, a capture with ":"
+    ("Chess Alpha", ["16.f3 ", "h", "d7 17.", "b", "d2 ", "r", "ab1"], "16.f3 ♘d7 17.♗d2 ♖ab1"),
+    # Black's pieces are the small letters: "135. Rd8 rd8 Rd8" came out "135. Td8 Td8".
+    ("ABCDEF+DiagramTTFritz", ["135. ", "R", "d8 ", "r", "d8 ", "R", "d8"], "135. ♖d8 ♜d8 ♖d8"),
+    ("DiagramTTFritz", ["198. ", "P", "g5 ", "q", "g5 ", "L", "g5"], "198. ♙g5 ♛g5 ♗g5"),
+    ("DiagramTTFritz", ["the bishop is ", "L", ", the pawn "], "the bishop is L, the pawn "),  # the key of letters
+])
+def test_the_pieces_a_board_font_sets_in_the_text_are_read_as_figurines(font, parts, expected):
+    line = [_span(font if len(p.strip()) == 1 else "TimesNewRoman", p) for p in parts]
+    assert "".join(s["text"] for s in chessfonts.decode_line(line)) == expected
+
+
+def test_a_row_of_a_board_in_those_fonts_stays_a_board():
+    for font in ("ISChess", "Chess Alpha", "DiagramTTFritz"):
+        board = [_span(font, "K"), _span(font, "a1"), _span(font, "rhbqkbhr")]
+        assert chessfonts.decode_line(board) == board
+
+
 def test_a_line_of_a_merida_board_is_not_read_as_figurines():
     board = [_span("Chess-Merida-Regular", "!\"\"\"\"\"\"\"\"#"), _span("Chess-Merida-Regular", " ")]
     assert chessfonts.decode_line(board) == board

@@ -216,6 +216,33 @@ def decode_span(span: dict, figurines=(), chessbase=()) -> dict:
 # another font, is read this way.
 MERIDA_INLINE = {"\x02": "♘", "\x03": "♗", "\x04": "♕", "!": "♔", " ": "♖"}
 _MERIDA_INLINE_SPAN = re.compile(r"^[\x02\x03\x04! ]+$")
+# Board fonts that a book also sets in its text, for the pieces of the moves, read from the printed glyphs. Their
+# letters went out as they came: the queen, rook and bishop of the ISChess books were "I", "G" and "E" ("1.Ixa7+!",
+# "2.Ga2+") in every language, and the black pieces of DiagramTTFritz, which are small letters, made no move for the
+# model, which dropped them ("135. Rd8 rd8 Rd8" came out "135. Td8 Td8").
+# - ISChess (Russian publishers, 2026): its own letters, one colour.
+# - Chess Alpha in Shereshevsky's Persian "Studying the Chess Classics": small letters, "h" the knight.
+# - DiagramTTFritz (ChessBase): "L" the bishop; capitals are White's pieces, small letters Black's.
+INLINE_PIECES = {
+    "ischess": dict(zip("KIGEC", "♔♕♖♗♘")),
+    "chessalpha": dict(zip("kqrbh", "♔♕♖♗♘")),
+    "diagramttfritz": dict(zip("KQRLNPkqrlnp", "♔♕♖♗♘♙♚♛♜♝♞♟")),
+}
+# The same fonts draw the boards: a letter is a piece of a move only right before a square set in a text font (its file
+# may be typed in Cyrillic: "K" and "е3").
+_SQUARE_NEXT = re.compile(r"[a-hасе]?[1-8]?[x:×х]?[a-hасе][1-8]")
+
+
+def _inline_piece(span: dict, after: dict | None) -> str | None:
+    """The piece a span of a board font sets in a move of the text, its spaces kept; None for anything else."""
+    table = INLINE_PIECES.get(_key(span["font"]))
+    text = span["text"]
+    if (table is None or text.strip() not in table or text[-1:].isspace() or after is None
+            or is_diagram_font(after["font"]) or not _SQUARE_NEXT.match(after["text"])):
+        return None
+    return text.replace(text.strip(), table[text.strip()])
+
+
 # Russian books type some squares with the Cyrillic letters that look like a, c and e ("1. е4 с5 21. а3"): one
 # move in twenty in the Fischer book. Next to a rank and outside a word they are the file letters.
 _CYRILLIC_FILES = str.maketrans("асех", "acex")  # and х, the Cyrillic kha, for the x of a capture ("♘хе7")
@@ -245,13 +272,17 @@ def latin_squares(text: str) -> str:
 
 def decode_line(spans: list[dict], figurines=(), chessbase=()) -> list[dict]:
     """The spans of one line, decoded (``decode_span``), with Chess Merida's figurines read where it sets them in
-    the text (``MERIDA_INLINE``) and the squares typed in Cyrillic letters in Latin ones."""
+    the text (``MERIDA_INLINE``), the pieces other board fonts set there (``INLINE_PIECES``) and the squares typed
+    in Cyrillic letters in Latin ones."""
     spans = [decode_span(s, figurines, chessbase) for s in spans]
     text_fonts = {s["font"] for s in spans if not is_diagram_font(s["font"]) and s["text"].strip()}
     out = []
-    for s in spans:
-        if (text_fonts and "merida" in _key(s["font"]) and is_diagram_font(s["font"])
-                and _MERIDA_INLINE_SPAN.match(s["text"])):
+    for s, after in zip(spans, [*spans[1:], None]):
+        piece = _inline_piece(s, after)
+        if piece:
+            s = {**s, "text": piece}
+        elif (text_fonts and "merida" in _key(s["font"]) and is_diagram_font(s["font"])
+              and _MERIDA_INLINE_SPAN.match(s["text"])):
             s = {**s, "text": "".join(MERIDA_INLINE[c] for c in s["text"])}
         elif not is_diagram_font(s["font"]):
             text = latin_squares(s["text"])
