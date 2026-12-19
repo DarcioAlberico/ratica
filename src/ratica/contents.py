@@ -15,8 +15,8 @@ from statistics import median
 _DOT = "[.·․‧…]"
 LEADER = re.compile(rf"(?<!\.)(?:\.\.\.\s+(?=\.{{4}}))?(?!\.\.\.\s+\.{{4}})"
                     rf"(?P<dots>{_DOT}(?:\s{{0,3}}{_DOT}){{4,}}|{_DOT}(?:\s{{1,3}}{_DOT})+|…(?:\s?…)+)")
-# What may follow the dots on the line: a page number, or pages ("12", "xiv", "A-3", "7, 9-12").
-PAGES = re.compile(r"^\s*(?:[A-Z]-)?(?:\d{1,4}|[ivxlc]{1,7})(?:\s*[-–,]\s*\d{1,4})*\s*$", re.I)
+# What may follow the dots on the line: a page number, or pages ("12", "xiv", "A-3", "7, 9-12", "1 1 9", "26 1").
+PAGES = re.compile(r"^\s*(?:[A-Z]-)?(?:\d{1,4}|\d{1,2}(?:\s\d{1,2}){1,2}|[ivxlc]{1,7})(?:\s*[-–,]\s*\d{1,4})*\s*$", re.I)
 TITLE = re.compile(r"""^\W*(?:(?:table\ of\ )?contents?(?:\ in\ brief)?|(?:\w+\ )?ind(?:ex|exes|ices)(?:\ of\ .{3,40})?
                        |índice(?:\s.{3,40})?|[íi]ndice(?:\s.{3,40})?|sum[áa]rio|contenidos?|conteúdo|tabla\ de\ contenidos?
                        |inhalt(?:sverzeichnis|sübersicht)?|(?:\w+)?(?:register|verzeichnis)|inhoud(?:sopgave)?
@@ -28,10 +28,18 @@ TITLE_AT = 0.45  # the title stands in this share of the page from its top
 LEADER_ROWS = 4  # rows of dots that make a page one of contents, whatever its title
 NUMBERED_ROWS = 6  # the page after one of contents goes on with it when it has this many rows with a page number …
 NUMBERED_SHARE = 0.35  # … and they are this share of its rows
+PROSE_SHARE = 0.2  # rows that start in lower case: the contents of a magazine, with a text under each title
+SHORT_TEXT = 5  # rows: as few may be two entries that each take two
 _LETTER = re.compile(r"[^\W\d_]")
 _JOINERS = re.compile("[\u200b\u2060\ufeff]")  # take no room; Calibre sets one before each page number
 _CONTROLS = "".join(map(chr, range(32)))
+_NO_LETTER = re.compile("[\x00-\x1f\x7f-\x9f]")
+UNREADABLE = 0.3  # a line with this share of characters the PDF gives no letter for cannot be read nor written again
 _HYPHEN = re.compile(r"(?<=[^\W\d_])\x02(?=[^\W\d_])")  # InDesign's hyphen, when its font has no name for it
+_ENDS_IN_ECO = re.compile(r"\[[A-E]\d\d\]\s*$")  # "Siwiec,A - Krolik,W [B00]"
+_NUMBERED_ENTRY = re.compile(r"^(?:\(\d{1,3}\)|\d{1,3}[.):]?\s|[^\W\d_]+\s#?\d{1,3}:)")  # "(3) …", "7) …", "Game #4: …"
+_MID_PHRASE = re.compile(r"(?:[,&–-]|\b(?:of|the|and|an?|in|on|to|for|with|by|from|or|de|la|el|los|las|del|y|en|con|por|para"
+                         r"|der|die|das|und|von|mit|et|le|les|du|des|il|di|и|в|с|на))\s*$", re.I)
 _ENDS_IN_PAGES = re.compile(r"(?:^|[\s.…,])\d{1,4}\s*$")
 
 
@@ -79,6 +87,9 @@ def trim_tall_lines(content) -> None:
     worth: the boxes of neighbouring entries lay over each other, and so none of them could be rewritten."""
     for b in content["blocks"]:
         for l in b.get("lines", []):
+            text = "".join(s["text"] for s in l["spans"])
+            if len(_NO_LETTER.findall(text)) > UNREADABLE * len(text):
+                continue  # what is erased with its neighbours could not be put back: they stay as they are
             for s in l["spans"]:
                 x0, y0, x1, y1 = s["bbox"]
                 if y1 - y0 > TALL * s["size"]:
@@ -107,12 +118,15 @@ def _placed(chars: list[tuple]) -> list[tuple]:
 
 def drop_tabs(content, chars: list) -> None:
     """Take the tabs before the page numbers out of the page's lines (in place). Some PDFs map them to a control
-    character ("Preface\\x08"), which passes for a symbol nothing is known of, and the entry for a formula."""
+    character ("Preface\\x08"), which passes for a symbol nothing is known of, and the entry for a formula.
+    The blanks that indent an entry go too: how wide they are is only known from its letters."""
     for b in content["blocks"]:
         for l in b.get("lines", []):
-            for s in l["spans"]:
+            for i, s in enumerate(l["spans"]):
                 text = _HYPHEN.sub("-", s["text"])
                 kept = text.strip(_CONTROLS)
+                if not any(p["text"].strip() for p in l["spans"][:i]):
+                    kept = kept.lstrip()
                 if kept != text:
                     x0, y0, x1, y1 = s["bbox"]
                     ink = [c for c in chars if c[0] not in _CONTROLS and not c[0].isspace()
@@ -166,13 +180,15 @@ def split_leaders(lines: list[dict], chars) -> None:
     for leader, before, line in found:
         title = before or _left_of(lines, line, leader)
         if title and any(c.isalnum() for s in title for c in s["text"]):
+            if leader.size < 0.5 * title[-1]["size"]:  # a font scaled elsewhere: dots of "2 pt" as large as the rest
+                leader.size = title[-1]["size"]
             title[-1]["leader"] = leader
 
 
 def _left_of(lines: list[dict], line: dict, leader: Leader) -> list[dict]:
     """The spans of the line that ends left of the dots, when the PDF stores them apart from their title."""
     beside = [l for l in lines if l is not line and l["spans"] and abs(l["spans"][-1]["origin"][1] - leader.baseline) < 2
-              and l["spans"][-1]["bbox"][2] <= leader.x0 + 2]
+              and l["spans"][-1]["bbox"][2] <= leader.x0 + 4]
     return max(beside, key=lambda l: l["bbox"][2])["spans"] if beside else []
 
 
@@ -264,13 +280,33 @@ def has_label(row: dict, boxes: list[tuple]) -> bool:
                and min(y1, b[3]) - max(y0, b[1]) > 0.5 * (y1 - y0) for b in boxes)
 
 
-def goes_on(prev: dict, row: dict, edge: float) -> bool:
+def entry_gap(content) -> float | None:
+    """The room between two entries of a list without page numbers ("Contents" of an e-book, a link a line), where
+    a title that ends near the edge may be whole; None for a page whose entries end in their page number."""
+    rows = [_JOINERS.sub("", t) for _, t in _row_texts(content)]
+    if (sum(bool(_ENDS_IN_PAGES.search(t)) for t in rows) >= NUMBERED_SHARE * len(rows)
+            or sum(t[:1].islower() for t in rows) >= PROSE_SHARE * len(rows)):
+        return None
+    lines = line_boxes(content)
+    below = [[b[1] for b in lines if abs(a[0] - b[0]) <= COLUMN_REACH and b[1] > a[1] + 1] for a in lines]
+    gaps = sorted(min(tops) - a[3] for a, tops in zip(lines, below) if tops)
+    return gaps[int(0.75 * len(gaps))] if gaps else None
+
+
+def goes_on(prev: dict, row: dict, edge: float, gap: float | None = None) -> bool:
     """True when ``row`` is the rest of the title on the row above: that title has no page number yet, and either
-    this row starts in lower case or its first word did not fit up there."""
+    this row starts in lower case or its first word did not fit up there. In a list without page numbers (``gap``,
+    see ``entry_gap``) the two must also stand closer than its entries do, or the title above end in mid-phrase."""
     last, first = prev["spans"][-1], row["spans"][0]
-    if last.get("leader") or _ENDS_IN_PAGES.search(prev["text"]):
+    if last.get("leader") or _ENDS_IN_PAGES.search(prev["text"]) or _ENDS_IN_ECO.search(prev["text"]):
         return False
     text = row["text"].strip()
+    if _ENDS_IN_ECO.fullmatch(text):
+        return True
+    if gap is not None and (_NUMBERED_ENTRY.match(text) or not (
+            text.lstrip("([“\"")[:1].islower() or _MID_PHRASE.search(prev["text"])
+            or row["bbox"][1] - prev["bbox"][3] < gap - 0.15 * first["size"])):
+        return False
     if (last["font"], round(last["size"], 1)) != (first["font"], round(first["size"], 1)):
         return False
     if text[:1].islower() and not re.match(r"^[a-z]?\d*[).]", text):
@@ -278,9 +314,12 @@ def goes_on(prev: dict, row: dict, edge: float) -> bool:
     return prev["bbox"][2] + (len(text.split()[0]) if text else 0) * 0.5 * first["size"] > edge + 1
 
 
-def is_prose(rows: list[dict], edge: float) -> bool:
+def is_prose(rows: list[dict], edge: float, gap: float | None = None) -> bool:
     """A paragraph on a page of contents (an editorial beside it): nearly all its lines run to the edge."""
     if len(rows) < 3 or any("leader" in s for r in rows for s in r["spans"]):
         return False
-    return sum(goes_on(a, b, edge) for a, b in zip(rows, rows[1:])) >= 0.6 * (len(rows) - 1)
+    if len(rows) <= SHORT_TEXT and any(_ENDS_IN_PAGES.search(a["text"]) and b["text"].strip()[:1].isupper()
+                                       for a, b in zip(rows, rows[1:])):
+        return False  # two entries of two lines: "… Championship 2022", "Zilberstein – Lakdawala, …"
+    return sum(goes_on(a, b, edge, gap) for a, b in zip(rows, rows[1:])) >= 0.6 * (len(rows) - 1)
 

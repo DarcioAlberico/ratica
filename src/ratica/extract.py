@@ -827,7 +827,7 @@ def _cell_segments(rows: list[list[dict]], page_cells: list[dict] | None = None)
     return segments
 
 
-def _entry_segments(rows: list[list[dict]], page_lines: list[tuple]) -> list[list[dict]]:
+def _entry_segments(rows: list[list[dict]], page_lines: list[tuple], gap: float | None = None) -> list[list[dict]]:
     """The rows of a table of contents or an index: every cell is a text of its own, and a title that did not fit
     on its line takes the cell below it. Only the last cell of the row above can be such a title: one with a page
     number after it is whole."""
@@ -840,7 +840,7 @@ def _entry_segments(rows: list[list[dict]], page_lines: list[tuple]) -> list[lis
             if (seg is not None and not NO_WORDS.match(cell["text"].strip())
                     and not NO_WORDS.match(seg[-1]["text"].strip())
                     and (abs(seg[0]["bbox"][0] - x0) < 3 or (i == 0 and len(above) == 1))
-                    and contents.goes_on(seg[-1], cell, contents.column_edge(page_lines, seg[0]["bbox"][0]))
+                    and contents.goes_on(seg[-1], cell, contents.column_edge(page_lines, seg[0]["bbox"][0]), gap)
                     and (i > 0 or not contents.has_label(cell, page_lines))):
                 seg.append(cell)
                 row.append(seg)
@@ -987,6 +987,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
         page_chars = cache(partial(contents.page_chars, page))
         page_lines = contents.line_boxes(content) if pno in listed else []
         columns = contents.column_starts(page_lines)
+        entry_gap = contents.entry_gap(content) if pno in listed else None
         for b in content["blocks"]:
             if b["type"] == 1:
                 x0, y0, x1, y1 = b["bbox"]
@@ -1041,6 +1042,8 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
             rows = _rows(lines)
             fraction = len(rows) >= 3 and chars < FORMULA_MAX_CHARS and _has_fraction_bar(
                 sorted(rows, key=lambda r: r["bbox"][1]))
+            if pno in listed:  # "The Attack with Other 3rd Moves"
+                scripted = fraction = False
             if mono or base["figure"] or misencoded or math_chars >= FORMULA_SHARE * chars or scripted or fraction:
                 text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())
                 part = _style(spans, pno, b["bbox"], text, len(lines), shapes)
@@ -1049,9 +1052,9 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 continue
             cells = [_cells(r, columns) for r in rows]
             cells = [[r] if _justified_words(c, r, rows, cells) else c for c, r in zip(cells, rows)]
-            if pno in listed and not contents.is_prose(rows, contents.column_edge(page_lines,
-                                                                                      rows[0]["bbox"][0])):
-                segments = [("", seg) for seg in _entry_segments(cells, page_lines)]
+            if pno in listed and not contents.is_prose(rows, contents.column_edge(page_lines, rows[0]["bbox"][0]),
+                                                       entry_gap):
+                segments = [("", seg) for seg in _entry_segments(cells, page_lines, entry_gap)]
             elif any(len(c) > 1 for c in cells):
                 if page_cells is None:
                     page_cells = _page_cells(content)
@@ -1089,7 +1092,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 seg_misencoded = any(_font(s) in symbolic and not s.get("recognised") and MISENCODED_MATH.search(s["text"])
                                      for s in seg_spans)
                 # A short text with sub- or superscripts ("Power" + "dynamic") is part of an equation.
-                seg_scripted = _script_spans(seg) > 0 and len(text.split()) < PROSE_WORDS
+                seg_scripted = pno not in listed and _script_spans(seg) > 0 and len(text.split()) < PROSE_WORDS
                 yield {**base, "text": text, "marker": marker, "keep": [k for k in keep if k in text],
                        "formula": has_unmapped_chars(text) or seg_misencoded or seg_scripted, "mark": not marker and bool(NO_WORDS.match(text) or chessfonts.BOARD_AXIS.match(text)),
                        "size": part.size, "part": part}
