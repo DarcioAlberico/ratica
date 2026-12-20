@@ -13,7 +13,7 @@ import psutil
 import requests
 
 from . import lifeline
-from .queue import CUT_OFF, TextRefused
+from .queue import CUT_OFF, REFUSED, TextRefused
 
 LANGUAGES = {
     "en": "English", "tr": "Turkish", "az": "Azerbaijani", "de": "German", "fr": "French", "es": "Spanish",
@@ -256,6 +256,20 @@ def system_prompt(source: str, target: str) -> str:
             "as it is, including the tags. Do not translate it. " + chess).strip()
 
 
+# llama-server's answer to a text longer than a slot's context. Any other error stops the book: a text-only
+# refusal must not turn a misconfigured engine into a book left in the source language.
+TOO_LONG_FOR_CONTEXT = "exceed_context_size_error"
+
+
+def _error(r) -> dict:
+    """The ``error`` object of an error answer from llama-server, or {} when it has none."""
+    try:
+        error = r.json().get("error")
+    except ValueError:
+        return {}
+    return error if isinstance(error, dict) else {}
+
+
 def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
     """Return ``translate(text) -> str`` that calls the chat endpoint of a running llama-server."""
     prompt = system_prompt(source, target)
@@ -270,6 +284,8 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
             "temperature": 0, "max_tokens": limit,
             "chat_template_kwargs": {"enable_thinking": False},
         }, timeout=600)
+        if r.status_code == 400 and _error(r).get("type") == TOO_LONG_FOR_CONTEXT:
+            raise TextRefused(f"{REFUSED}: {_error(r).get('message', '')}")
         r.raise_for_status()
         choice = r.json()["choices"][0]
         if choice.get("finish_reason") == "length":  # cut at max_tokens or at the end of the slot's context

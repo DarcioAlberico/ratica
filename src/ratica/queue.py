@@ -238,6 +238,7 @@ LOST_KEPT = "the model changed or dropped what must stay as it is (moves, names,
 TOO_LONG = "the model answered or explained the text instead of translating it"
 LOST_PLACEHOLDERS = "the model dropped the placeholders of the moves on the second try"
 CUT_OFF = "the translation reached the engine's length limit and was cut off"
+REFUSED = "the engine refused the text"
 
 
 def _translate_one(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str]:
