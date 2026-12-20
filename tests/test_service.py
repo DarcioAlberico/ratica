@@ -88,3 +88,35 @@ def test_downloaded_files_can_be_measured_and_removed(tmp_path, monkeypatch):
     assert downloads_size() == 0
     assert not paths.config_path().exists()  # setup starts over next time
     assert (paths.logs_dir() / "hardware.json").exists()  # logs stay for bug reports
+
+
+def _scan(path):
+    """A book of one scanned page: a picture of text, with no text layer."""
+    import pymupdf
+    words = pymupdf.open()
+    words.new_page(width=300, height=200).insert_text((20, 100), "A page of a scanned book.", fontsize=16)
+    doc = pymupdf.open()
+    doc.new_page(width=300, height=200).insert_image(pymupdf.Rect(0, 0, 300, 200), pixmap=words[0].get_pixmap(dpi=150))
+    doc.save(path)
+    return path
+
+
+def test_pausing_while_the_scanned_pages_are_read_pauses_the_translation(tmp_path, monkeypatch):
+    """Paused while Tesseract read the pages, the book came out "done": a PDF without one translated word."""
+    from pathlib import Path
+
+    from ratica import service, textocr
+    paused = []
+
+    def read_until_paused(pdf, source=None, on_progress=None, should_stop=None, exe=None):
+        paused.append(True)  # the reader presses Pause while the pages are being read
+        assert should_stop()
+        return None  # what reading returns when it is told to stop
+
+    monkeypatch.setattr(textocr, "searchable", read_until_paused)
+    monkeypatch.setattr(textocr, "find_tesseract", lambda: Path("tesseract"))
+    monkeypatch.setattr(service, "make_translator", lambda *a: lambda text: text.upper())
+    pdf = _scan(tmp_path / "scan.pdf")
+    result = service.translate_pdf(pdf, "pt", server_url="http://x", should_stop=lambda: bool(paused))
+    assert paused and result["finished"] is False
+    assert result["pdf"] is None and not (tmp_path / "scan.pt.pdf").exists()
