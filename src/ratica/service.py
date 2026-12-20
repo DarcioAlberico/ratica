@@ -3,7 +3,10 @@
 ``prepare`` gets the machine ready (hardware probe, downloads, speed test) and saves the
 result; ``translate_pdf`` runs one book from start, or from where it paused, to PDF + EPUB.
 """
+import hashlib
+import itertools
 import json
+import os
 import shutil
 import time
 from dataclasses import asdict, dataclass, replace
@@ -135,10 +138,35 @@ def remove_downloads():
     paths.config_path().unlink(missing_ok=True)
 
 
+OWNER_FILE = "source.json"  # in a job's folder: the book it belongs to
+
+
+def _book_id(pdf: Path) -> dict:
+    return {"path": os.path.normcase(str(pdf.resolve())),
+            "sha1": hashlib.sha1(pdf.read_bytes()).hexdigest()}
+
+
 def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
-    d = out_dir / f"{pdf.stem}.{lang}.ratica"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """The folder of ``pdf``'s job in ``out_dir``: ``<name>.<lang>.ratica``, or ``<name> (2).<lang>.ratica`` and so
+    on when another book of that name has it (one output folder for books of many folders). A job belongs to the
+    book at the same path, or to the same file moved elsewhere; a folder saved before jobs knew their book is
+    taken as it is. The book's output files are named like its folder (see ``translate_pdf``)."""
+    pdf = Path(pdf)
+    me = None
+    for n in itertools.count(1):
+        d = Path(out_dir) / f"{pdf.stem if n == 1 else f'{pdf.stem} ({n})'}.{lang}.ratica"
+        record = d / OWNER_FILE
+        if not record.is_file():
+            me = me or _book_id(pdf)
+            d.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(me), encoding="utf-8")
+            return d
+        owner = json.loads(record.read_text(encoding="utf-8"))
+        if owner.get("path") == os.path.normcase(str(pdf.resolve())):
+            return d
+        me = me or _book_id(pdf)
+        if owner.get("sha1") == me["sha1"]:
+            return d
 
 
 def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None, source: str = "en",
@@ -165,6 +193,7 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     pdf = Path(pdf)
     out_dir = Path(out_dir) if out_dir else pdf.parent
     work = work_dir(pdf, out_dir, lang)
+    name = work.name.removesuffix(f".{lang}.ratica")  # the book's name, or "name (2)" beside another of that name
     text_pdf = textocr.readable(pdf, source, should_stop=should_stop) if ocr else pdf
     if ocr and should_stop and should_stop() and textocr.left_unread(pdf, text_pdf):  # paused while reading
         return {"finished": False, "pdf": None, "epub": None, "report": None, "pairs": None, "seconds": 0.0}
@@ -196,17 +225,17 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         translations = contract_all(localise_all(store.translations(), notation_style, source, lang), lang)
         first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
         book.title = translations.get(first_heading, book.title)
-        pdf_out = out_dir / f"{pdf.stem}.{lang}.pdf"
+        pdf_out = out_dir / f"{name}.{lang}.pdf"
         unplaced: dict[str, str] = {}
         if reflow_pdf or book.scanned:  # a scan's words are pixels: writing over them would leave them there
             result["pdf"] = write_pdf(book, translations, pdf_out, lang=lang, board=board)
         else:
             result["pdf"] = write_layout_pdf(book, translations, pdf_out, unplaced)
-        result["epub"] = write_epub(book, translations, out_dir / f"{pdf.stem}.{lang}.epub", lang=lang, board=board)
+        result["epub"] = write_epub(book, translations, out_dir / f"{name}.{lang}.epub", lang=lang, board=board)
         # The pairs for the PGN Tradutor Pro, its moves in each language's letters (see ``pairs``).
         result["pairs"] = translation_pairs.write_csv(
             translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang),
-            out_dir / f"{pdf.stem}.{lang}.csv", source, lang)
+            out_dir / f"{name}.{lang}.csv", source, lang)
         result["report"] = write_report(book, translations, store.statuses(), store.reasons(),
-                                        out_dir / f"{pdf.stem}.{lang}.review.html", lang, unplaced=unplaced)
+                                        out_dir / f"{name}.{lang}.review.html", lang, unplaced=unplaced)
     return result
