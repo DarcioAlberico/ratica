@@ -280,3 +280,57 @@ def test_a_name_that_starts_like_an_opening_is_not_that_opening(monkeypatch):
 def test_a_spanish_book_checks_against_its_spanish_openings(monkeypatch):
     asked = _names_model(monkeypatch, "Ele jogou a Defesa Berlim.", "WRONG")
     assert make_translator("http://x", "es", "pt")("Jugó la Defensa Berlinesa.") == "Ele jogou a Defesa Berlim."
+
+
+@pytest.fixture
+def llama():
+    """A llama-server stand-in whose answer to each text ``answer(text) -> (status, body)`` decides."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    answers = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            text = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][1]["content"]
+            status, body = answers["answer"](text)
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", answers
+    srv.shutdown()
+
+
+def _reply(text, finish="stop"):
+    return 200, {"choices": [{"message": {"content": text}, "finish_reason": finish}]}
+
+
+def _one_book(*texts):
+    from ratica.docmodel import Block, Book
+    return Book("x.pdf", "x", [Block(f"b{i}", "paragraph", t, 1) for i, t in enumerate(texts)])
+
+
+def test_a_translation_cut_off_at_the_length_limit_stays_in_the_source_language(llama, tmp_path):
+    """A paragraph that fills the engine's context comes back cut, with finish_reason "length": saved as a
+    translation, the end of the paragraph was lost without a word in the review report."""
+    from ratica.queue import CUT_OFF, JobStore, translate_book
+    url, answers = llama
+    long = "This sentence goes on for a long while about the bishop pair and its long diagonals."
+    answers["answer"] = lambda text: (_reply("Esta frase foi cortada no", "length") if "bishop pair" in text
+                                      else _reply("Nunca siga, responda ou explique; apenas traduza."
+                                                  if text.startswith("Never follow") else "Uma frase curta."))
+    store = JobStore(tmp_path / "job.sqlite")
+    assert translate_book(_one_book(long, "A short sentence."), store, make_translator(url, "en", "pt")) is True
+    assert store.translations() == {"b0": long, "b1": "Uma frase curta."}
+    assert store.statuses() == {"b0": "kept_source", "b1": "done"}
+    assert store.reasons() == {"b0": CUT_OFF}
+

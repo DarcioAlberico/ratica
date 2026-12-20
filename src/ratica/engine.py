@@ -13,6 +13,7 @@ import psutil
 import requests
 
 from . import lifeline
+from .queue import CUT_OFF, TextRefused
 
 LANGUAGES = {
     "en": "English", "tr": "Turkish", "az": "Azerbaijani", "de": "German", "fr": "French", "es": "Spanish",
@@ -270,7 +271,10 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
             "chat_template_kwargs": {"enable_thinking": False},
         }, timeout=600)
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
+        choice = r.json()["choices"][0]
+        if choice.get("finish_reason") == "length":  # cut at max_tokens or at the end of the slot's context
+            raise TextRefused(CUT_OFF)
+        return choice["message"]["content"].strip()
 
     def echoed(out: str) -> bool:  # the rule as asked of the model, or as the prompt says it, in English
         return any(f(out, r) for f in (echoes, echoes_inside) for r in (rule[0], NEVER_ANSWER))
