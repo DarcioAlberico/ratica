@@ -2,7 +2,8 @@
 
 Blocks are sent to the translator several at a time (``slots``). Identical source text is
 translated once. A translation that drops a protected span is retried once and otherwise
-replaced by the source text, so code and URLs are never corrupted.
+replaced by the source text, so code and URLs are never corrupted. So is a text the engine cannot translate
+(``TextRefused``); any other engine error stops the job, and it resumes where it stopped.
 """
 import re
 import sqlite3
@@ -88,6 +89,12 @@ class JobStore:
 
     def status(self, block_id: str) -> str:
         return self.db.execute("SELECT status FROM blocks WHERE id = ?", (block_id,)).fetchone()[0]
+
+
+class TextRefused(Exception):
+    """Raised by a translator for a text the engine cannot translate (its reason is the message): the text stays in
+    the source language, with the reason in the review report, and the book goes on. Any other error of the engine
+    stops the book."""
 
 
 MAX_GROWTH = 3  # a translation longer than 3x its source (+ slack) is an answer, not a translation
@@ -230,6 +237,7 @@ def page_contexts(book: Book) -> dict[int, str]:
 LOST_KEPT = "the model changed or dropped what must stay as it is (moves, names, code)"
 TOO_LONG = "the model answered or explained the text instead of translating it"
 LOST_PLACEHOLDERS = "the model dropped the placeholders of the moves on the second try"
+CUT_OFF = "the translation reached the engine's length limit and was cut off"
 
 
 def _translate_one(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str]:
@@ -301,11 +309,14 @@ def _translate(src: str, translate, keep_terms, context: str | None = None, *,
 
     why = ""
     for sent in dict.fromkeys((tagged, placeholders)):  # with nothing kept, a second try would be the first
-        reply = call(sent)
-        # It translated the page given as context ("Example"), or took the text for something put to it: in
-        # quotation marks it reads as a text to translate.
-        if not looks_like_translation(sent, reply) or _lost_question(src, reply, target):
-            reply = _unquote(src, call(f"“{sent}”"))
+        try:
+            reply = call(sent)
+            # It translated the page given as context ("Example"), or took the text for something put to it: in
+            # quotation marks it reads as a text to translate.
+            if not looks_like_translation(sent, reply) or _lost_question(src, reply, target):
+                reply = _unquote(src, call(f"“{sent}”"))
+        except TextRefused as e:
+            return src, "kept_source", str(e)
         out = _clean(src, reply)
         if sent is placeholders:
             out = fill_placeholders(out, spans)
