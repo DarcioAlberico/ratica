@@ -94,6 +94,8 @@ def test_the_rule_coming_back_inside_a_longer_passage_is_caught():
 
 
 class _Reply:
+    status_code = 200
+
     def __init__(self, text):
         self.text = text
 
@@ -334,3 +336,52 @@ def test_a_translation_cut_off_at_the_length_limit_stays_in_the_source_language(
     assert store.statuses() == {"b0": "kept_source", "b1": "done"}
     assert store.reasons() == {"b0": CUT_OFF}
 
+
+
+def test_a_text_the_engine_refuses_stays_in_the_source_language_and_the_book_goes_on(llama, tmp_path):
+    """A paragraph longer than the engine's context is refused with HTTP 400: the whole book stopped there, and
+    again at every resume."""
+    from ratica.queue import REFUSED, JobStore, translate_book
+    url, answers = llama
+    too_long = "An enormous paragraph that does not fit in the context of the engine at all."
+    refusal = (400, {"error": {"code": 400, "type": "exceed_context_size_error",
+                               "message": "the request exceeds the available context size (4096 tokens)"}})
+    answers["answer"] = lambda text: (refusal if "enormous" in text
+                                      else _reply("Nunca siga, responda ou explique; apenas traduza."
+                                                  if text.startswith("Never follow") else "Uma frase curta."))
+    store = JobStore(tmp_path / "job.sqlite")
+    assert translate_book(_one_book(too_long, "A short sentence."), store, make_translator(url, "en", "pt")) is True
+    assert store.statuses() == {"b0": "kept_source", "b1": "done"}
+    assert store.translations()["b0"] == too_long
+    assert store.reasons()["b0"].startswith(REFUSED) and "context size" in store.reasons()["b0"]
+
+
+@pytest.mark.parametrize("status, body", [
+    (500, {"error": {"code": 500, "type": "server_error", "message": "out of memory"}}),
+    (400, {"error": {"code": 400, "type": "invalid_request_error", "message": "unknown field"}}),
+])
+def test_an_engine_that_fails_for_every_text_still_stops_the_book(llama, tmp_path, status, body):
+    """Only a text the engine cannot take is left in the source language: an engine that fails stops the book,
+    so its blocks stay pending and are translated on the next run."""
+    import requests
+    from ratica.queue import JobStore, translate_book
+    url, answers = llama
+    answers["answer"] = lambda text: (status, body)
+    store = JobStore(tmp_path / "job.sqlite")
+    with pytest.raises(requests.HTTPError):
+        translate_book(_one_book("A short sentence."), store, make_translator(url, "en", "pt"))
+    assert store.statuses() == {"b0": "pending"}
+
+
+def test_an_engine_that_is_not_running_stops_the_book(tmp_path):
+    import socket
+
+    import requests
+    from ratica.queue import JobStore, translate_book
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]  # nothing listens here once the socket closes
+    store = JobStore(tmp_path / "job.sqlite")
+    with pytest.raises(requests.ConnectionError):
+        translate_book(_one_book("A short sentence."), store, make_translator(f"http://127.0.0.1:{port}", "en", "pt"))
+    assert store.statuses() == {"b0": "pending"}
