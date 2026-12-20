@@ -165,7 +165,10 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     pdf = Path(pdf)
     out_dir = Path(out_dir) if out_dir else pdf.parent
     work = work_dir(pdf, out_dir, lang)
-    book = extract(textocr.readable(pdf, source, should_stop=should_stop) if ocr else pdf)
+    text_pdf = textocr.readable(pdf, source, should_stop=should_stop) if ocr else pdf
+    if ocr and should_stop and should_stop() and textocr.left_unread(pdf, text_pdf):  # paused while reading
+        return {"finished": False, "pdf": None, "epub": None, "report": None, "pairs": None, "seconds": 0.0}
+    book = extract(text_pdf)
     if board is not None:
         diagram_ocr.read_book(book)
     store = JobStore(work / "job.sqlite")

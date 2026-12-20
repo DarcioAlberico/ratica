@@ -334,6 +334,16 @@ def pending(pdf) -> int:
         return len(unread_pages(doc))
 
 
+def left_unread(pdf, text_pdf) -> bool:
+    """True when ``readable`` gave back ``pdf`` itself although Tesseract could read some of its pages: it was
+    stopped before it had read them."""
+    pdf = Path(pdf)
+    if Path(text_pdf) != pdf or find_tesseract() is None:
+        return False
+    with pymupdf.open(pdf) as doc:
+        return bool(unread_pages(doc))
+
+
 def readable(pdf, source: str | None = None, on_progress=None, should_stop=None) -> Path:
     """The PDF to translate: the copy of ``pdf`` whose scanned pages Tesseract read (made now, or kept from
     before), or ``pdf`` itself when it has no such pages or Tesseract is not installed. A ``source`` language
