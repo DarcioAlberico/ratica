@@ -122,3 +122,18 @@ def test_a_rule_close_under_a_title_is_not_covered(tmp_path, monkeypatch):
     # the rule runs from x 90 to 330 on the page, at y 144; the translation ends well before 330
     pix = page.get_pixmap(dpi=144, clip=pymupdf.Rect(300, 141, 320, 147), colorspace=pymupdf.csGRAY)
     assert min(pix.samples) < 100  # still drawn
+
+
+@needs_tesseract
+def test_the_pages_own_text_over_a_picture_is_not_read_again(tmp_path, monkeypatch):
+    """It is a block of the page already: read from the picture too, it was translated and written twice."""
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_image(pymupdf.Rect(30, 40, 580, 540), stream=_title_picture())
+    page.insert_text((90, 520), "Printed over the picture", fontname="tibo", fontsize=20)
+    page.insert_textbox(pymupdf.Rect(72, 600, 540, 700), BODY, fontname="tiro", fontsize=11)
+    doc.save(tmp_path / "book.pdf")
+    book = extract(tmp_path / "book.pdf")
+    assert [b.text for b in book.blocks if b.kind == "picture"] == ["Chapter 2", "Bishop against Knight"]
+    assert sum("Printed over" in b.text for b in book.blocks) == 1
