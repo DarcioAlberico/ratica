@@ -162,3 +162,16 @@ def test_books_of_the_same_name_from_different_folders_keep_their_own_job_and_fi
     again = service.translate_pdf(first, "pt", server_url="http://x", out_dir=out, ocr=False)
     assert asked == [] and again["pdf"] == a["pdf"]  # the first book finds its own saved work again
     assert _text(a["pdf"]) == "THE FIRST BOOK SPEAKS ABOUT THE BISHOP PAIR."
+
+
+def test_an_output_that_cannot_be_written_does_not_stop_the_others(tmp_path, monkeypatch):
+    """The PDF left open in a reader could not be overwritten: the translation ended in an error, and the EPUB,
+    the pairs and the review report were not written either."""
+    from ratica import service
+    monkeypatch.setattr(service, "make_translator", lambda *a: lambda text: text.upper())
+    pdf = _book(tmp_path / "book.pdf", "A book about the bishop pair.")
+    (tmp_path / "book.pt.pdf").mkdir()  # in the way, as a PDF another program holds open is on Windows
+    with pytest.raises(service.OutputNotWritten, match=r"book\.pt\.pdf.*translate again"):
+        service.translate_pdf(pdf, "pt", server_url="http://x", ocr=False)
+    for written in ("book.pt.epub", "book.pt.csv", "book.pt.review.html"):
+        assert (tmp_path / written).is_file()

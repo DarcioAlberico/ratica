@@ -138,6 +138,11 @@ def remove_downloads():
     paths.config_path().unlink(missing_ok=True)
 
 
+class OutputNotWritten(OSError):
+    """A translated book's file could not be written (another program holds it open, say). The others were
+    written, and the translation stays saved."""
+
+
 OWNER_FILE = "source.json"  # in a job's folder: the book it belongs to
 
 
@@ -225,17 +230,29 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
         translations = contract_all(localise_all(store.translations(), notation_style, source, lang), lang)
         first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
         book.title = translations.get(first_heading, book.title)
-        pdf_out = out_dir / f"{name}.{lang}.pdf"
         unplaced: dict[str, str] = {}
+        failed: list[tuple[Path, Exception]] = []
+
+        def write(kind: str, path: Path, make):  # one file that cannot be written does not cost the others
+            try:
+                result[kind] = make(path)
+            except Exception as e:
+                failed.append((path, e))
+
         if reflow_pdf or book.scanned:  # a scan's words are pixels: writing over them would leave them there
-            result["pdf"] = write_pdf(book, translations, pdf_out, lang=lang, board=board)
+            write("pdf", out_dir / f"{name}.{lang}.pdf", lambda p: write_pdf(book, translations, p, lang=lang,
+                                                                            board=board))
         else:
-            result["pdf"] = write_layout_pdf(book, translations, pdf_out, unplaced)
-        result["epub"] = write_epub(book, translations, out_dir / f"{name}.{lang}.epub", lang=lang, board=board)
+            write("pdf", out_dir / f"{name}.{lang}.pdf", lambda p: write_layout_pdf(book, translations, p, unplaced))
+        write("epub", out_dir / f"{name}.{lang}.epub", lambda p: write_epub(book, translations, p, lang=lang,
+                                                                          board=board))
         # The pairs for the PGN Tradutor Pro, its moves in each language's letters (see ``pairs``).
-        result["pairs"] = translation_pairs.write_csv(
-            translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang),
-            out_dir / f"{name}.{lang}.csv", source, lang)
-        result["report"] = write_report(book, translations, store.statuses(), store.reasons(),
-                                        out_dir / f"{name}.{lang}.review.html", lang, unplaced=unplaced)
+        write("pairs", out_dir / f"{name}.{lang}.csv", lambda p: translation_pairs.write_csv(
+            translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang), p, source, lang))
+        write("report", out_dir / f"{name}.{lang}.review.html", lambda p: write_report(
+            book, translations, store.statuses(), store.reasons(), p, lang, unplaced=unplaced))
+        if failed:
+            files = "; ".join(f"{path} ({e})" for path, e in failed)
+            raise OutputNotWritten(f"could not write {files}. If another program has it open, close it and "
+                                   "translate again: the translation is saved.") from failed[0][1]
     return result
