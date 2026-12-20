@@ -177,7 +177,8 @@ def main(argv=None) -> int:
     t.add_argument("pdf")
     t.add_argument("--to", required=True, help="target language code, e.g. tr, de, zh")
     t.add_argument("--source", default="auto", help="source language code (default: detected from the book)")
-    t.add_argument("--out", help="output folder (default: next to the PDF)")
+    t.add_argument("--out", help="output folder (default: next to the PDF); a book named like another one "
+                                    "already translated there gets \"name (2)\" and so on")
     t.add_argument("--keep", help="comma-separated names that must not be translated")
     t.add_argument("--keep-file", action="append", metavar="FILE",
                    help="a list of names that must not be translated: .txt (one per line), .csv, .xlsx, .ods or "

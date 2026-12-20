@@ -120,3 +120,45 @@ def test_pausing_while_the_scanned_pages_are_read_pauses_the_translation(tmp_pat
     result = service.translate_pdf(pdf, "pt", server_url="http://x", should_stop=lambda: bool(paused))
     assert paused and result["finished"] is False
     assert result["pdf"] is None and not (tmp_path / "scan.pt.pdf").exists()
+
+
+def _book(path, text):
+    import pymupdf
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    doc.new_page().insert_textbox((72, 72, 500, 300), text, fontsize=12)
+    doc.save(path)
+    return path
+
+
+def _text(path):
+    import pymupdf
+    with pymupdf.open(path) as doc:
+        return doc[0].get_text().strip()
+
+
+def test_books_of_the_same_name_from_different_folders_keep_their_own_job_and_files(tmp_path, monkeypatch):
+    """With one output folder for many books, two books called book.pdf shared one job and one set of files:
+    the second overwrote the first's translation and took its saved progress for its own."""
+    from ratica import service
+    asked = []
+
+    def translator(*a):
+        def translate(text):
+            asked.append(text)
+            return text.upper()
+        return translate
+
+    monkeypatch.setattr(service, "make_translator", translator)
+    first = _book(tmp_path / "a" / "book.pdf", "The first book speaks about the bishop pair.")
+    second = _book(tmp_path / "b" / "book.pdf", "The second book is about rook endings.")
+    out = tmp_path / "out"
+    a = service.translate_pdf(first, "pt", server_url="http://x", out_dir=out, ocr=False)
+    b = service.translate_pdf(second, "pt", server_url="http://x", out_dir=out, ocr=False)
+    assert a["pdf"] != b["pdf"] and a["epub"] != b["epub"] and a["report"] != b["report"]
+    assert _text(a["pdf"]) == "THE FIRST BOOK SPEAKS ABOUT THE BISHOP PAIR."
+    assert _text(b["pdf"]) == "THE SECOND BOOK IS ABOUT ROOK ENDINGS."
+    asked.clear()
+    again = service.translate_pdf(first, "pt", server_url="http://x", out_dir=out, ocr=False)
+    assert asked == [] and again["pdf"] == a["pdf"]  # the first book finds its own saved work again
+    assert _text(a["pdf"]) == "THE FIRST BOOK SPEAKS ABOUT THE BISHOP PAIR."
