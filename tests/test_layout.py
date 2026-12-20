@@ -502,3 +502,119 @@ def test_each_font_is_embedded_once_and_only_with_the_letters_used(tmp_path):
     assert copies and all(n == 1 for n in copies.values()), copies
     assert out.stat().st_size < 100_000
     assert pymupdf.open(out)[1].get_text().count("anahtar ve değer") == 3
+
+
+def _tight_page(tmp_path, texts, size=13.5, pitch=15.5):
+    """A page whose lines stand so close that the box of each reaches over the next one. ``texts``: the lines of
+    each block and the translation (None: it stays). Returns the rewritten page and what was not written."""
+    from ratica.docmodel import Block, Book, Part
+    doc = pymupdf.open()
+    page = doc.new_page(width=584, height=792)
+    y, blocks, translations = 60.0, [], {}
+    for k, (lines, translation) in enumerate(texts):
+        boxes = []
+        for line in lines:
+            page.insert_text((36, y), line, fontname="tiro", fontsize=size)
+            boxes.append((36.0, y - 0.98 * size, 36 + pymupdf.get_text_length(line, "tiro", size), y + 0.37 * size))
+            y += pitch
+        rect = (36.0, boxes[0][1], max(b[2] for b in boxes), boxes[-1][3])
+        part = Part(page=1, rect=rect, size=size, serif=True, lines=len(lines), boxes=boxes, ascent=0.98 * size,
+                    chars=sum(map(len, lines)))
+        blocks.append(Block(f"b{k}", "paragraph", " ".join(lines), 1, parts=[part]))
+        translations[f"b{k}"] = translation or " ".join(lines)
+    doc.save(tmp_path / "src.pdf")
+    unplaced = {}
+    book = Book(title="t", source=str(tmp_path / "src.pdf"), blocks=blocks)
+    out = write_layout_pdf(book, translations, tmp_path / "out.pdf", unplaced)
+    return pymupdf.open(out)[0], unplaced
+
+
+def _baselines(page):
+    return sorted({round(s["origin"][1], 1): s["size"] for b in page.get_text("dict")["blocks"]
+                   for line in b.get("lines", []) for s in line["spans"] if s["text"].strip()}.items())
+
+
+ENGLISH = ["Ivan’s introduction struck a chord with me in this respect, as I suspect it does with",
+           "most other players, as I personally sometimes persisted with unsuited opening lines",
+           "too long, and I was then never able to get a good grasp of them."]
+PORTUGUESE = ("A introdução de Ivan tocou uma corda em mim nesse aspecto, pois suspeito que toca na maioria dos outros "
+              "jogadores, já que eu pessoalmente às vezes insisti em sistemas de abertura inadequados por tempo demais, "
+              "e eu nunca consegui ter um bom domínio delas em todos esses anos de torneio.")
+
+
+def test_a_longer_paragraph_does_not_run_over_the_next_one_in_tightly_set_text(tmp_path):
+    page, unplaced = _tight_page(tmp_path, [(ENGLISH, PORTUGUESE), (ENGLISH, PORTUGUESE), (ENGLISH, PORTUGUESE)])
+    assert not unplaced
+    lines = _baselines(page)
+    assert len(lines) >= 9
+    assert all(b[0] - a[0] > 0.8 * max(a[1], b[1]) for a, b in zip(lines, lines[1:])), lines
+
+
+def test_a_paragraph_right_above_moves_that_stay_is_translated_and_the_moves_are_kept(tmp_path):
+    page, unplaced = _tight_page(tmp_path, [(["13.c4-c5"], None), (ENGLISH, PORTUGUESE), (["14.f3-f4 h7-h5"], None)],
+                                 pitch=14)
+    assert not unplaced
+    text = " ".join(page.get_text().split())
+    assert "13.c4-c5" in text and "14.f3-f4 h7-h5" in text
+    assert "Ivan’s introduction" not in text and "never able" not in text and "torneio." in text
+
+
+def test_lines_whose_font_claims_too_much_height_are_told_apart():
+    """A font that claims six times the height of its letters: three lines came as one box."""
+    from ratica.docmodel import Part
+    from ratica.layout import Ink, _true_lines
+
+    def ink(base, claimed, x1=200):
+        return Ink(pymupdf.Rect(40, *claimed[:1], x1, claimed[1]), pymupdf.Rect(40, base - 11, x1, base + 3.85), base)
+
+    inks = [ink(60, (36, 98)), ink(73, (49, 111)), ink(86, (62, 124))]
+    title = Ink(pymupdf.Rect(40, 40, 160, 54), pymupdf.Rect(40, 40, 160, 54), 50)
+    part = Part(page=1, rect=(40, 36, 200, 124), size=11, lines=1, boxes=[(40, 36, 200, 124)], ascent=24)
+    true = _true_lines(part, [title, *inks], [title.claimed])
+    assert true.lines == 3 and [b[1] for b in true.boxes] == [49, 62, 75]
+    assert true.rect == (40, 49, 200, 89.85) and true.ascent == 11
+    plain = Part(page=1, rect=(40, 40, 160, 54), size=11, lines=1, boxes=[(40, 40, 160, 54)])
+    assert _true_lines(plain, [title, *inks]) is plain
+
+
+def test_the_text_of_others_inside_the_box_of_a_paragraph_is_kept_free():
+    from ratica.docmodel import Part
+    from ratica.layout import _own_area
+    # A date centred over two columns is the paragraph's first line: the rest keeps to the left column.
+    boxes = [(130, 144, 289, 155), (28, 167, 192, 179), (28, 180, 192, 191), (28, 192, 192, 204)]
+    part = Part(page=1, rect=(28, 144, 289, 204), size=10, lines=4, boxes=boxes)
+    column = [pymupdf.Rect(228, 167, 391, 179), pymupdf.Rect(228, 180, 391, 191)]
+    assert _own_area(part, column, [pymupdf.Rect(209, 160, 210, 400)]) == pymupdf.Rect(28, 144, 207, 204)
+    assert _own_area(part, [], []) == pymupdf.Rect(part.rect)
+    # The number of the next entry came along: its title stands beside it.
+    part = Part(page=1, rect=(113, 125, 368, 154), size=11.5, lines=2, boxes=[(127, 125, 368, 138), (113, 141, 121, 154)])
+    assert _own_area(part, [pymupdf.Rect(127, 141, 181, 154)], []) == pymupdf.Rect(113, 125, 368, 139)
+
+
+def test_erasing_a_line_does_not_leave_its_text_somewhere_else(tmp_path):
+    """Lines set with the ' operator: MuPDF wrote the erased text again, further up the page."""
+    from ratica.docmodel import Block, Book, Part
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((300, 280), "x", fontname="tiro", fontsize=12)  # brings in the font
+    doc.update_stream(page.get_contents()[0], b"BT /tiro 12 Tf 1 0 0 1 72 120 Tm (Title) Tj 0 -30 Td 0 TL "
+                                              b"(White resigns here) ' ET")
+    doc.save(tmp_path / "src.pdf")
+    line = next(line for b in pymupdf.open(tmp_path / "src.pdf")[0].get_text("dict")["blocks"] for line in b["lines"]
+                if "White" in line["spans"][0]["text"])
+    box = tuple(line["bbox"])
+    part = Part(page=1, rect=box, size=12, serif=True, boxes=[box], ascent=line["spans"][0]["origin"][1] - box[1])
+    book = Book(str(tmp_path / "src.pdf"), "t", [Block("b0", "paragraph", "White resigns here", 1, parts=[part])])
+    out = write_layout_pdf(book, {"b0": "As brancas abandonam"}, tmp_path / "out.pdf")
+    assert pymupdf.open(out)[0].get_text().split() == ["Title", "As", "brancas", "abandonam"]
+
+
+def test_the_line_spacing_is_written_out_as_plain_moves():
+    from ratica.layout import _without_line_spacing
+    assert _without_line_spacing(b"BT 12 TL(a \\) ' TL)'[(b)]TJ T*[(c)]TJ ET") == (
+        b"BT  0 -12.00000 Td (a \\) ' TL) Tj[(b)]TJ 0 -12.00000 Td[(c)]TJ ET")
+    # The spacing set inside q … Q ends with it; TD sets it too.
+    assert _without_line_spacing(b"5 TL q 0 -9 TD <41>' Q <42>'") == (
+        b" q 0 -9 Td  0 -9.00000 Td <41> Tj Q  0 -5.00000 Td <42> Tj")
+    picture = b"q BI /W 2 /H 1 ID (' T* 3 TL EI Q"
+    assert _without_line_spacing(picture) == picture

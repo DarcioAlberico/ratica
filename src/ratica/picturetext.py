@@ -230,6 +230,24 @@ def _paragraphs(lines: list[Line], rgb: np.ndarray, clip: pymupdf.Rect, page_no:
     return parts
 
 
+def _typed(page) -> list[pymupdf.Rect]:
+    """The boxes of the page's own visible text."""
+    return [pymupdf.Rect(t["bbox"]) for t in page.get_texttrace() if t["type"] != 3 and t["opacity"] > 0
+            and any(chr(c[0]).strip() for c in t["chars"])]
+
+
+def _over_typed(part: Part, typed: list[pymupdf.Rect]) -> bool:
+    """Is a line of ``part`` the page's own text, printed over the picture? The pictures are read from the page as
+    it looks: that text is a block already, and would be translated and written a second time."""
+    for b in part.boxes:
+        box = pymupdf.Rect(b)
+        middle = (box.y0 + box.y1) / 2
+        covered = sum(max(0.0, min(t.x1, box.x1) - max(t.x0, box.x0)) for t in typed if t.y0 < middle < t.y1)
+        if covered > 0.3 * box.width:
+            return True
+    return False
+
+
 def _cache(key: str) -> Path:
     return paths.data_dir() / "picturetext" / f"{key}.json"
 
@@ -278,7 +296,12 @@ def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = 
     with ThreadPoolExecutor(4) as pool:
         found = [found for parts in pool.map(read, candidates) for found in parts]
     out = list(blocks)
+    typed: dict[int, list[pymupdf.Rect]] = {}
     for k, (text, part) in enumerate(sorted(found, key=lambda t: (t[1].page, t[1].rect[1], t[1].rect[0]))):
+        if part.page not in typed:
+            typed[part.page] = _typed(doc[part.page - 1])
+        if _over_typed(part, typed[part.page]):
+            continue
         block = Block(id=f"t{part.page:05d}i{k}", kind="picture", text=text, page=part.page, parts=[part])
         # After the picture's own place: the page's blocks above it, the rest after.
         at = next((i for i, b in enumerate(out) if b.page > part.page or (
