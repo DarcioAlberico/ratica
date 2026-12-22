@@ -275,6 +275,21 @@ def test_another_source_language_reads_the_pages_again(tmp_path, home):
     assert textocr.reading(pymupdf.open(copy))["lingua"] == "spa"
 
 
+def test_a_source_language_tesseract_has_no_data_for_does_not_read_the_pages_again(tmp_path, home, monkeypatch):
+    """Tesseract reads a language it has no data for in English: every opening read the whole book again, the same
+    way, because the copy was in English and not in the language asked for."""
+    exe = _tesseract_with("eng")
+    without_spanish = textocr.installed_languages(exe) - {"spa"}
+    monkeypatch.setattr(textocr, "installed_languages", lambda exe: without_spanish)
+    pdf = _scanned_book(tmp_path)
+    copy = textocr.readable(pdf, "es")
+    assert textocr.reading(pymupdf.open(copy))["lingua"] == "eng"
+    read = []
+    monkeypatch.setattr(textocr, "searchable", lambda *a, **k: read.append(a))
+    assert textocr.readable(pdf, "es") == copy
+    assert read == []
+
+
 def test_the_cli_reads_a_scan_and_translates_it(tmp_path, home, fake_llama, capsys):
     from ratica.cli import main
     _tesseract_with("eng")
