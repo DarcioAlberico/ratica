@@ -21,7 +21,8 @@ JOIN = {
     ("a", "o"): "ao", ("a", "a"): "à", ("a", "os"): "aos", ("a", "as"): "às",
 }
 # The word after the noun is looked at, not taken: it may start the next pair ("às brancas a as pretas").
-PAIR = re.compile(r"\b(de|em|por|a)\s+(o|a|os|as)\s+([^\W\d_]{3,})\b(?=(?:\s+([^\W\d_]+))?)", re.I)
+# Right after a comma or a full stop, "A" is a player's initial ("Shirov,A as pretas"), not the preposition.
+PAIR = re.compile(r"(?<![,.])\b(de|em|por|a)\s+(o|a|os|as)\s+([^\W\d_]{3,})\b(?=(?:\s+([^\W\d_]+))?)", re.I)
 INFINITIVE = re.compile(r"(?:ar|er|ir|or|arem|erem|irem|orem|armos|ermos|irmos)$", re.I)
 INVERTED = re.compile("[¡¿]")  # only Spanish opens an exclamation or a question
 NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor", "calor", "ar", "humor",

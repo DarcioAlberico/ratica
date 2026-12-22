@@ -23,6 +23,9 @@ def test_preposition_and_article_are_joined(text, expected):
     "a ideia de o capturar",  # a pronoun and its infinitive
     "o peão de a e o de b",  # the a-pawn
     "a casa de a4 e de b5",
+    "Shirov,A as pretas abandonaram",  # a player's initial, not the preposition "a"
+    "Kotov,A o melhor lance",
+    "(Karpov.A as brancas)",
 ])
 def test_what_the_grammar_keeps_apart_stays(text):
     assert contract(text, "pt") == text
