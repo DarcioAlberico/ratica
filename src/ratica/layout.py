@@ -499,83 +499,120 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
     """``stays``: the boxes of the text that is not rewritten. One line of the PDF may hold a translated text and
     moves that stay ("4. Re8! (rodeo) 4. … Ra7 5. Re7!"): the page's line is one obstacle, these are finer.
     ``entries``: a page of contents or an index, whose titles are set in one size."""
+    obs = _page_obstacles(page, items, stays)
+    # The titles of a page of contents keep to their column, whatever stands before them.
+    given = [part for part, _, _ in items]
+    labels, items = ({}, items) if entries else _inline_labels(items)
+    plans = [_plan_item(page, obs, items, i, labels, stays, entries) for i in range(len(items))]
+    for plan, part in zip(plans, given, strict=True):
+        plan.given = part
+    if entries:
+        _even_entries(plans)
+    _even_paragraphs(plans, labels, entries)
+    return [p for p in plans if p.scale >= _min_scale(p.block)]
+
+
+def _page_obstacles(page, items, stays):
     obs = obstacles_on(page)
     obs.lines += stays
     # Its row of dots gives way to a longer title, and may be one line of the page with it or apart.
     dots = [pymupdf.Rect(p.leader.x0, p.rect[1], p.leader.x1, p.rect[3]) for p, _, _ in items if p.leader]
     obs.lines = [o for o in obs.lines if not any((o & d).get_area() > 0.6 * o.get_area() for d in dots)]
-    # The titles of a page of contents keep to their column, whatever stands before them.
-    given = [part for part, _, _ in items]
-    labels, items = ({}, items) if entries else _inline_labels(items)
-    plans = []
-    for i, (part, text, block) in enumerate(items):
-        body = text_html(text, part.lead if block.parts and part is block.parts[0] else "")
-        if part.fill is not None:
-            plans.append(_plan_picture(part, block, body))
-            continue
-        if i in labels:  # written whole on its line; the text beside it moves over
-            plans.append(Placement(part, block, body, labels[i], 1.0))
-            continue
-        others = [*stays, *(box for k, (p, _, _) in enumerate(items) if k != i and p.fill is None for box in _boxes(p))]
-        area = _own_area(part, others, obs.shapes)
-        cut = area != pymupdf.Rect(part.rect)
-        own = area + (0, 0, 1, 2) if cut else _own_box(part)
-        limit = _right_limit(part) if part.leader is not None or entries else None
+    return obs
 
-        def ends_in_time(box, own=own, limit=limit):
-            return box if limit is None else pymupdf.Rect(box.x0, box.y0, max(own.x1, min(box.x1, limit)), box.y1)
 
-        css = _css(part, block)
-        need = _needed_scale(body, css, own)
-        rect = own
-        align = ""
-        if need < 0.999 and part.lines == 1:  # a single line: rather stay one line, a little smaller
-            room = room_for(pymupdf.Rect(part.rect), obs, page.rect, 1, grow_down=False, centred=part.centred) | own
-            room = ends_in_time(room)
-            need, rect = max((need, rect), (_needed_scale(body, css, room), room), key=lambda c: c[0])
-        if need < (ONE_LINE_SCALE if part.lines == 1 else 0.999):  # too long: use free space around it first
-            room = room_for(area, obs, page.rect, max(round(area.height / _leading(part)), 1) if cut else part.lines,
-                            centred=part.centred) | own
-            room = ends_in_time(room)
-            need, rect = _needed_scale(body, css, room), room
-        label = need < 0.999 and part.lines == 1 and not part.centred and part.leader is None
-        left = room_to_the_left(pymupdf.Rect(part.rect), obs, page.rect) if label else None
-        if left is not None:  # a right-aligned label: grow to the left instead
-            left |= own
-            left_need = _needed_scale(body, _css(part, block, align="right"), left)
-            if left_need > need:
-                need, rect, align = left_need, left, "right"
-        plans.append(Placement(part, block, body, rect, need, align))
-    for plan, part in zip(plans, given, strict=True):
-        plan.given = part
+def _plan_item(page, obs, items, i: int, labels: dict, stays, entries: bool) -> Placement:
+    part, text, block = items[i]
+    body = text_html(text, part.lead if block.parts and part is block.parts[0] else "")
+    if part.fill is not None:
+        return _plan_picture(part, block, body)
+    if i in labels:  # written whole on its line; the text beside it moves over
+        return Placement(part, block, body, labels[i], 1.0)
+    return _plan_text(page, obs, part, block, body, _others(items, i, stays), entries)
 
-    # One size for all paragraphs of the same style on the page (down to EVEN_SCALE_FLOOR). A one-line paragraph
-    # takes the same size but does not set it; the lines of a list stay as they are.
+
+def _others(items, i: int, stays) -> list[pymupdf.Rect]:
+    """The boxes of the page's other texts, which the ``i``-th must not cover (pictures' texts are covered)."""
+    return [*stays, *(box for k, (p, _, _) in enumerate(items) if k != i and p.fill is None for box in _boxes(p))]
+
+
+def _plan_text(page, obs, part: Part, block: Block, body: str, others, entries: bool) -> Placement:
+    area = _own_area(part, others, obs.shapes)
+    cut = area != pymupdf.Rect(part.rect)
+    own = area + (0, 0, 1, 2) if cut else _own_box(part)
+    limit = _right_limit(part) if part.leader is not None or entries else None
+    need, rect = _grown(page, obs, part, body, _css(part, block), own, area, cut, limit)
+    left = _grown_left(page, obs, part, block, body, own, need)
+    if left:
+        return Placement(part, block, body, left[1], left[0], "right")
+    return Placement(part, block, body, rect, need, "")
+
+
+def _ends_in_time(box: pymupdf.Rect, own: pymupdf.Rect, limit: float | None) -> pymupdf.Rect:
+    """``box``, ending before ``limit`` (the dots of an entry of contents), though not before ``own`` does."""
+    return box if limit is None else pymupdf.Rect(box.x0, box.y0, max(own.x1, min(box.x1, limit)), box.y1)
+
+
+def _grown(page, obs, part: Part, body: str, css: str, own, area, cut: bool, limit) -> tuple[float, pymupdf.Rect]:
+    """(scale, box) of a text: in its own box, or grown into the free space around it when too long."""
+    need, rect = _needed_scale(body, css, own), own
+    if need < 0.999 and part.lines == 1:  # a single line: rather stay one line, a little smaller
+        room = room_for(pymupdf.Rect(part.rect), obs, page.rect, 1, grow_down=False, centred=part.centred) | own
+        room = _ends_in_time(room, own, limit)
+        need, rect = max((need, rect), (_needed_scale(body, css, room), room), key=lambda c: c[0])
+    if need < (ONE_LINE_SCALE if part.lines == 1 else 0.999):  # too long: use free space around it first
+        lines = max(round(area.height / _leading(part)), 1) if cut else part.lines
+        room = room_for(area, obs, page.rect, lines, centred=part.centred) | own
+        room = _ends_in_time(room, own, limit)
+        need, rect = _needed_scale(body, css, room), room
+    return need, rect
+
+
+def _grown_left(page, obs, part: Part, block: Block, body: str, own, need: float):
+    """(scale, box) of a right-aligned label grown to the left instead, when that gives it more room."""
+    if need >= 0.999 or part.lines != 1 or part.centred or part.leader is not None:
+        return None
+    left = room_to_the_left(pymupdf.Rect(part.rect), obs, page.rect)
+    if left is None:
+        return None
+    left |= own
+    left_need = _needed_scale(body, _css(part, block, align="right"), left)
+    return (left_need, left) if left_need > need else None
+
+
+def _even(members, even: float):
+    for p in members:
+        p.scale = min(p.scale, even)
+
+
+def _even_entries(plans):
+    """The titles of a page of contents in one size, when most of them must shrink."""
+    titles = defaultdict(list)
+    for p in plans:
+        if p.part.lines == 1 and p.part.fill is None and p.scale >= MIN_SCALE:
+            titles[(round(p.part.size, 1), p.part.serif, p.part.bold, round(p.part.rect[0] / 3))].append(p)
+    for members in titles.values():
+        if sum(p.scale < 0.97 for p in members) >= ENTRY_SHARE * len(members):
+            _even(members, max(ENTRY_SCALE_FLOOR, min(p.scale for p in members)))
+
+
+def _body_groups(plans, labels, entries: bool) -> dict:
+    """The paragraphs of the page by style; a line of a list or of a page of contents, and a label, stay apart."""
     groups = defaultdict(list)
-    if entries:
-        titles = defaultdict(list)
-        for p in plans:
-            if p.part.lines == 1 and p.part.fill is None and p.scale >= MIN_SCALE:
-                titles[(round(p.part.size, 1), p.part.serif, p.part.bold, round(p.part.rect[0] / 3))].append(p)
-        for members in titles.values():
-            if sum(p.scale < 0.97 for p in members) < ENTRY_SHARE * len(members):
-                continue
-            even = max(ENTRY_SCALE_FLOOR, min(p.scale for p in members))
-            for p in members:
-                p.scale = min(p.scale, even)
     for i, p in enumerate(plans):
-        # a line of a list or of a page of contents, a label
         apart = p.part.lines == 1 and (p.block.kind != "paragraph" or i in labels or entries)
         if p.block.kind in BODY_KINDS and p.scale >= MIN_SCALE and not apart:
             groups[(round(p.part.size, 1), p.part.serif, p.part.bold)].append(p)
-    for members in groups.values():
+    return groups
+
+
+def _even_paragraphs(plans, labels, entries: bool):
+    """One size for all paragraphs of the same style on the page (down to EVEN_SCALE_FLOOR). A one-line paragraph
+    takes the same size but does not set it; the lines of a list stay as they are."""
+    for members in _body_groups(plans, labels, entries).values():
         paragraphs = [p.scale for p in members if p.part.lines >= 2]
-        if not paragraphs:
-            continue
-        even = max(EVEN_SCALE_FLOOR, min(paragraphs))
-        for p in members:
-            p.scale = min(p.scale, even)
-    return [p for p in plans if p.scale >= _min_scale(p.block)]
+        if paragraphs:
+            _even(members, max(EVEN_SCALE_FLOOR, min(paragraphs)))
 
 
 # Why a translated block stays in the source language on the rewritten page (the EPUB has its translation).
@@ -875,145 +912,243 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
     path = Path(path)
     unplaced = {} if unplaced is None else unplaced
     doc = pymupdf.open(book.source)
-
-    def translated(b):
-        out = translations.get(b.id)
-        return b.translatable and b.parts and out and out != b.text
-
-    # Everything that stays as it is (formulas, code, untranslated text) must not be erased by accident.
-    untouched: dict[int, list[pymupdf.Rect]] = defaultdict(list)
-    for b in book.blocks:
-        if b.parts and not translated(b):
-            for p in b.parts:
-                untouched[p.page].extend(_boxes(p))
-
-    def overlaps_untouched(b):
-        # Boxes of neighbouring lines touch by a point or two; only a real overlap counts.
-        shrink = (0, 2, 0, -2)
-        return any(_same_line(box, u) and ((box + shrink) & (u + shrink)).get_area() > 1
-                   for p in b.parts for box in _boxes(true_lines(p)) for u in stays[p.page])
-
-    inks: dict[int, list[Ink]] = {}
-    boxes: dict[int, list[tuple[Part, pymupdf.Rect]]] = defaultdict(list)
-    for b in book.blocks:
-        for p in b.parts:
-            boxes[p.page] += [(p, box) for box in _boxes(p)]
-
-    def true_lines(part):
-        if part.page not in inks:
-            inks[part.page] = _page_ink(doc[part.page - 1])
-        if all(i.box == i.claimed for i in inks[part.page]):
-            return part
-        return _true_lines(part, inks[part.page], [box for p, box in boxes[part.page] if p is not part])
-
-    stays: dict[int, list[pymupdf.Rect]] = defaultdict(list)  # ``untouched``, by the boxes their letters need
-    for b in book.blocks:
-        if b.parts and not translated(b):
-            for p in b.parts:
-                stays[p.page].extend(_boxes(true_lines(p)))
-
-    per_page: dict[int, list] = defaultdict(list)
-    for b in book.blocks:
-        if not translated(b):
-            continue
-        if overlaps_untouched(b):
-            unplaced[b.id] = OVERLAPS
-            continue
-        b = replace(b, parts=[true_lines(p) for p in b.parts])
-        for i, (part, piece) in enumerate(zip(b.parts, split_for_parts(translations[b.id], b.parts))):
-            if b.kind == "item" and i == 0 and part.marker_in_box:
-                piece = f"{b.marker} {piece}"
-            per_page[part.page].append((part, piece, b))
-
+    writer = _Writer(doc, book, translations, unplaced)
     known = {}
-    for pno, items in per_page.items():
-        page = doc[pno - 1]
-        items, plain_moves = list(items), False
-        while True:
-            plans = _plan_page(page, items, stays[pno], pno in book.contents_pages)
-            erased, redacted, owners, places, dots = [], [], [], {}, []
-            for p in plans:
-                css = _css(p.part, p.block, p.scale, p.align)
-                # Put the first line on the original baseline (fonts differ in how high they sit in their box).
-                dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
-                places[id(p)] = css, _fit(p.body, css, p.rect + (0, dy, 0, dy))[1]
-            under = _underlines(page, [p.part for p in plans if p.part.lines == 1 and p.part.fill is None])
-            ends = {id(p): _written(p.body, *places[id(p)]) for p in plans if p.part.leader or id(p.part) in under}
-            for p in plans:
-                if p.part.fill is not None:  # pixels of a picture: covered, not erased
-                    continue
-                if p.part.leader is not None:
-                    row, start = p.part.leader, _dots_from(p.part, ends[id(p)])
-                    dots.append((row, _new_dots(p.part, start)))
-                    # A dot may have no width in the PDF: the last one is taken by the place it fills.
-                    redacted.append(pymupdf.Rect(row.x0, row.baseline - 0.3 * row.size,
-                                                 row.dots[-1] + 0.2 * row.size, row.baseline + 0.1 * row.size))
-                    erased.append(pymupdf.Rect(row.x0 - 1, row.baseline - row.size, row.dots[-1] + 0.2 * row.size,
-                                               row.baseline + 0.3 * row.size))
-                    owners.append(p.block.id)
-                for box in _boxes(p.part):  # line by line: a label the text wraps under stays
-                    box = _to_line_end(box, p.part.size, untouched[pno])
-                    if p.part.leader is not None and box.y0 < p.part.leader.baseline <= box.y1:  # the line of the dots
-                        box.x1 = min(box.x1, max(p.part.leader.x0 - 0.2, box.x0 + 1))
-                    box = _clear_of(box + (0, INSET, 0, -INSET), untouched[pno])
-                    redacted.append(box)
-                    erased.append(box + (0, -INSET, 0, INSET))
-                    owners.append(p.block.id)
-            if not plain_moves and _erasing_moves_text(doc, page, redacted):
-                page.clean_contents(sanitize=False)  # one stream, its strings and numbers written in one way
-                xref = page.get_contents()[0]
-                doc.update_stream(xref, _without_line_spacing(doc.xref_stream(xref)))
-                plain_moves = True
-            redacted, stuck, again = _spare_neighbours(doc, page, redacted, erased)
-            # A line that cannot be erased without its neighbour's letters keeps its original text.
-            stuck = {owners[i] for i in stuck}
-            if not stuck:
-                break
-            for i in stuck:
-                unplaced[i] = OVERLAPS
-            items = [item for item in items if item[2].id not in stuck]
-        placed = {id(p.given) for p in plans}
-        for part, _, b in items:
-            if id(part) not in placed:
-                unplaced.setdefault(b.id, TOO_SMALL)
-        pictures = _sign_pictures(page, erased, known)
-        before = _characters(page) if pno in book.contents_pages else []
-        links = page.get_links()  # erasing the text takes away the links over it
-        for box in redacted:
-            page.add_redact_annot(box, fill=False)
-        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
-        _write_again(page, again)
-        _put_back(page, before, erased)
-        if pictures:
-            for alone, rect in pictures:
-                page.add_redact_annot(rect, fill=False)
-            # A picture with nothing else under it goes; over another picture (a page drawn as one), only its
-            # pixels do.
-            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE if all(a for a, _ in pictures)
-                                  else pymupdf.PDF_REDACT_IMAGE_PIXELS,
-                                  graphics=pymupdf.PDF_REDACT_LINE_ART_NONE, text=pymupdf.PDF_REDACT_TEXT_NONE)
-        if under:
-            for rect, _ in under.values():
-                page.add_redact_annot(rect + (-1, -0.3, 1, 0.3), fill=False)
-            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, text=pymupdf.PDF_REDACT_TEXT_NONE,
-                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
-        _put_back_links(page, links)
-        for p in plans:
-            if id(p.part) in under and ends[id(p)]:
-                (rect, colour), x1 = under[id(p.part)], max(x for x, _ in ends[id(p)])
-                page.draw_rect(pymupdf.Rect(rect.x0, rect.y0, x1, rect.y1), color=None, fill=colour, width=0)
-        for row, starts in dots:
-            _write_dots(page, row, starts)
-        for p in plans:
-            css, box = places[id(p)]
-            if p.part.fill is not None:
-                fill = tuple(((p.part.fill >> s) & 255) / 255 for s in (16, 8, 0))
-                for patch in _patch(p, box):
-                    page.draw_rect(patch, color=None, fill=fill, width=0)
-            page.insert_htmlbox(box, p.body, css=css, scale_low=0, archive=_fonts)
-
+    for pno, items in writer.items().items():
+        writer.write_page(pno, items, known)
     _translate_outline(doc, book, translations)
     doc.set_metadata({**doc.metadata, "producer": "Ratica"})
     save_compact(doc, path)
     doc.close()
     return path
+
+
+def _boxes_by_page(book: Book) -> dict[int, list[tuple[Part, pymupdf.Rect]]]:
+    """(part, box of one of its lines) of each page."""
+    boxes = defaultdict(list)
+    for b in book.blocks:
+        for p in b.parts:
+            boxes[p.page] += [(p, box) for box in _boxes(p)]
+    return boxes
+
+
+@dataclass
+class _Settled:
+    """A page's plan whose erasing takes no neighbour's letters."""
+    items: list
+    plans: list
+    places: dict
+    under: dict
+    ends: dict
+    erased: list
+    redacted: list
+    again: list
+    dots: list
+
+
+class _Writer:
+    """The book's pages written over with the translation. Everything that stays as it is (formulas, code,
+    untranslated text) must not be erased by accident."""
+
+    def __init__(self, doc, book: Book, translations: dict[str, str], unplaced: dict[str, str]):
+        self.doc, self.book, self.translations, self.unplaced = doc, book, translations, unplaced
+        self.inks: dict[int, list[Ink]] = {}
+        self.boxes = _boxes_by_page(book)
+        kept = [p for b in book.blocks if b.parts and not self.translated(b) for p in b.parts]
+        self.untouched: dict[int, list[pymupdf.Rect]] = defaultdict(list)
+        for p in kept:
+            self.untouched[p.page].extend(_boxes(p))
+        self.stays: dict[int, list[pymupdf.Rect]] = defaultdict(list)  # ``untouched``, by the boxes their letters need
+        for p in kept:
+            self.stays[p.page].extend(_boxes(self.true_lines(p)))
+
+    def translated(self, b):
+        out = self.translations.get(b.id)
+        return b.translatable and b.parts and out and out != b.text
+
+    def true_lines(self, part):
+        if part.page not in self.inks:
+            self.inks[part.page] = _page_ink(self.doc[part.page - 1])
+        if all(i.box == i.claimed for i in self.inks[part.page]):
+            return part
+        return _true_lines(part, self.inks[part.page], [box for p, box in self.boxes[part.page] if p is not part])
+
+    def overlaps_untouched(self, b) -> bool:
+        # Boxes of neighbouring lines touch by a point or two; only a real overlap counts.
+        shrink = (0, 2, 0, -2)
+        return any(_same_line(box, u) and ((box + shrink) & (u + shrink)).get_area() > 1
+                   for p in b.parts for box in _boxes(self.true_lines(p)) for u in self.stays[p.page])
+
+    def items(self) -> dict[int, list]:
+        """(part, its piece of the translation, block) of each page; a block over text that stays is left out."""
+        per_page: dict[int, list] = defaultdict(list)
+        for b in self.book.blocks:
+            if not self.translated(b):
+                continue
+            if self.overlaps_untouched(b):
+                self.unplaced[b.id] = OVERLAPS
+                continue
+            b = replace(b, parts=[self.true_lines(p) for p in b.parts])
+            for part, piece in _pieces(b, self.translations[b.id]):
+                per_page[part.page].append((part, piece, b))
+        return per_page
+
+    def settle(self, pno: int, items: list) -> _Settled:
+        """Plan the page again until every line it erases can go without a neighbour's letters: a block with a
+        line that cannot keeps its original text."""
+        doc, page, plain_moves = self.doc, self.doc[pno - 1], False
+        while True:
+            plans = _plan_page(page, items, self.stays[pno], pno in self.book.contents_pages)
+            places = _places(plans)
+            under = _underlined(page, plans)
+            ends = _ends(plans, places, under)
+            erased, redacted, owners, dots = _erasures(plans, ends, self.untouched[pno])
+            if not plain_moves and _erasing_moves_text(doc, page, redacted):
+                _plain_moves(doc, page)
+                plain_moves = True
+            redacted, stuck, again = _spare_neighbours(doc, page, redacted, erased)
+            stuck = {owners[i] for i in stuck}
+            if not stuck:
+                return _Settled(items, plans, places, under, ends, erased, redacted, again, dots)
+            for i in stuck:
+                self.unplaced[i] = OVERLAPS
+            items = [item for item in items if item[2].id not in stuck]
+
+    def write_page(self, pno: int, items: list, known: dict):
+        page = self.doc[pno - 1]
+        s = self.settle(pno, list(items))
+        placed = {id(p.given) for p in s.plans}
+        for part, _, b in s.items:
+            if id(part) not in placed:
+                self.unplaced.setdefault(b.id, TOO_SMALL)
+        pictures = _sign_pictures(page, s.erased, known)
+        before = _characters(page) if pno in self.book.contents_pages else []
+        links = page.get_links()  # erasing the text takes away the links over it
+        _erase(page, s.redacted)
+        _write_again(page, s.again)
+        _put_back(page, before, s.erased)
+        _remove_pictures(page, pictures)
+        _remove_underlines(page, s.under)
+        _put_back_links(page, links)
+        _draw_underlines(page, s)
+        for row, starts in s.dots:
+            _write_dots(page, row, starts)
+        _write_texts(page, s)
+
+
+def _pieces(b: Block, translation: str):
+    """(part, its piece of the translation); an item's marker goes before the first piece when its box has it."""
+    for i, (part, piece) in enumerate(zip(b.parts, split_for_parts(translation, b.parts))):
+        if b.kind == "item" and i == 0 and part.marker_in_box:
+            piece = f"{b.marker} {piece}"
+        yield part, piece
+
+
+def _places(plans) -> dict:
+    """(css, box) each plan is written with."""
+    places = {}
+    for p in plans:
+        css = _css(p.part, p.block, p.scale, p.align)
+        # Put the first line on the original baseline (fonts differ in how high they sit in their box).
+        dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
+        places[id(p)] = css, _fit(p.body, css, p.rect + (0, dy, 0, dy))[1]
+    return places
+
+
+def _underlined(page, plans) -> dict:
+    """The underlines of the page under one-line texts that are written over (not over a picture)."""
+    return _underlines(page, [p.part for p in plans if p.part.lines == 1 and p.part.fill is None])
+
+
+def _ends(plans, places, under) -> dict:
+    """Where the written lines end, for the plans whose dots or underline must reach that far."""
+    return {id(p): _written(p.body, *places[id(p)]) for p in plans if p.part.leader or id(p.part) in under}
+
+
+def _leader_boxes(part: Part, end) -> tuple:
+    """(the dots written anew, the box redacted, the box erased) of an entry of contents."""
+    row, start = part.leader, _dots_from(part, end)
+    # A dot may have no width in the PDF: the last one is taken by the place it fills.
+    redact = pymupdf.Rect(row.x0, row.baseline - 0.3 * row.size, row.dots[-1] + 0.2 * row.size,
+                          row.baseline + 0.1 * row.size)
+    erase = pymupdf.Rect(row.x0 - 1, row.baseline - row.size, row.dots[-1] + 0.2 * row.size,
+                         row.baseline + 0.3 * row.size)
+    return (row, _new_dots(part, start)), redact, erase
+
+
+def _erased_line(box: pymupdf.Rect, part: Part, untouched) -> pymupdf.Rect:
+    box = _to_line_end(box, part.size, untouched)
+    if part.leader is not None and box.y0 < part.leader.baseline <= box.y1:  # the line of the dots
+        box.x1 = min(box.x1, max(part.leader.x0 - 0.2, box.x0 + 1))
+    return _clear_of(box + (0, INSET, 0, -INSET), untouched)
+
+
+def _erasures(plans, ends, untouched) -> tuple[list, list, list, list]:
+    """(erased boxes, redacted boxes, the block of each, rows of dots written anew) of the page's plans."""
+    erased, redacted, owners, dots = [], [], [], []
+    for p in plans:
+        if p.part.fill is not None:  # pixels of a picture: covered, not erased
+            continue
+        if p.part.leader is not None:
+            row, redact, erase = _leader_boxes(p.part, ends[id(p)])
+            dots.append(row)
+            redacted.append(redact)
+            erased.append(erase)
+            owners.append(p.block.id)
+        for box in _boxes(p.part):  # line by line: a label the text wraps under stays
+            box = _erased_line(box, p.part, untouched)
+            redacted.append(box)
+            erased.append(box + (0, -INSET, 0, INSET))
+            owners.append(p.block.id)
+    return erased, redacted, owners, dots
+
+
+def _plain_moves(doc, page):
+    """The page's content as one stream, its strings and numbers written in one way."""
+    page.clean_contents(sanitize=False)
+    xref = page.get_contents()[0]
+    doc.update_stream(xref, _without_line_spacing(doc.xref_stream(xref)))
+
+
+def _erase(page, redacted):
+    for box in redacted:
+        page.add_redact_annot(box, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+
+
+def _remove_pictures(page, pictures):
+    """A picture with nothing else under it goes; over another picture (a page drawn as one), only its pixels do."""
+    if not pictures:
+        return
+    for alone, rect in pictures:
+        page.add_redact_annot(rect, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE if all(a for a, _ in pictures)
+                          else pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                          graphics=pymupdf.PDF_REDACT_LINE_ART_NONE, text=pymupdf.PDF_REDACT_TEXT_NONE)
+
+
+def _remove_underlines(page, under):
+    if not under:
+        return
+    for rect, _ in under.values():
+        page.add_redact_annot(rect + (-1, -0.3, 1, 0.3), fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, text=pymupdf.PDF_REDACT_TEXT_NONE,
+                          graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
+
+
+def _draw_underlines(page, s: _Settled):
+    """The underlines again, as long as the translation."""
+    for p in s.plans:
+        if id(p.part) in s.under and s.ends[id(p)]:
+            (rect, colour), x1 = s.under[id(p.part)], max(x for x, _ in s.ends[id(p)])
+            page.draw_rect(pymupdf.Rect(rect.x0, rect.y0, x1, rect.y1), color=None, fill=colour, width=0)
+
+
+def _write_texts(page, s: _Settled):
+    for p in s.plans:
+        css, box = s.places[id(p)]
+        if p.part.fill is not None:
+            fill = tuple(((p.part.fill >> sh) & 255) / 255 for sh in (16, 8, 0))
+            for patch in _patch(p, box):
+                page.draw_rect(patch, color=None, fill=fill, width=0)
+        page.insert_htmlbox(box, p.body, css=css, scale_low=0, archive=_fonts)
