@@ -55,6 +55,18 @@ def test_paragraph_split_across_pages_is_merged(tmp_path):
     assert [b.text for b in blocks] == ["The first part of a sentence that continues on the next page and ends here."]
 
 
+def test_a_running_head_between_the_halves_of_a_paragraph_does_not_split_it(tmp_path):
+    sections = ["Background", "Input/output", "Variables"]
+    pages = [[(f"1.{n + 1} \u2022 {s}     {n + 9}", "helv", 9, 30), (text, "helv", 11, 90)]
+             for n, (s, text) in enumerate(zip(sections, ["The first part of a sentence that continues",
+                                                            "on the next page and ends here.",
+                                                            "Body text of the page."]))]
+    blocks = extract(write_pages(tmp_path / "s.pdf", pages)).blocks
+    assert [b.text for b in blocks if b.kind == "paragraph"] == [
+        "The first part of a sentence that continues on the next page and ends here.", "Body text of the page."]
+    assert len([b for b in blocks if b.kind == "header"]) == 3
+
+
 def test_inline_code_in_a_paragraph_is_recorded_for_protection(tmp_path):
     doc = pymupdf.open()
     page = doc.new_page()
