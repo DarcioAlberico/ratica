@@ -1,5 +1,6 @@
 """Run llama-server as a child process on localhost and translate text through it."""
 import csv
+import hashlib
 import re
 import socket
 import subprocess
@@ -111,6 +112,14 @@ def _glossary_file(source: str, target: str) -> Path | None:
         if path.exists():
             return path
     return None
+
+
+def made_with(source: str, target: str, model: str = "") -> dict[str, str]:
+    """The settings a book's translations depend on besides its text: the source language, the glossary (its
+    file's contents) and the model ("" when not known). A saved translation made with others is made again."""
+    path = _glossary_file(source, target)
+    terms = hashlib.sha1(path.read_bytes()).hexdigest()[:16] if path is not None else "none"
+    return {"source": source, "glossary": terms, "model": model}
 
 
 def glossary(source: str, target: str) -> list[tuple[str, str]]:

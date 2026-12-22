@@ -110,6 +110,13 @@ def _find_spans(text: str, keep_terms) -> list[tuple[int, int]]:
     return spans
 
 
+def kept_terms(text: str, keep_terms) -> list[str]:
+    """The terms of the do-not-translate list that ``text`` holds, each once."""
+    if not keep_terms:
+        return []
+    return sorted({m.group(1) for m in _terms_pattern(tuple(keep_terms)).finditer(text)})
+
+
 def protect(text: str, keep_terms=()) -> tuple[str, list[str]]:
     """Return the text with kept spans wrapped in <keep> tags, and the list of kept spans."""
     spans = _find_spans(text, keep_terms)
