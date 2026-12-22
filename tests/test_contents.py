@@ -76,6 +76,25 @@ def test_only_the_title_of_an_entry_is_translated(tmp_path):
     assert all(b.parts[0].leader for b in book.blocks if b.translatable and b.text != "Contents")
 
 
+def test_a_title_the_pdf_keeps_apart_from_its_dots_still_leads_to_its_page(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=480, height=680)
+    page.insert_text((72, 80), "Contents", fontname="tibo", fontsize=20)
+    for i, (title, number) in enumerate(ENTRIES):
+        y = 120 + 18 * i
+        page.insert_text((72, y), title, fontname="tiro", fontsize=11)
+        x = 72 + pymupdf.get_text_length(title, "tiro", 11) + 40  # far enough to be a line of its own
+        while x < 380:
+            page.insert_text((x, y), ".", fontname="tiro", fontsize=11)
+            x += 4
+        page.insert_text((390, y), number, fontname="tiro", fontsize=11)
+    doc.save(tmp_path / "c.pdf")
+    book = extract(tmp_path / "c.pdf")
+    entries = [b for b in book.blocks if b.translatable and b.text != "Contents"]
+    assert [b.text for b in entries] == [t for t, _ in ENTRIES]
+    assert all(b.parts[0].leader for b in entries)
+
+
 def test_the_page_numbers_and_the_dots_stay_in_place_with_a_longer_and_a_shorter_title(tmp_path):
     src = contents_book(tmp_path / "c.pdf", ENTRIES)
     book = extract(src)

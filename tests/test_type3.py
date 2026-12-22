@@ -1,7 +1,7 @@
 """Serif and bold of Type3 fonts, which have no font file: measured on the page, or taken from a neighbour."""
 import pymupdf
 
-from ratica.extract import _shapes_beside, _stem_shape
+from ratica.extract import _shapes_beside, _stem_shape, type3_shapes
 
 
 def _l(fontname, gray):
@@ -18,6 +18,43 @@ def test_a_gray_letter_is_measured_like_a_black_one():
 
 def test_a_blank_cut_has_no_shape():
     assert _stem_shape(_l("tiro", 1)) is None
+
+
+def _type3_page(doc, glyphs: list[str]):
+    """A page setting "lll" in one Type3 font per entry of ``glyphs``, which draws that font's "l" (PDF path
+    operators, in a glyph space 1000 units high). Such fonts have no font file: the page is all there is."""
+    page = doc.new_page(width=300, height=200)
+    fonts = []
+    for draw in glyphs:
+        proc = doc.get_new_xref()
+        doc.update_object(proc, "<<>>")
+        doc.update_stream(proc, f"400 0 0 0 400 1000 d1 {draw}".encode())
+        font = doc.get_new_xref()
+        doc.update_object(font, "<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]"
+                                f"/CharProcs<</l {proc} 0 R>>/Encoding<</Type/Encoding/Differences[108/l]>>"
+                                "/FirstChar 108/LastChar 108/Widths[400]/Resources<<>>>>")
+        fonts.append(font)
+    doc.xref_set_key(page.xref, "Resources", "<</Font<<" + "".join(f"/T{i} {x} 0 R" for i, x in enumerate(fonts)) + ">>>>")
+    content = doc.get_new_xref()
+    doc.update_object(content, "<<>>")
+    doc.update_stream(content, "".join(f"BT /T{i} 40 Tf {20 + 90 * i} 100 Td (lll) Tj ET\n"
+                                       for i in range(len(fonts))).encode())
+    doc.xref_set_key(page.xref, "Contents", f"{content} 0 R")
+
+
+SERIF = "150 0 100 1000 re f 50 0 300 50 re f"  # a thin stem on a wide foot
+SANS = "175 0 50 1000 re f"
+BOLD_SERIF = "100 0 200 1000 re f 0 0 400 50 re f"
+
+
+def test_the_shape_of_a_type3_font_is_cut_out_of_the_page(tmp_path):
+    doc = pymupdf.open()
+    _type3_page(doc, [SERIF, SANS, BOLD_SERIF])
+    doc.save(tmp_path / "t3.pdf")
+    doc = pymupdf.open(tmp_path / "t3.pdf")
+    shapes = type3_shapes(doc, [page.get_text("dict") for page in doc])
+    in_order = sorted(shapes, key=lambda name: int(name.split("(")[1].split()[0]))  # "Type3 (12 0 R)"
+    assert [shapes[name] for name in in_order] == [(True, False), (False, False), (True, True)]
 
 
 def _line(*spans):

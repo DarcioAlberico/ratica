@@ -1,5 +1,9 @@
+import sys
+
 import pytest
-from ratica.engine import EngineConfig, make_translator, server_args
+import requests
+from ratica import engine
+from ratica.engine import Engine, EngineConfig, make_translator, server_args
 
 
 def test_gpu_args_fit_the_model_and_leave_memory_free(tmp_path):
@@ -21,6 +25,57 @@ def test_cpu_args_use_no_gpu_device(tmp_path):
 def test_server_listens_on_localhost_only(tmp_path):
     args = server_args(EngineConfig(server=tmp_path / "s", model=tmp_path / "m.gguf"), port=9000)
     assert args[args.index("--host") + 1] == "127.0.0.1"
+
+
+FAKE_SERVER = """
+import sys, http.server
+args = sys.argv[1:]
+port, model = int(args[args.index("--port") + 1]), args[args.index("-m") + 1]
+if model.endswith("crash.gguf"):
+    sys.exit(3)
+asked = 0
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global asked
+        asked += 1
+        ready = model.endswith("ready.gguf") and asked > 2  # loading the model first
+        self.send_response(200 if ready else 503)
+        self.end_headers()
+        self.wfile.write(b'{"status": "ok"}' if ready else b'{"status": "loading model"}')
+    def log_message(self, *a):
+        print(self.path, flush=True)
+http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
+"""
+
+
+@pytest.fixture
+def fake_server(tmp_path, monkeypatch):
+    """llama-server stand-in, a real process given the real arguments: the model's name says how it behaves."""
+    script = tmp_path / "llama_server.py"
+    script.write_text(FAKE_SERVER, encoding="utf-8")
+    real = engine.server_args
+    monkeypatch.setattr(engine, "server_args", lambda cfg, port: [sys.executable, str(script), *real(cfg, port)[1:]])
+    return lambda name: EngineConfig(server=tmp_path / "llama-server", model=tmp_path / name)
+
+
+def test_the_engine_is_used_once_it_is_ready_and_stops_when_the_book_is_done(fake_server, tmp_path):
+    with Engine(fake_server("ready.gguf"), log_path=tmp_path / "engine.log", timeout_s=30) as running:
+        assert requests.get(f"{running.url}/health", timeout=5).json() == {"status": "ok"}
+        proc = running.proc
+    assert proc.poll() is not None
+    assert "/health" in (tmp_path / "engine.log").read_text(encoding="utf-8")
+
+
+def test_an_engine_that_ends_while_loading_says_so(fake_server, tmp_path):
+    with pytest.raises(RuntimeError, match="exited with code 3"):
+        Engine(fake_server("crash.gguf"), log_path=tmp_path / "engine.log", timeout_s=30).__enter__()
+
+
+def test_an_engine_that_never_gets_ready_is_stopped(fake_server):
+    starting = Engine(fake_server("slow.gguf"), timeout_s=3)
+    with pytest.raises(TimeoutError):
+        starting.__enter__()
+    assert starting.proc.poll() is not None
 
 
 def test_translator_returns_the_clean_translation(fake_llama):

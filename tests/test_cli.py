@@ -29,6 +29,32 @@ def test_second_run_reuses_saved_work(book_pdf, fake_llama, tmp_path):
     assert len(seen) == first
 
 
+def test_the_first_translation_gets_ratica_ready_and_shows_the_downloads(book_pdf, tmp_path, monkeypatch, capsys):
+    from ratica import cli
+    from ratica.service import Settings
+    made = Settings("cpu", "llama-server", "model.gguf", 1, 10.0, "b11211")
+    saved, used = [None], []
+
+    def prepare(on_progress, log):
+        on_progress("model", 100 * 2**20, 200 * 2**20)
+        on_progress("speed test", 0, 1)
+        saved[0] = made
+        return made
+
+    monkeypatch.setattr(cli, "load_settings", lambda: saved[0])
+    monkeypatch.setattr(Settings, "is_current", lambda self: True)
+    monkeypatch.setattr(cli, "prepare", prepare)
+    monkeypatch.setattr(cli, "translate_pdf", lambda pdf, to, settings, **k: used.append(settings) or
+                        {"pdf": tmp_path / "a.pdf", "epub": tmp_path / "a.epub"})
+    args = ["translate", str(book_pdf), "--to", "tr", "--out", str(tmp_path)]
+    assert main(args) == 0
+    err = capsys.readouterr().err
+    assert "First run" in err and "model: 100 / 200 MB" in err and "Measuring speed" in err
+    assert main(args) == 0  # ready now: nothing is downloaded again
+    assert "First run" not in capsys.readouterr().err
+    assert used == [made, made]
+
+
 def test_the_book_is_read_once(book_pdf, fake_llama, tmp_path, monkeypatch):
     """It was read to detect its language and estimate the time, then read again to translate it."""
     from ratica import cli, service
