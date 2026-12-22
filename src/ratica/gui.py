@@ -18,8 +18,8 @@ from .engine import LANGUAGES
 from .extract import extract
 from .keeplist import FILE_FILTER, FILE_TYPES, KeepListError, parse_text, read_file, unique
 from .queue import JobStore
-from .service import (book_estimate, downloads_size, load_settings, prepare, remove_downloads,
-                      translate_pdf, work_dir)
+from .service import (book_estimate, downloads_size, job_dir, load_settings, prepare, remove_downloads,
+                      translate_pdf)
 
 ISSUES_URL = "https://github.com/kaanncavdar/ratica/issues"
 
@@ -351,7 +351,7 @@ class MainWindow(QMainWindow):
     def _done_ids(self) -> set[str]:
         if not self.pdf:
             return set()
-        db = work_dir(self.pdf, self.pdf.parent, self.target()) / "job.sqlite"
+        db = job_dir(self.pdf, self.pdf.parent, self.target()) / "job.sqlite"
         return set(JobStore(db).translations()) if db.exists() else set()
 
     def remove_downloads(self):

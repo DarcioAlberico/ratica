@@ -163,20 +163,18 @@ def _book_id(pdf: Path) -> dict:
             "sha1": hashlib.sha1(pdf.read_bytes()).hexdigest()}
 
 
-def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
-    """The folder of ``pdf``'s job in ``out_dir``: ``<name>.<lang>.ratica``, or ``<name> (2).<lang>.ratica`` and so
-    on when another book of that name has it (one output folder for books of many folders). A job belongs to the
-    book at the same path, or to the same file moved elsewhere; a folder saved before jobs knew their book is
-    taken as it is. The book's output files are named like its folder (see ``translate_pdf``)."""
+def job_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
+    """The folder of ``pdf``'s job in ``out_dir``, which may not be there yet: ``<name>.<lang>.ratica``, or
+    ``<name> (2).<lang>.ratica`` and so on when another book of that name has it (one output folder for books of
+    many folders). A job belongs to the book at the same path, or to the same file moved elsewhere; a folder saved
+    before jobs knew their book is taken as it is. The book's output files are named like its folder (see
+    ``translate_pdf``). Nothing is written: see ``work_dir``."""
     pdf = Path(pdf)
     me = None
     for n in itertools.count(1):
         d = Path(out_dir) / f"{pdf.stem if n == 1 else f'{pdf.stem} ({n})'}.{lang}.ratica"
         record = d / OWNER_FILE
         if not record.is_file():
-            me = me or _book_id(pdf)
-            d.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps(me), encoding="utf-8")
             return d
         owner = json.loads(record.read_text(encoding="utf-8"))
         if owner.get("path") == os.path.normcase(str(pdf.resolve())):
@@ -184,6 +182,16 @@ def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
         me = me or _book_id(pdf)
         if owner.get("sha1") == me["sha1"]:
             return d
+
+
+def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
+    """``job_dir``, made and marked as the book's."""
+    d = job_dir(pdf, out_dir, lang)
+    record = d / OWNER_FILE
+    if not record.is_file():
+        d.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(_book_id(Path(pdf))), encoding="utf-8")
+    return d
 
 
 def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None, source: str = "en",
