@@ -12,7 +12,8 @@ SHA = hashlib.sha256(DATA).hexdigest()
 
 @pytest.fixture
 def file_server():
-    """Serves DATA at /file, honouring Range requests; counts bytes sent."""
+    """Serves DATA at /file, honouring Range requests as a real server does (416 for a range past the end);
+    counts bytes sent."""
     sent = {"bytes": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -20,6 +21,12 @@ def file_server():
             start = 0
             if "Range" in self.headers:
                 start = int(self.headers["Range"].split("=")[1].split("-")[0])
+                if start >= len(DATA):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{len(DATA)}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 self.send_response(206)
             else:
                 self.send_response(200)
@@ -52,6 +59,22 @@ def test_download_resumes_a_partial_file(file_server, tmp_path):
     download(url, tmp_path / "f.bin", SHA)
     assert sent["bytes"] == len(DATA) - 60000
     assert (tmp_path / "f.bin").read_bytes() == DATA
+
+
+def test_a_download_stopped_after_its_last_byte_is_finished_without_asking_again(file_server, tmp_path):
+    url, sent = file_server
+    (tmp_path / "f.bin.part").write_bytes(DATA)
+    download(url, tmp_path / "f.bin", SHA)
+    assert (tmp_path / "f.bin").read_bytes() == DATA
+    assert sent["bytes"] == 0
+
+
+def test_a_partial_file_longer_than_the_file_is_downloaded_again(file_server, tmp_path):
+    url, _ = file_server
+    (tmp_path / "f.bin.part").write_bytes(DATA + b"left over")
+    download(url, tmp_path / "f.bin", SHA)
+    assert (tmp_path / "f.bin").read_bytes() == DATA
+    assert not (tmp_path / "f.bin.part").exists()
 
 
 def test_download_rejects_a_wrong_checksum(file_server, tmp_path):

@@ -96,6 +96,12 @@ def download(url: str, dest, sha256: str, on_progress=None, should_stop=None) ->
     done = part.stat().st_size if part.exists() else 0
     headers = {"Range": f"bytes={done}-"} if done else {}
     with requests.get(url, headers=headers, stream=True, timeout=60) as r:
+        if r.status_code == 416 and done:  # nothing after the part: it is the whole file, or not this file at all
+            if _sha256(part) != sha256:
+                part.unlink()
+                return download(url, dest, sha256, on_progress, should_stop)
+            part.replace(dest)
+            return dest
         r.raise_for_status()
         if r.status_code == 200:  # server ignored the range: start over
             done = 0
