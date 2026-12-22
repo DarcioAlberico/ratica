@@ -154,7 +154,8 @@ def translate_command(a) -> int:
     result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
                            keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
                            notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
-                           diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates)
+                           diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates,
+                           book=book)
     _err("")
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     if result.get("report"):

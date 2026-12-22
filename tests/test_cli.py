@@ -27,6 +27,23 @@ def test_second_run_reuses_saved_work(book_pdf, fake_llama, tmp_path):
     assert len(seen) == first
 
 
+def test_the_book_is_read_once(book_pdf, fake_llama, tmp_path, monkeypatch):
+    """It was read to detect its language and estimate the time, then read again to translate it."""
+    from ratica import cli, service
+    from ratica.extract import extract
+    url, _ = fake_llama
+    reads = []
+
+    def counted(pdf, **k):
+        reads.append(pdf)
+        return extract(pdf, **k)
+
+    monkeypatch.setattr(cli, "extract", counted)
+    monkeypatch.setattr(service, "extract", counted)
+    assert main(["translate", str(book_pdf), "--to", "tr", "--server-url", url, "--out", str(tmp_path)]) == 0
+    assert len(reads) == 1
+
+
 def test_info_prints_hardware_and_settings(capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("RATICA_HOME", str(tmp_path))
     assert main(["info"]) == 0

@@ -197,7 +197,8 @@ def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
 def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None, source: str = "en",
                   server_url: str | None = None, keep_terms=(), on_progress=None, should_stop=None,
                   reflow_pdf: bool = False, notation_style: str = "original", diagram_font: str = "",
-                  ocr: bool = True, diagram_frame: str = "double", diagram_coordinates: bool = True) -> dict:
+                  ocr: bool = True, diagram_frame: str = "double", diagram_coordinates: bool = True,
+                  book: Book | None = None) -> dict:
     """Translate one PDF. Returns {"finished", "pdf", "epub", "seconds"}; paused jobs resume on the next call.
 
     The PDF keeps the original page layout unless ``reflow_pdf`` asks for a newly typeset book;
@@ -209,6 +210,8 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     ``boardfonts``. Boards printed
     as pictures get their position read too when ChessVisionOFF's piece model is installed; see ``diagram_ocr``.
     A scanned book with no text layer is read with Tesseract first, unless ``ocr`` is False; see ``textocr``.
+    ``book`` is the book as ``extract`` read it, when the caller has it already (the window, which shows it): it
+    is used if it was read from the same file, and not read again.
     """
     board = boardfonts.find(diagram_font) if diagram_font else None
     if diagram_font and board is None:
@@ -222,7 +225,8 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     text_pdf = textocr.readable(pdf, source, should_stop=should_stop) if ocr else pdf
     if ocr and should_stop and should_stop() and textocr.left_unread(pdf, text_pdf):  # paused while reading
         return {"finished": False, "pdf": None, "epub": None, "report": None, "pairs": None, "seconds": 0.0}
-    book = extract(text_pdf)
+    if book is None or book.source != str(text_pdf):
+        book = extract(text_pdf)
     if board is not None:
         diagram_ocr.read_book(book)
     store = JobStore(work / "job.sqlite")
