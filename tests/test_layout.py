@@ -618,3 +618,45 @@ def test_the_line_spacing_is_written_out_as_plain_moves():
         b" q 0 -9 Td  0 -9.00000 Td <41> Tj Q  0 -5.00000 Td <42> Tj")
     picture = b"q BI /W 2 /H 1 ID (' T* 3 TL EI Q"
     assert _without_line_spacing(picture) == picture
+
+
+def test_erasing_a_line_keeps_the_letters_of_the_next_line_whose_box_reaches_into_it():
+    """Chess figurines claim more than a line's height: erasing the line above took the pieces of the moves below
+    ("8. ♕xd4" was left as "8. xd4")."""
+    from ratica.layout import _spare_neighbours
+
+    def page_with_two_lines():
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=200)
+        page.insert_text((40, 100), "White has the bishop pair", fontname="helv", fontsize=12)
+        page.insert_text((40, 110), "Qxd4 b5 Bb7", fontname="helv", fontsize=12)
+        return doc, page
+
+    def words(page):
+        return page.get_text().split()
+
+    box = pymupdf.Rect(38, 89, 300, 105)  # the first line, reaching into the boxes of the second
+    doc, page = page_with_two_lines()
+    page.add_redact_annot(box, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    assert "Qxd4" not in words(page)  # what the plain removal did
+
+    doc, page = page_with_two_lines()
+    spared, stuck = _spare_neighbours(doc, page, [box], [box])
+    assert not stuck
+    for r in spared:
+        page.add_redact_annot(r, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    assert words(page) == ["Qxd4", "b5", "Bb7"]
+
+
+def test_a_line_that_cannot_be_erased_without_its_neighbour_is_told():
+    """Lines set over one another: cut back so as to spare the second, the box no longer takes the first."""
+    from ratica.layout import _spare_neighbours
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=200)
+    page.insert_text((40, 100), "White has the bishop pair", fontname="helv", fontsize=12)
+    page.insert_text((40, 103), "Qxd4 b5 Bb7", fontname="helv", fontsize=12)
+    box = pymupdf.Rect(38, 92, 300, 100)
+    spared, stuck = _spare_neighbours(doc, page, [box], [box])
+    assert stuck == {0}
