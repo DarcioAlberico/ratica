@@ -139,6 +139,28 @@ def test_setup_can_be_run_again_after_its_downloads_are_removed(qtbot, monkeypat
     assert w.setup_button.isEnabled()
 
 
+@pytest.mark.parametrize("kind", ["damaged", "with a password"])
+def test_a_pdf_that_cannot_be_read_says_so(qtbot, ready, tmp_path, monkeypatch, kind):
+    """A damaged PDF, or one with a password, raised an error before the window could say anything."""
+    import pymupdf
+    path = tmp_path / "bad.pdf"
+    if kind == "damaged":
+        path.write_bytes(b"%PDF-1.7 this is not a PDF")
+    else:
+        doc = pymupdf.open()
+        doc.new_page().insert_text((72, 72), "Secret text of the book.")
+        doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw")
+    warned = []
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda parent, title, text: warned.append(text))
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.open_pdf(path)
+    assert warned and "cannot be read" in warned[0]
+    assert ("password" in warned[0]) == (kind == "with a password")
+    assert w.book is None
+    assert not w.start_button.isEnabled()
+
+
 def _chess_pdf(path):
     import pymupdf
     doc = pymupdf.open()
