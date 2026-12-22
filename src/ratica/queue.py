@@ -145,7 +145,8 @@ def _clean(src: str, out: str) -> str:
         out = "".join(p + ("“" if i % 2 == 0 else "”") for i, p in enumerate(parts[:-1])) + parts[-1]
     if src[:1] in OPENING_QUOTES and out and out[0] not in OPENING_QUOTES:
         out = src[0] + out
-    if src[-1:] in CLOSING_QUOTES and out and out[-1] not in CLOSING_QUOTES:
+    # “I lose.” → “Eu perco”.: the mark closes the quotation before its full stop, as the target language writes it.
+    if src[-1:] in CLOSING_QUOTES and out and out.rstrip(".!?…")[-1:] not in CLOSING_QUOTES:
         out = out + src[-1]
     # "Tablas." → "Empate": a short text loses its full stop; "(rodeo)" → "flanqueamento": its brackets.
     if src[-1:] in ".!?" and out and out[-1].isalnum() and ord(out[-1]) < LETTERS_WITH_STOPS:
