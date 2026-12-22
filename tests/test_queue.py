@@ -58,6 +58,40 @@ def test_resumes_where_it_stopped(tmp_path):
     assert len(JobStore(db).translations()) == 4
 
 
+def test_a_name_added_to_the_keep_list_translates_again_only_the_text_that_has_it(tmp_path):
+    book = make_book("Tal won.", "The end.")
+    db = tmp_path / "job.sqlite"
+    translate_book(book, JobStore(db), Recorder())
+    rec = Recorder()
+    translate_book(book, JobStore(db), rec, keep_terms=["Tal"])
+    assert rec.calls[0] == "<keep>Tal</keep> won."
+    assert not any("end" in call for call in rec.calls)
+    rec = Recorder()
+    translate_book(book, JobStore(db), rec, keep_terms=["Tal"])
+    assert rec.calls == []
+
+
+def test_a_book_made_with_other_settings_is_translated_again(tmp_path):
+    book = make_book("one", "two")
+    db = tmp_path / "job.sqlite"
+    translate_book(book, JobStore(db), Recorder(), made_with={"glossary": "1"})
+    rec = Recorder()
+    translate_book(book, JobStore(db), rec, made_with={"glossary": "2"})
+    assert sorted(rec.calls) == ["one", "two"]
+    rec = Recorder()
+    translate_book(book, JobStore(db), rec, made_with={"glossary": "2", "model": ""})  # a model not known
+    assert rec.calls == []
+
+
+def test_a_job_saved_before_its_settings_were_recorded_is_not_translated_again(tmp_path):
+    book = make_book("one", "two")
+    db = tmp_path / "job.sqlite"
+    translate_book(book, JobStore(db), Recorder())
+    rec = Recorder()
+    translate_book(book, JobStore(db), rec, made_with={"glossary": "1"})
+    assert rec.calls == []
+
+
 def test_changed_block_text_is_translated_again(tmp_path):
     db = tmp_path / "job.sqlite"
     translate_book(make_book("old text"), JobStore(db), Recorder())

@@ -12,10 +12,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import contents
-from .docmodel import LABEL, Book
+from .docmodel import LABEL, Book, text_hash
 from .notation import is_notation_only, leading
 from .postedit import postedit
-from .protect import book_players, fill_placeholders, is_intact, protect, unprotect, with_placeholders
+from .protect import (book_players, fill_placeholders, is_intact, kept_terms, protect, unprotect,
+                      with_placeholders)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS blocks (
@@ -33,7 +34,19 @@ CREATE TABLE IF NOT EXISTS cache (
     out TEXT NOT NULL,
     status TEXT NOT NULL
 );
+-- The settings the translations were made with (source language, glossary, model), one row each.
+CREATE TABLE IF NOT EXISTS job (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
+
+
+def block_key(text: str, keep_terms=()) -> str:
+    """What a text's translation is saved under: the text, and the names of the do-not-translate list that it
+    holds. A name added to the list is kept in the text that has it, which is translated again; no other is."""
+    names = kept_terms(text, keep_terms)
+    return text_hash("\0".join([text, *names])) if names else text_hash(text)
 
 
 class JobStore:
@@ -44,8 +57,9 @@ class JobStore:
             if "reason" not in {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
 
-    def load(self, book: Book):
-        rows = [(b.id, b.hash, b.text, int(b.translatable)) for b in book.blocks]
+    def load(self, book: Book, keep_terms=(), made_with: dict[str, str] | None = None):
+        self._settings(made_with or {})
+        rows = [(b.id, block_key(b.text, keep_terms), b.text, int(b.translatable)) for b in book.blocks]
         # A block whose text changed (new PDF, or improved extraction) starts over; text that
         # was already translated elsewhere is still reused through its hash.
         self.db.executemany("""
@@ -59,6 +73,17 @@ class JobStore:
         # Untranslatable blocks (code) are final as they are.
         self.db.execute("UPDATE blocks SET out = src, status = 'done' WHERE translatable = 0 AND status = 'pending'")
         self.db.commit()
+
+    def _settings(self, made_with: dict[str, str]):
+        """Translations made with other settings (another source language, glossary or model) are made again.
+        A setting not known ("", the model of a server started elsewhere) changes nothing, nor does one that the
+        job did not record (a job saved before its settings were recorded keeps its translations)."""
+        known = {k: v for k, v in made_with.items() if v}
+        saved = dict(self.db.execute("SELECT key, value FROM job").fetchall())
+        if any(saved.get(k, v) != v for k, v in known.items()):
+            self.db.execute("DELETE FROM cache")
+            self.db.execute("UPDATE blocks SET out = NULL, status = 'pending', reason = '' WHERE translatable = 1")
+        self.db.executemany("INSERT OR REPLACE INTO job (key, value) VALUES (?, ?)", known.items())
 
     def pending(self) -> list[tuple[str, str, str]]:
         return self.db.execute("SELECT id, hash, src FROM blocks WHERE status = 'pending' ORDER BY id").fetchall()
@@ -416,13 +441,14 @@ def _keep_names(book: Book, store: JobStore) -> None:
 
 
 def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, keep_terms=(), on_progress=None,
-                   should_stop=None) -> bool:
+                   should_stop=None, made_with: dict[str, str] | None = None) -> bool:
     """Translate every pending block of ``book`` with ``translate(text) -> text`` and save it in ``store``.
 
     Returns True when the whole book is done, False when ``should_stop()`` asked to pause;
-    work in flight is finished and saved before returning.
+    work in flight is finished and saved before returning. ``made_with`` names the settings the translation
+    depends on (see ``JobStore._settings``).
     """
-    store.load(book)
+    store.load(book, keep_terms, made_with)
     inline_code = {b.id: b.keep for b in book.blocks}
     # The players of the book's game headers come back as they are in all its text ("Darga" is no "Dama").
     players = book_players([b.text for b in book.blocks if b.translatable])

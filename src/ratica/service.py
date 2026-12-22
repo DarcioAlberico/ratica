@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import boardfonts, diagram_ocr, hardware, install, paths, textocr
 from .docmodel import Book
-from .engine import Engine, EngineConfig, make_translator
+from .engine import Engine, EngineConfig, made_with, make_translator
 from .extract import extract
 from .layout import write_layout_pdf
 from .contractions import contract_all
@@ -211,9 +211,12 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
                     if b.translatable and b.id not in done_before and not store.done_for_hash(b.hash))
     t0 = time.monotonic()
 
+    model = Path(settings.model).name if settings and settings.model else ""  # not known for a server of its own
+
     def run(url, slots):
         return translate_book(book, store, make_translator(url, source, lang), slots=slots, keep_terms=keep_terms,
-                              on_progress=on_progress, should_stop=should_stop)
+                              on_progress=on_progress, should_stop=should_stop,
+                              made_with=made_with(source, lang, model))
 
     if server_url:
         finished = run(server_url, settings.slots if settings else 1)

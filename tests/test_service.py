@@ -175,3 +175,34 @@ def test_an_output_that_cannot_be_written_does_not_stop_the_others(tmp_path, mon
         service.translate_pdf(pdf, "pt", server_url="http://x", ocr=False)
     for written in ("book.pt.epub", "book.pt.csv", "book.pt.review.html"):
         assert (tmp_path / written).is_file()
+
+
+def test_a_book_translated_again_from_another_language_or_with_another_glossary_is_made_anew(tmp_path, monkeypatch):
+    """The saved progress kept the translation from the language chosen first: choosing the right one, or getting
+    a corrected glossary, changed nothing, not even with "Translate again"."""
+    from ratica import engine, service
+    asked = []
+
+    def translator(url, source, target):
+        def translate(text):
+            asked.append(source)
+            return text.upper()
+        return translate
+
+    monkeypatch.setattr(service, "make_translator", translator)
+    glossary = tmp_path / "glossary"
+    glossary.mkdir()
+    (glossary / "en-pt.csv").write_text("source,target\nbishop,bispo\n", encoding="utf-8")
+    monkeypatch.setattr(engine, "GLOSSARY_DIR", glossary)
+    pdf = _book(tmp_path / "book.pdf", "The bishop pair is strong.")
+
+    def run(source):
+        asked.clear()
+        service.translate_pdf(pdf, "pt", server_url="http://x", source=source, ocr=False)
+        return asked[:]
+
+    assert run("en") == ["en"]
+    assert run("en") == []
+    assert run("de") == ["de"]
+    (glossary / "en-pt.csv").write_text("source,target\nbishop,bispo\npair,par\n", encoding="utf-8")
+    assert run("de") == ["de"]
