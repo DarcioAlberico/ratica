@@ -841,6 +841,34 @@ def _without_line_spacing(content: bytes) -> bytes:
     return SPACING.sub(plain, content)
 
 
+def _link_key(link: dict) -> tuple:
+    return (link["kind"], tuple(round(v, 1) for v in link["from"]), link.get("page"), link.get("uri"),
+            link.get("name"), link.get("file"))
+
+
+def _put_back_links(page, links: list[dict]):
+    """The links the erasing took away, back where they were: the translation stands where the text was."""
+    left = {_link_key(link) for link in page.get_links()}
+    for link in links:
+        if _link_key(link) not in left:
+            page.insert_link({k: v for k, v in link.items() if k not in ("xref", "id")})
+
+
+def _translate_outline(doc, book: Book, translations: dict[str, str]):
+    """The book's outline (the bookmarks beside its pages) with the titles its translated blocks have, translated.
+    A title that is no block's text (one the outline words its own way) stays as it is."""
+    toc = doc.get_toc(simple=False)
+    titles = {" ".join(b.text.split()): translations[b.id] for b in book.blocks
+              if b.translatable and translations.get(b.id) not in (None, b.text)}
+    changed = False
+    for entry in toc:
+        title = titles.get(" ".join(entry[1].split()))
+        if title:
+            entry[1], changed = title, True
+    if changed:
+        doc.set_toc(toc)
+
+
 def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: dict[str, str] | None = None) -> Path:
     """``unplaced``, when given, receives the translated blocks the page keeps in the source language, with the
     reason (``OVERLAPS``, ``TOO_SMALL``)."""
@@ -950,6 +978,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                 unplaced.setdefault(b.id, TOO_SMALL)
         pictures = _sign_pictures(page, erased, known)
         before = _characters(page) if pno in book.contents_pages else []
+        links = page.get_links()  # erasing the text takes away the links over it
         for box in redacted:
             page.add_redact_annot(box, fill=False)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
@@ -968,6 +997,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                 page.add_redact_annot(rect + (-1, -0.3, 1, 0.3), fill=False)
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, text=pymupdf.PDF_REDACT_TEXT_NONE,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
+        _put_back_links(page, links)
         for p in plans:
             if id(p.part) in under and ends[id(p)]:
                 (rect, colour), x1 = under[id(p.part)], max(x for x, _ in ends[id(p)])
@@ -982,6 +1012,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                     page.draw_rect(patch, color=None, fill=fill, width=0)
             page.insert_htmlbox(box, p.body, css=css, scale_low=0, archive=_fonts)
 
+    _translate_outline(doc, book, translations)
     doc.set_metadata({**doc.metadata, "producer": "Ratica"})
     save_compact(doc, path)
     doc.close()
