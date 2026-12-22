@@ -10,6 +10,7 @@ into the original layout.
 """
 import re
 from collections import Counter
+from dataclasses import dataclass, field
 from functools import cache, partial
 from itertools import pairwise
 from pathlib import Path
@@ -1050,132 +1051,256 @@ def _even_sizes(spans: list[dict]) -> None:
             s["size"] = sizes[len(sizes) // 2]
 
 
+@dataclass
+class _Page:
+    """A page as its blocks are read: its number, what is drawn on it, and what is measured on it once."""
+    number: int
+    page: object
+    content: dict
+    scanned: bool
+    listed: bool  # a page of contents or of an index
+    dots: list
+    chars: object  # its characters, read only when asked for
+    lines: list  # its lines, on a listed page
+    columns: list
+    entry_gap: float | None
+    _cells: list | None = field(default=None, repr=False)
+    _spacing: tuple | None = field(default=None, repr=False)
+
+    @classmethod
+    def read(cls, number, page, content, scans, listed) -> "_Page":
+        is_listed = number in listed
+        lines = contents.line_boxes(content) if is_listed else []
+        return cls(number, page, content, number in scans, is_listed, drawn_dots(page),
+                   cache(partial(contents.page_chars, page)), lines, contents.column_starts(lines),
+                   contents.entry_gap(content) if is_listed else None)
+
+    def cells(self) -> list[dict]:
+        if self._cells is None:
+            self._cells = _page_cells(self.content)
+        return self._cells
+
+    def spacing(self) -> tuple:
+        """(measure, leading) of the page's text."""
+        if self._spacing is None:
+            self._spacing = (_measure(self.content), _leading(self.content))
+        return self._spacing
+
+
 def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), scans=frozenset(),
                 words: Counter | None = None, chessbase=(), listed=frozenset()):
     """Yield one dict per text segment or image, with its text, style and position."""
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
-        height = page.rect.height
-        page_cells = None
-        measure = leading = None
-        dots = drawn_dots(page)
-        page_chars = cache(partial(contents.page_chars, page))
-        page_lines = contents.line_boxes(content) if pno in listed else []
-        columns = contents.column_starts(page_lines)
-        entry_gap = contents.entry_gap(content) if pno in listed else None
+        at = _Page.read(pno, page, content, scans, listed)
         for b in content["blocks"]:
             if b["type"] == 1:
-                x0, y0, x1, y1 = b["bbox"]
-                if pno in scans and (x1 - x0) * (y1 - y0) >= scanned.SCAN_COVER * abs(page.rect):
-                    continue  # the scanned page itself: its diagrams are cut out of it later
-                if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
-                    yield {"image": b["image"], "ext": b["ext"], "width": x1 - x0, "page": pno, "in_margin": False,
-                           "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
-                           "text": "", "size": 0,
-                           "keep": [], "marker": "", "part": None}
-                continue
-            if b["type"] != 0:
-                continue
-            lines = []
-            for l in b["lines"]:
-                line_spans = [_recognise(page, sp, symbolic)
-                              for sp in chessfonts.decode_line(drop_accents(l["spans"]), figurines, chessbase)]
-                if pno in scans:
-                    _even_sizes(line_spans)
-                lines.append({"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
-                              "spans": [s for s in line_spans if s["text"].strip()]})
-            if pno in listed:
-                contents.split_leaders(lines, page_chars)
-            lines = [l for l in lines if l["spans"]] or lines
-            _read_bullets(lines)
-            spans = [s for l in lines for s in l["spans"]]
-            if not spans:
-                continue
-            chars = sum(len(s["text"].strip()) for s in spans)
-            # Diagram fonts are not mathematics: a board in the same block as prose is cut out below.
-            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised") and not s.get("bullet")
-                          and not chessfonts.is_diagram_font(_font(s))]
-            math_chars = sum(len(s["text"].strip()) for s in math_spans)
-            misencoded = any(MISENCODED_MATH.search(s["text"]) or UNMAPPED.search(s["text"]) for s in math_spans)
-            if any(s.get("recognised") for s in spans) and sum(len(l["text"].split()) for l in lines) < PROSE_WORDS:
-                misencoded = True  # a recognised symbol in a short text: an equation, keep it as it is
-            # An OCR layer's font (Tesseract's GlyphLessFont is fixed pitch) says nothing of the printed type.
-            mono = pno not in scans and all(_is_mono(s) for s in spans)
-            keep = [] if mono or pno in scans else [s["text"].strip() for s in spans if _is_mono(s)]
-            y0, y1 = b["bbox"][1], b["bbox"][3]
-            base = {"mono": mono, "page": pno, "in_margin": y1 < height * MARGIN or y0 > height * (1 - MARGIN),
-                    "figure": any(_is_vertical(l) for l in b["lines"]), "diagram": False}
-            if (_diagram_share(spans) >= DIAGRAM_SHARE and not _text_by_board(lines)) or (
-                    math_chars >= FORMULA_SHARE * chars
-                    and chessfonts.looks_like_board(" ".join(l["text"] for l in lines))):
-                text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())
-                part = _style(spans, pno, b["bbox"], text, len(lines), shapes)
-                # A board is neither translated nor a formula: text next to it is a caption, not a numerator.
-                yield {**base, "diagram": True, "text": text, "keep": [], "marker": "", "mark": False,
-                       "formula": False, "size": part.size, "part": part}
-                continue
-            scripted = _script_spans(lines) >= FORMULA_SCRIPTS and chars < FORMULA_MAX_CHARS
-            rows = _rows(lines)
-            fraction = len(rows) >= 3 and chars < FORMULA_MAX_CHARS and _has_fraction_bar(
-                sorted(rows, key=lambda r: r["bbox"][1]))
-            if pno in listed:  # "The Attack with Other 3rd Moves"
-                scripted = fraction = False
-            if mono or base["figure"] or misencoded or math_chars >= FORMULA_SHARE * chars or scripted or fraction:
-                text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())
-                part = _style(spans, pno, b["bbox"], text, len(lines), shapes)
-                yield {**base, "text": text, "keep": [], "marker": "", "mark": False,
-                       "formula": not mono and not base["figure"], "size": part.size, "part": part}
-                continue
-            cells = [_cells(r, columns) for r in rows]
-            cells = [[r] if _justified_words(c, r, rows, cells) else c for c, r in zip(cells, rows)]
-            if pno in listed and not contents.is_prose(rows, contents.column_edge(page_lines, rows[0]["bbox"][0]),
-                                                       entry_gap):
-                segments = [("", seg) for seg in _entry_segments(cells, page_lines, entry_gap)]
-            elif any(len(c) > 1 for c in cells):
-                if page_cells is None:
-                    page_cells = _page_cells(content)
-                segments = [("", seg) for seg in _cell_segments(cells, page_cells)]
-            else:
-                if measure is None:
-                    measure, leading = _measure(content), _leading(content)
-                segments = []
-                for whole in _split_board_lines([c[0] for c in cells]):
-                    for group in _split_disjoint(whole):
-                        for marker, seg in _split_items(group, dots):
-                            pieces = [piece for spaced in _split_spaced(seg, leading)
-                                      for moves in _split_move_lines(spaced, shapes)
-                                      for styled in _split_styles(moves, shapes, measure)
-                                      for piece in (_split_indents(styled) if not marker else [styled])]
-                            # The marker is the first piece's: a heading cut from the text under it ("12. ♗e2"
-                            # over "12. ♖g1 ♗b7 …") does not number that text again.
-                            segments += [(marker if k == 0 else "", piece) for k, piece in enumerate(pieces)]
-            for marker, seg in segments:
-                text = _join_lines([l["text"] for l in seg], words)
-                seg_spans = [s for l in seg for s in l["spans"]]
-                rect = _ink_rect(seg_spans[0])
-                for s in seg_spans[1:]:
-                    rect |= _ink_rect(s)
-                part = _style(seg_spans, pno, rect, text, len(seg), shapes)
-                if _diagram_share(seg_spans) >= DIAGRAM_SHARE:  # a board set in the same block as the prose
-                    yield {**base, "diagram": True, "text": "\n".join(l["text"].rstrip() for l in seg),
-                           "keep": [], "marker": "", "mark": False, "formula": False, "size": part.size,
-                           "part": part}
-                    continue
-                part.indent = round(max(0.0, seg[0]["bbox"][0] - min(l["bbox"][0] for l in seg)), 2)
-                part.marker_in_box = not seg[0].get("own_marker")
-                part.boxes = [tuple(round(v, 2) for v in _line_box(l)) for l in seg if l["spans"]]
-                part.leader = seg[-1]["spans"][-1].get("leader")
-                part.limit = seg[0].get("limit") if len(seg) == 1 else None
-                part.ascent = round(seg_spans[0]["origin"][1] - rect.y0, 2)
-                if len(seg) >= 3:
-                    rights = [l["bbox"][2] for l in seg[:-1]]
-                    part.justified = max(rights) - min(rights) < 0.5 * part.size
-                seg_misencoded = any(_font(s) in symbolic and not s.get("recognised") and MISENCODED_MATH.search(s["text"])
-                                     for s in seg_spans)
-                # A short text with sub- or superscripts ("Power" + "dynamic") is part of an equation.
-                seg_scripted = pno not in listed and _script_spans(seg) > 0 and len(text.split()) < PROSE_WORDS
-                yield {**base, "text": text, "marker": marker, "keep": [k for k in keep if k in text],
-                       "formula": has_unmapped_chars(text) or seg_misencoded or seg_scripted, "mark": not marker and bool(NO_WORDS.match(text) or chessfonts.BOARD_AXIS.match(text)),
-                       "size": part.size, "part": part}
+                yield from _image_entry(b, at)
+            elif b["type"] == 0:
+                yield from _text_entries(b, at, symbolic, shapes, figurines, chessbase, words)
+
+
+def _image_entry(b, at: _Page):
+    x0, y0, x1, y1 = b["bbox"]
+    if at.scanned and (x1 - x0) * (y1 - y0) >= scanned.SCAN_COVER * abs(at.page.rect):
+        return  # the scanned page itself: its diagrams are cut out of it later
+    if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
+        yield {"image": b["image"], "ext": b["ext"], "width": x1 - x0, "page": at.number, "in_margin": False,
+               "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
+               "text": "", "size": 0,
+               "keep": [], "marker": "", "part": None}
+
+
+def _text_entries(b, at: _Page, symbolic, shapes, figurines, chessbase, words):
+    lines = _block_lines(b, at, symbolic, figurines, chessbase)
+    spans = _spans(lines)
+    if not spans:
+        return
+    base = _base_entry(b, at, spans)
+    chars = _chars(spans)
+    math_spans = _math_spans(spans, symbolic)
+    whole = _board_entry(b, at, lines, spans, base, shapes, chars, _chars(math_spans))
+    if whole:
+        yield whole
+        return
+    rows = _rows(lines)
+    whole = _formula_entry(b, at, lines, spans, rows, base, shapes, chars, math_spans)
+    if whole:
+        yield whole
+        return
+    keep = [] if base["mono"] or at.scanned else _mono_texts(spans)
+    for marker, seg in _segments(rows, at, shapes):
+        yield _segment_entry(seg, marker, base, keep, at, symbolic, shapes, words)
+
+
+def _spans(lines) -> list[dict]:
+    return [s for l in lines for s in l["spans"]]
+
+
+def _math_spans(spans, symbolic) -> list[dict]:
+    """The spans in a font of symbols that are no recognised sign and no bullet. Diagram fonts are not
+    mathematics: a board in the same block as prose is cut out later."""
+    return [s for s in spans if _font(s) in symbolic and not s.get("recognised") and not s.get("bullet")
+            and not chessfonts.is_diagram_font(_font(s))]
+
+
+def _mono_texts(spans) -> list[str]:
+    """The texts set in a fixed-pitch font, kept as they are inside a translated paragraph (code)."""
+    return [s["text"].strip() for s in spans if _is_mono(s)]
+
+
+def _block_line(l, at: _Page, symbolic, figurines, chessbase) -> dict:
+    line_spans = [_recognise(at.page, sp, symbolic)
+                  for sp in chessfonts.decode_line(drop_accents(l["spans"]), figurines, chessbase)]
+    if at.scanned:
+        _even_sizes(line_spans)
+    return {"text": "".join(s["text"] for s in line_spans), "bbox": l["bbox"],
+            "spans": [s for s in line_spans if s["text"].strip()]}
+
+
+def _block_lines(b, at: _Page, symbolic, figurines, chessbase) -> list[dict]:
+    lines = [_block_line(l, at, symbolic, figurines, chessbase) for l in b["lines"]]
+    if at.listed:
+        contents.split_leaders(lines, at.chars)
+    lines = [l for l in lines if l["spans"]] or lines
+    _read_bullets(lines)
+    return lines
+
+
+def _chars(spans) -> int:
+    return sum(len(s["text"].strip()) for s in spans)
+
+
+def _base_entry(b, at: _Page, spans) -> dict:
+    y0, y1 = b["bbox"][1], b["bbox"][3]
+    height = at.page.rect.height
+    # An OCR layer's font (Tesseract's GlyphLessFont is fixed pitch) says nothing of the printed type.
+    return {"mono": not at.scanned and all(_is_mono(s) for s in spans), "page": at.number,
+            "in_margin": y1 < height * MARGIN or y0 > height * (1 - MARGIN),
+            "figure": any(_is_vertical(l) for l in b["lines"]), "diagram": False}
+
+
+def _whole_entry(b, at: _Page, lines, spans, base, shapes, diagram: bool, formula: bool) -> dict:
+    """The block as one entry, its lines as they are."""
+    text = "\n".join(l["text"].rstrip() for l in lines if l["text"].strip())
+    part = _style(spans, at.number, b["bbox"], text, len(lines), shapes)
+    return {**base, "diagram": diagram, "text": text, "keep": [], "marker": "", "mark": False,
+            "formula": formula, "size": part.size, "part": part}
+
+
+def _board_entry(b, at: _Page, lines, spans, base, shapes, chars: int, math_chars: int) -> dict | None:
+    """A block that is a board. It is neither translated nor a formula: text next to it is a caption, not a
+    numerator."""
+    if _diagram_share(spans) >= DIAGRAM_SHARE and not _text_by_board(lines):
+        return _whole_entry(b, at, lines, spans, base, shapes, diagram=True, formula=False)
+    if math_chars >= FORMULA_SHARE * chars and chessfonts.looks_like_board(" ".join(l["text"] for l in lines)):
+        return _whole_entry(b, at, lines, spans, base, shapes, diagram=True, formula=False)
+    return None
+
+
+def _formula_entry(b, at: _Page, lines, spans, rows, base, shapes, chars: int, math_spans) -> dict | None:
+    """A block kept as it is: code (``mono``), vertical text, or an equation."""
+    if (base["mono"] or base["figure"] or _misencoded(lines, spans, math_spans)
+            or _chars(math_spans) >= FORMULA_SHARE * chars or _set_as_formula(lines, rows, chars, at.listed)):
+        return _whole_entry(b, at, lines, spans, base, shapes, diagram=False,
+                            formula=not base["mono"] and not base["figure"])
+    return None
+
+
+def _misencoded(lines, spans, math_spans) -> bool:
+    if any(MISENCODED_MATH.search(s["text"]) or UNMAPPED.search(s["text"]) for s in math_spans):
+        return True
+    # A recognised symbol in a short text: an equation, keep it as it is.
+    return any(s.get("recognised") for s in spans) and sum(len(l["text"].split()) for l in lines) < PROSE_WORDS
+
+
+def _set_as_formula(lines, rows, chars: int, listed: bool) -> bool:
+    """A short block with sub- and superscripts, or over and under a fraction bar. Not on a page of contents:
+    "The Attack with Other 3rd Moves"."""
+    if listed or chars >= FORMULA_MAX_CHARS:
+        return False
+    return _script_spans(lines) >= FORMULA_SCRIPTS or (
+        len(rows) >= 3 and _has_fraction_bar(sorted(rows, key=lambda r: r["bbox"][1])))
+
+
+def _segments(rows, at: _Page, shapes) -> list[tuple[str, list[dict]]]:
+    """(marker, lines) of each piece the block is cut into: entries of contents, cells of a table, paragraphs."""
+    cells = _row_cells(rows, at)
+    if at.listed and not contents.is_prose(rows, contents.column_edge(at.lines, rows[0]["bbox"][0]), at.entry_gap):
+        return [("", seg) for seg in _entry_segments(cells, at.lines, at.entry_gap)]
+    if any(len(c) > 1 for c in cells):
+        return [("", seg) for seg in _cell_segments(cells, at.cells())]
+    return _text_segments([c[0] for c in cells], at, shapes)
+
+
+def _row_cells(rows, at: _Page) -> list[list[dict]]:
+    """The cells of each row; a justified line whose wide spaces only look like columns is one cell."""
+    cells = [_cells(r, at.columns) for r in rows]
+    return [[r] if _justified_words(c, r, rows, cells) else c for c, r in zip(cells, rows)]
+
+
+def _pieces(seg, marker: str, at: _Page, shapes) -> list[list[dict]]:
+    """A paragraph cut where a wider space, a line of moves, a change of style or (unnumbered) an indent
+    starts another."""
+    measure, leading = at.spacing()
+    return [piece for spaced in _split_spaced(seg, leading)
+            for moves in _split_move_lines(spaced, shapes)
+            for styled in _split_styles(moves, shapes, measure)
+            for piece in (_split_indents(styled) if not marker else [styled])]
+
+
+def _text_segments(lines, at: _Page, shapes) -> list[tuple[str, list[dict]]]:
+    segments = []
+    for whole in _split_board_lines(lines):
+        for group in _split_disjoint(whole):
+            for marker, seg in _split_items(group, at.dots):
+                pieces = _pieces(seg, marker, at, shapes)
+                # The marker is the first piece's: a heading cut from the text under it ("12. ♗e2"
+                # over "12. ♖g1 ♗b7 …") does not number that text again.
+                segments += [(marker if k == 0 else "", piece) for k, piece in enumerate(pieces)]
+    return segments
+
+
+def _segment_entry(seg, marker: str, base, keep, at: _Page, symbolic, shapes, words) -> dict:
+    text = _join_lines([l["text"] for l in seg], words)
+    seg_spans = _spans(seg)
+    rect = _ink_rect(seg_spans[0])
+    for s in seg_spans[1:]:
+        rect |= _ink_rect(s)
+    part = _style(seg_spans, at.number, rect, text, len(seg), shapes)
+    if _diagram_share(seg_spans) >= DIAGRAM_SHARE:  # a board set in the same block as the prose
+        return {**base, "diagram": True, "text": "\n".join(l["text"].rstrip() for l in seg),
+                "keep": [], "marker": "", "mark": False, "formula": False, "size": part.size, "part": part}
+    _place(part, seg, seg_spans, rect)
+    return {**base, "text": text, "marker": marker, "keep": [k for k in keep if k in text],
+            "formula": _segment_formula(seg, seg_spans, text, symbolic, at.listed), "mark": _is_mark(text, marker),
+            "size": part.size, "part": part}
+
+
+def _place(part: Part, seg, seg_spans, rect):
+    """Where the segment's lines stand: its indent, its boxes, its dots to a page number, its first baseline."""
+    part.indent = round(max(0.0, seg[0]["bbox"][0] - min(l["bbox"][0] for l in seg)), 2)
+    part.marker_in_box = not seg[0].get("own_marker")
+    part.boxes = [tuple(round(v, 2) for v in _line_box(l)) for l in seg if l["spans"]]
+    part.leader = seg[-1]["spans"][-1].get("leader")
+    part.limit = seg[0].get("limit") if len(seg) == 1 else None
+    part.ascent = round(seg_spans[0]["origin"][1] - rect.y0, 2)
+    if len(seg) >= 3:
+        rights = [l["bbox"][2] for l in seg[:-1]]
+        part.justified = max(rights) - min(rights) < 0.5 * part.size
+
+
+def _segment_formula(seg, seg_spans, text: str, symbolic, listed: bool) -> bool:
+    if has_unmapped_chars(text):
+        return True
+    if any(_font(s) in symbolic and not s.get("recognised") and MISENCODED_MATH.search(s["text"])
+           for s in seg_spans):
+        return True
+    # A short text with sub- or superscripts ("Power" + "dynamic") is part of an equation.
+    return not listed and _script_spans(seg) > 0 and len(text.split()) < PROSE_WORDS
+
+
+def _is_mark(text: str, marker: str) -> bool:
+    return not marker and bool(NO_WORDS.match(text) or chessfonts.BOARD_AXIS.match(text))
 
 
 CHAPTER_HEAD_PAGES = 3  # a margin text on this many pages …
@@ -1526,70 +1651,122 @@ def extract(path, picture_text: bool = True) -> Book:
     """``picture_text``: read the text drawn inside pictures too (``picturetext``), with Tesseract."""
     path = Path(path)
     doc = pymupdf.open(path)
+    page_dicts = _page_dicts(doc)
+    all_spans = _all_spans(page_dicts)
+    figurines = chessfonts.lone_piece_fonts(all_spans)
+    chessbase = chessfonts.chessbase_fonts(all_spans)
+    scans = _scanned_pages(doc)
+    listed = contents.contents_pages(page_dicts) - scans
+    symbolic = _symbolic(page_dicts, listed, chessbase)
+    shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
+    words = book_words(page_dicts)
+    _tidy(doc, page_dicts, listed)
+    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase, listed))
+    blocks = _blocks(_with_headers(raw, len(doc)))
+    blocks = _arranged(doc, blocks, page_dicts, scans, listed, words, picture_text)
+    book = Book(source=str(path), title=_title(doc, blocks, path), blocks=blocks, scanned_pages=scans,
+                contents_pages=listed)
+    meta = doc.metadata or {}
+    book.warnings += [*_scan_warnings(blocks, scans), *_source_warnings(doc, blocks, meta),
+                      *_ocr_warnings(doc, all_spans, meta)]
+    return book
+
+
+def _page_dicts(doc) -> list[dict]:
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
     known = {}  # figurines and signs drawn as pictures inside the text become characters again
     for content in page_dicts:
         glyph_images.put_in_lines(content, glyph_images.glyphs_in(content, known))
-    all_spans = [(s["font"], s["text"]) for d in page_dicts for b in d["blocks"]
-                 for l in b.get("lines", []) for s in l["spans"]]
-    figurines = chessfonts.lone_piece_fonts(all_spans)
-    chessbase = chessfonts.chessbase_fonts(all_spans)
-    scans = {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
-    listed = contents.contents_pages(page_dicts) - scans
-    letters = [pair for pno, d in enumerate(page_dicts, start=1) for pair in contents.spans_of(d, dots=pno not in listed)]
-    # Figurine fonts hold few letters, but they set chess notation, not mathematics.
-    symbolic = {f for f in symbolic_fonts(letters)
-                if not chessfonts.is_figurine_font(f)} - {_base_name(f) for f in chessbase}
-    shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
-    words = book_words(page_dicts)
+    return page_dicts
+
+
+def _all_spans(page_dicts) -> list[tuple[str, str]]:
+    """(font, text) of every span of the book."""
+    return [(s["font"], s["text"]) for d in page_dicts for b in d["blocks"] for l in b.get("lines", [])
+            for s in l["spans"]]
+
+
+def _scanned_pages(doc) -> set[int]:
+    return {pno for pno, page in enumerate(doc, start=1) if scanned.is_scanned(page)}
+
+
+def _symbolic(page_dicts, listed, chessbase) -> set[str]:
+    """The fonts of symbols (mathematics). Figurine fonts hold few letters, but they set chess notation."""
+    letters = [pair for pno, d in enumerate(page_dicts, start=1)
+               for pair in contents.spans_of(d, dots=pno not in listed)]
+    return {f for f in symbolic_fonts(letters) if not chessfonts.is_figurine_font(f)} - {
+        _base_name(f) for f in chessbase}
+
+
+def _tidy(doc, page_dicts, listed):
+    """Lines of a font drawn taller than it is, and the tabs of contents pages, made what they look like."""
     for content in page_dicts:
         contents.trim_tall_lines(content)
     for pno in listed:
         contents.drop_tabs(page_dicts[pno - 1], contents.page_chars(doc[pno - 1]))
-    raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase, listed))
-    furniture = _furniture_keys(raw, len(doc))
-    offsets = _page_offsets(raw, len(doc))
-    # Running headers are translated in place; bare page numbers are dropped.
+
+
+def _with_headers(raw: list[dict], pages: int) -> list[dict]:
+    """``raw`` with its running headers marked: they are translated in place. Bare page numbers are dropped."""
+    furniture = _furniture_keys(raw, pages)
+    offsets = _page_offsets(raw, pages)
     for r in raw:
         r["header"] = _is_furniture(r, furniture, offsets)
     _same_place_as_heads(raw)
-    raw = [r for r in raw if not (r["header"] and not any(c.isalpha() for c in r["text"]))]
+    return [r for r in raw if not (r["header"] and not any(c.isalpha() for c in r["text"]))]
 
-    body_sizes = Counter()
+
+def _body_size(raw: list[dict]) -> float:
+    """The size most of the text is set in."""
+    sizes = Counter()
     for r in raw:
         if not r["mono"] and r["text"] and not r["header"]:
-            body_sizes[r["size"]] += len(r["text"])
-    body = body_sizes.most_common(1)[0][0] if body_sizes else 0
-    heading_sizes = sorted({r["size"] for r in raw
-                            if not r["mono"] and r["text"] and r["size"] >= body * HEADING_RATIO},
-                           reverse=True)
+            sizes[r["size"]] += len(r["text"])
+    return sizes.most_common(1)[0][0] if sizes else 0
 
+
+def _heading_sizes(raw: list[dict]) -> list[float]:
+    """The sizes, largest first, of text set larger than the body: level 1 is the largest."""
+    body = _body_size(raw)
+    return sorted({r["size"] for r in raw if not r["mono"] and r["text"] and r["size"] >= body * HEADING_RATIO},
+                  reverse=True)
+
+
+KINDS = (("mono", "code"), ("figure", "figure"), ("diagram", "diagram"), ("formula", "formula"), ("mark", "mark"),
+         ("header", "header"), ("marker", "item"))  # the first that holds decides
+
+
+def _kind(r: dict, heading_sizes: list[float]) -> tuple[str, int]:
+    for flag, kind in KINDS:
+        if r[flag]:
+            return kind, 0
+    if r["size"] in heading_sizes and len(r["text"]) < 200:
+        return "heading", heading_sizes.index(r["size"]) + 1
+    return "paragraph", 0
+
+
+def _blocks(raw: list[dict]) -> list[Block]:
+    heading_sizes = _heading_sizes(raw)
     blocks = []
     for n, r in enumerate(raw):
         if "image" in r:
             blocks.append(Block(id=f"b{n:05d}", kind="image", text="", page=r["page"], image=r["image"],
                                 image_ext=r["ext"], width=round(r["width"])))
             continue
-        if r["mono"]:
-            kind, level = "code", 0
-        elif r["figure"]:
-            kind, level = "figure", 0
-        elif r["diagram"]:
-            kind, level = "diagram", 0
-        elif r["formula"]:
-            kind, level = "formula", 0
-        elif r["mark"]:
-            kind, level = "mark", 0
-        elif r["header"]:
-            kind, level = "header", 0
-        elif r["marker"]:
-            kind, level = "item", 0
-        elif r["size"] in heading_sizes and len(r["text"]) < 200:
-            kind, level = "heading", heading_sizes.index(r["size"]) + 1
-        else:
-            kind, level = "paragraph", 0
+        kind, level = _kind(r, heading_sizes)
         blocks.append(Block(id=f"b{n:05d}", kind=kind, text=r["text"], page=r["page"], level=level,
                             keep=r["keep"], marker=r["marker"], parts=[r["part"]]))
+    return blocks
+
+
+def _layered(blocks: list[Block], scans) -> set[int]:
+    """The scanned pages with a text layer to translate."""
+    return {b.page for b in blocks if b.page in scans and b.translatable}
+
+
+def _arranged(doc, blocks, page_dicts, scans, listed, words, picture_text: bool) -> list[Block]:
+    """The blocks in reading order, the halves of a paragraph joined, and the diagrams and titles drawn as
+    pictures found."""
     _absorb_fragments(blocks, listed)
     blocks = _column_order(blocks, {pno: page.rect.width for pno, page in enumerate(doc, start=1)})
     blocks = _ocr_paragraphs(blocks, scans, words)
@@ -1598,41 +1775,52 @@ def extract(path, picture_text: bool = True) -> Book:
     _mark_centred(blocks, page_dicts, listed)
     blocks = _picture_diagrams(doc, blocks)
     # Only the pages that got a text layer are translated: a page without one stays out, diagrams and all.
-    blocks = _scan_diagrams(doc, blocks, {b.page for b in blocks if b.page in scans and b.translatable})
+    blocks = _scan_diagrams(doc, blocks, _layered(blocks, scans))
     # Titles drawn as pictures, on the pages written over in place (a book typeset anew keeps its pictures).
-    layered_pages = {b.page for b in blocks if b.page in scans and b.translatable}
-    if picture_text and not layered_pages and any(b.translatable for b in blocks):
+    if picture_text and not _layered(blocks, scans) and any(b.translatable for b in blocks):
         blocks = picturetext.find(doc, blocks)
+    return blocks
 
-    title = doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
-    book = Book(source=str(path), title=title, blocks=blocks, scanned_pages=scans, contents_pages=listed)
-    meta = doc.metadata or {}
-    ocr = chessfonts.ocr_layer({_base_name(f) for f, _ in all_spans},
-                               " ".join(filter(None, (meta.get("producer"), meta.get("creator")))))
-    layered = {b.page for b in blocks if b.page in scans and b.translatable}
+
+def _title(doc, blocks: list[Block], path: Path) -> str:
+    return doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
+
+
+def _scan_warnings(blocks: list[Block], scans) -> list[str]:
+    layered = _layered(blocks, scans)
+    out = []
     if layered:
-        book.warnings.append(f"{len(layered)} pages are scans with an OCR text layer: the translation is typeset "
-                             "anew (EPUB and a new PDF), because the scanned words cannot be erased")
+        out.append(f"{len(layered)} pages are scans with an OCR text layer: the translation is typeset "
+                   "anew (EPUB and a new PDF), because the scanned words cannot be erased")
     if layered and len(scans) > len(layered):
-        book.warnings.append(f"{len(scans) - len(layered)} scanned pages have no text layer and are left out of the "
-                             "translation")
+        out.append(f"{len(scans) - len(layered)} scanned pages have no text layer and are left out of the "
+                   "translation")
+    return out
+
+
+def _source_warnings(doc, blocks: list[Block], meta: dict) -> list[str]:
     if (meta.get("producer") or "").startswith(scanned.CHESSVISIONOFF):
-        book.warnings.append("the text layer comes from ChessVisionOFF, which writes figurines as English letters "
-                             "(♘ as N): writing the moves as figurines (--notation figurine) puts them back")
-    elif not any(b.translatable for b in blocks) and any(scanned.picture_cover(p) >= scanned.SCAN_COVER
-                                                         for p in doc):
-        book.warnings.append("this PDF is a scan with no text to translate: install Tesseract (the free OCR "
-                             "program) and Ratica reads its pages itself, or give it a text layer first, e.g. with "
-                             "ChessVisionOFF (cvoff-texto-pesquisavel book.pdf --piso 0), and translate that PDF")
+        return ["the text layer comes from ChessVisionOFF, which writes figurines as English letters "
+                "(♘ as N): writing the moves as figurines (--notation figurine) puts them back"]
+    if not any(b.translatable for b in blocks) and any(scanned.picture_cover(p) >= scanned.SCAN_COVER for p in doc):
+        return ["this PDF is a scan with no text to translate: install Tesseract (the free OCR "
+                "program) and Ratica reads its pages itself, or give it a text layer first, e.g. with "
+                "ChessVisionOFF (cvoff-texto-pesquisavel book.pdf --piso 0), and translate that PDF"]
+    return []
+
+
+def _ocr_warnings(doc, all_spans, meta: dict) -> list[str]:
     read_here = textocr.reading(doc)
     if read_here:
         figurines = ("its figurines were read again with ChessVisionOFF's glyph model, but some moves may still "
                      "be wrong" if read_here.get("glifos") else
                      "chess notation read from a scan is often wrong (a figurine read as a letter, 1 as l: put "
                      "ChessVisionOFF's glyph model in Ratica's models folder to read the figurines)")
-        book.warnings.append(f"the scanned pages were read here with Tesseract ({read_here.get('lingua')}): "
-                             f"{figurines}, and the translation keeps those errors")
-    elif ocr:
-        book.warnings.append(f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
-                             "often misread, and the translation keeps those errors")
-    return book
+        return [f"the scanned pages were read here with Tesseract ({read_here.get('lingua')}): "
+                f"{figurines}, and the translation keeps those errors"]
+    ocr = chessfonts.ocr_layer({_base_name(f) for f, _ in all_spans},
+                               " ".join(filter(None, (meta.get("producer"), meta.get("creator")))))
+    if ocr:
+        return [f"the text of this PDF comes from an OCR program ({ocr}): chess notation in it is "
+                "often misread, and the translation keeps those errors"]
+    return []
