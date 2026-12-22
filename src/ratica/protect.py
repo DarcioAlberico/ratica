@@ -6,6 +6,7 @@ every kept span came back verbatim.
 """
 import functools
 import re
+from collections import Counter
 
 from . import notation
 
@@ -152,7 +153,10 @@ def fill_placeholders(translation: str, spans: list[str]) -> str | None:
 
 
 def is_intact(translation: str, spans: list[str]) -> bool:
-    return all(s in translation for s in spans)
+    """True when ``translation`` has every kept span. A move given more than once must come back as many times (the
+    model drops a repeated one); a name may come back once ("Tal won because he played well")."""
+    return all(translation.count(span) >= (times if notation.is_notation_only(span) else 1)
+               for span, times in Counter(spans).items())
 
 
 def unprotect(text: str) -> str:
