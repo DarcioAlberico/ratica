@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import __version__, boardfonts, diagram_ocr, glyph_ocr, hardware, keeplist, lifeline, paths, textocr
 from .detect import detect_language
-from .engine import language_name
+from .engine import LANGUAGES, language_name
 from .extract import extract
 from .notation import NOTATION_STYLES
 from .service import Settings, book_estimate, load_settings, prepare, translate_pdf
@@ -165,7 +165,20 @@ def translate_command(a) -> int:
     return 0
 
 
+def _language(code: str) -> str:
+    """A language code as given (--to pt-BR, --source EN) in Ratica's form: its glossary, corrections and
+    contractions go by "pt", "en". The region goes (pt-BR is Ratica's "pt", Brazilian Portuguese), but not
+    Chinese's: zh-TW is not Ratica's Simplified "zh". A code Ratica has no name for is asked for as it is."""
+    code = code.strip().replace("_", "-").lower()
+    base = code.split("-")[0]
+    return base if code not in LANGUAGES and base in LANGUAGES and base != "zh" else code
+
+
 def main(argv=None) -> int:
+    # A console that cannot write a letter (cp1252, redirected on Windows) shows "?" rather than stop.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(prog="ratica", description="Translate PDF books on your own computer.")
     ap.add_argument("--version", action="version", version=f"ratica {__version__}")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -176,8 +189,9 @@ def main(argv=None) -> int:
 
     t = sub.add_parser("translate", help="translate a PDF into PDF + EPUB")
     t.add_argument("pdf")
-    t.add_argument("--to", required=True, help="target language code, e.g. tr, de, zh")
-    t.add_argument("--source", default="auto", help="source language code (default: detected from the book)")
+    t.add_argument("--to", required=True, type=_language, help="target language code, e.g. tr, de, zh")
+    t.add_argument("--source", default="auto", type=_language,
+                   help="source language code (default: detected from the book)")
     t.add_argument("--out", help="output folder (default: next to the PDF); a book named like another one "
                                     "already translated there gets \"name (2)\" and so on")
     t.add_argument("--keep", help="comma-separated names that must not be translated")

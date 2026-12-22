@@ -1,3 +1,5 @@
+import pytest
+
 from ratica.cli import main
 
 
@@ -81,6 +83,37 @@ def test_keep_file_adds_names_to_keep(book_pdf, tmp_path, monkeypatch):
     assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x", "--no-ocr",
                  "--keep", "Tal, Yusupov", "--keep-file", str(names)]) == 0
     assert seen["keep"] == ["Tal", "Yusupov", "Dvoretsky"]
+
+
+@pytest.mark.parametrize("given, meant", [("pt-BR", "pt"), ("PT", "pt"), ("de_DE", "de"), ("zh-TW", "zh-tw"),
+                                          ("fi", "fi")])
+def test_a_language_code_with_its_region_is_the_one_ratica_knows(book_pdf, monkeypatch, given, meant):
+    """--to pt-BR translated with no glossary, corrections or contractions: they go by "pt". Traditional Chinese is
+    not Ratica's Simplified "zh", and a language Ratica has no name for is still asked for as it is."""
+    from ratica import cli
+    seen = {}
+
+    def fake_translate(pdf, lang, settings, **kw):
+        seen["to"], seen["from"] = lang, kw["source"]
+        return {"pdf": "a.pdf", "epub": "a.epub"}
+
+    monkeypatch.setattr(cli, "translate_pdf", fake_translate)
+    assert main(["translate", str(book_pdf), "--to", given, "--source", "EN", "--server-url", "http://x",
+                 "--no-ocr"]) == 0
+    assert seen == {"to": meant, "from": "en"}
+
+
+def test_the_help_prints_on_a_console_that_cannot_write_every_letter(monkeypatch):
+    """Redirected on a Windows set up for Western languages, the output is cp1252: the help's \u2658 stopped it."""
+    import io
+    import sys
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", console)
+    with pytest.raises(SystemExit) as stop:
+        main(["translate", "--help"])
+    assert stop.value.code == 0
+    console.flush()
+    assert b"Nf3" in console.buffer.getvalue()
 
 
 def test_missing_keep_file_is_a_clear_error(book_pdf, tmp_path, capsys):
