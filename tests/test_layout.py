@@ -36,6 +36,32 @@ def test_page_count_and_images_stay_the_same(tmp_path):
     assert len(doc[0].get_images()) == 1
 
 
+def test_the_links_over_a_translated_paragraph_stay(tmp_path):
+    """Erasing the original text took away the links over it: 2,191 links of 177 translated books became 1,835."""
+    src = make_source(tmp_path / "src.pdf")
+    doc = pymupdf.open(src)
+    doc[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 120, 400, 135), "page": 1})
+    doc[0].insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 72, 300, 95), "uri": "https://x.org/"})
+    doc.save(tmp_path / "linked.pdf")
+    book = extract(tmp_path / "linked.pdf")
+    out = write_layout_pdf(book, translate_all(book, {LONG_EN: LONG_TR}), tmp_path / "out.pdf")
+    links = pymupdf.open(out)[0].get_links()
+    assert sorted((l["kind"], l.get("page"), l.get("uri")) for l in links) == [
+        (pymupdf.LINK_GOTO, 1, None), (pymupdf.LINK_URI, None, "https://x.org/")]
+
+
+def test_the_bookmarks_take_the_translated_titles(tmp_path):
+    """The outline beside the pages (the PDF's bookmarks) stayed in the book's language."""
+    src = make_source(tmp_path / "src.pdf")
+    doc = pymupdf.open(src)
+    doc.set_toc([[1, "Chapter 1: Hash Tables", 1], [2, "Further reading", 2]])
+    doc.save(tmp_path / "marked.pdf")
+    book = extract(tmp_path / "marked.pdf")
+    out = write_layout_pdf(book, translate_all(book, {"Chapter 1: Hash Tables": "Bölüm 1: Hash Tabloları"}),
+                           tmp_path / "out.pdf")
+    assert pymupdf.open(out).get_toc() == [[1, "Bölüm 1: Hash Tabloları", 1], [2, "Further reading", 2]]
+
+
 def test_translated_text_replaces_the_original_in_its_box(tmp_path):
     src = make_source(tmp_path / "src.pdf")
     book = extract(src)
