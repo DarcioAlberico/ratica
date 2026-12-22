@@ -300,51 +300,68 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
     rule = []  # NEVER_ANSWER in the target language, asked of the model once
 
     def ask(system: str, text: str, limit: int) -> str:
-        r = session.post(f"{url}/v1/chat/completions", json={
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
-            "temperature": 0, "max_tokens": limit,
-            "chat_template_kwargs": {"enable_thinking": False},
-        }, timeout=600)
-        if r.status_code == 400 and _error(r).get("type") == TOO_LONG_FOR_CONTEXT:
-            raise TextRefused(f"{REFUSED}: {_error(r).get('message', '')}")
-        r.raise_for_status()
-        choice = r.json()["choices"][0]
-        if choice.get("finish_reason") == "length":  # cut at max_tokens or at the end of the slot's context
-            raise TextRefused(CUT_OFF)
-        return choice["message"]["content"].strip()
-
-    def echoed(out: str) -> bool:  # the rule as asked of the model, or as the prompt says it, in English
-        return any(f(out, r) for f in (echoes, echoes_inside) for r in (rule[0], NEVER_ANSWER))
+        return _ask_model(session, url, system, text, limit)
 
     def translate(text: str, context: str | None = None, tight: bool = True) -> str:
         # A translation is rarely more than ~1.5x its source; the cap stops a model stuck in a loop early.
         limit = min(max_tokens, len(text) // 2 + 128)
-        system = prompt
-        if context:  # a short label alone is ambiguous ("Yüz": a hundred? a face?)
-            system += (" The text is a short label, such as a heading, table cell or chart label, on a page that "
-                       f"reads: \"{context}\" Use that only to choose the right meaning; translate only the label.")
-        if context and tight:
-            system += (f" It must fit a small space: keep it under {max(round(len(text) * 1.5), len(text) + 4)} "
-                       "characters, abbreviating the way your language usually does only if it would be longer.")
+        system = _instructions(prompt, text, context, tight)
         out = ask(system, text, limit)
         if echoes(text, NEVER_ANSWER) or echoes_inside(text, NEVER_ANSWER):  # the book says it: so may its translation
             return out
         if not rule:
             rule.append(ask(prompt, NEVER_ANSWER[0].upper() + NEVER_ANSWER[1:], 256))
-        if echoed(out):  # the rule came back instead of the passage: ask again with the passage marked
+        if _echoed(out, rule[0]):  # the rule came back instead of the passage: ask again with the passage marked
             out = re.sub(r"</?passage>", "", ask(f"{system} {AS_A_PASSAGE}", f"<passage>{text}</passage>", limit))
             out = out.strip()
-        if echoed(out):  # still: ask once more without the rule, so it cannot come back
+        if _echoed(out, rule[0]):  # still: ask once more without the rule, so it cannot come back
             out = ask(system.replace(f" {NEVER_ANSWER}", ""), text, limit)
-        invented = invented_openings(text, out, openings)
-        if invented:  # an opening for a name of the text: asked once more, and that answer stands
-            out = ask(f"{system} The text does not name the opening {', '.join(invented)}: its names of people, "
-                      f"places, events and books are names, kept as they are (a city in its usual "
-                      f"{language_name(target)} form), never an opening.", text, limit)
-            if target == "pt":
-                out = city_for_opening(text, out, invented_openings(text, out, openings), openings)
-        return out
+        return _no_invented_opening(ask, system, text, out, openings, target, limit)
 
     translate.accepts_context = translate.accepts_tight = True
     translate.target = target
     return translate
+
+
+def _ask_model(session, url: str, system: str, text: str, limit: int) -> str:
+    r = session.post(f"{url}/v1/chat/completions", json={
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
+        "temperature": 0, "max_tokens": limit,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }, timeout=600)
+    if r.status_code == 400 and _error(r).get("type") == TOO_LONG_FOR_CONTEXT:
+        raise TextRefused(f"{REFUSED}: {_error(r).get('message', '')}")
+    r.raise_for_status()
+    choice = r.json()["choices"][0]
+    if choice.get("finish_reason") == "length":  # cut at max_tokens or at the end of the slot's context
+        raise TextRefused(CUT_OFF)
+    return choice["message"]["content"].strip()
+
+
+def _instructions(prompt: str, text: str, context: str | None, tight: bool) -> str:
+    system = prompt
+    if context:  # a short label alone is ambiguous ("Yüz": a hundred? a face?)
+        system += (" The text is a short label, such as a heading, table cell or chart label, on a page that "
+                   f"reads: \"{context}\" Use that only to choose the right meaning; translate only the label.")
+    if context and tight:
+        system += (f" It must fit a small space: keep it under {max(round(len(text) * 1.5), len(text) + 4)} "
+                   "characters, abbreviating the way your language usually does only if it would be longer.")
+    return system
+
+
+def _echoed(out: str, rule: str) -> bool:
+    """The rule as asked of the model, or as the prompt says it, in English."""
+    return any(f(out, r) for f in (echoes, echoes_inside) for r in (rule, NEVER_ANSWER))
+
+
+def _no_invented_opening(ask, system: str, text: str, out: str, openings, target: str, limit: int) -> str:
+    """An opening for a name of the text: asked once more, and that answer stands."""
+    invented = invented_openings(text, out, openings)
+    if not invented:
+        return out
+    out = ask(f"{system} The text does not name the opening {', '.join(invented)}: its names of people, "
+              f"places, events and books are names, kept as they are (a city in its usual "
+              f"{language_name(target)} form), never an opening.", text, limit)
+    if target == "pt":
+        out = city_for_opening(text, out, invented_openings(text, out, openings), openings)
+    return out
