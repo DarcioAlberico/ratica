@@ -281,3 +281,19 @@ def test_a_download_that_fails_stops_setup_instead_of_choosing_a_slower_engine(c
     with pytest.raises(type(error)):
         service.prepare(log=lambda *a: None)
     assert load_settings() is None
+
+
+def test_a_book_already_translated_is_written_again_without_starting_the_engine(tmp_path, monkeypatch):
+    """Writing the book again in another notation started the engine (a minute) though it had nothing to ask."""
+    from ratica import service
+    monkeypatch.setattr(service, "make_translator", lambda *a: str.upper)
+    settings = Settings(backend="cuda", server="s", model="m.gguf", slots=1, words_per_second=10.0, llama_build="b")
+    pdf = _book(tmp_path / "book.pdf", "The bishop pair is strong.")
+    assert service.translate_pdf(pdf, "pt", settings, server_url="http://x", ocr=False)["finished"]
+
+    def no_engine(*a, **k):
+        raise AssertionError("the engine was started")
+
+    monkeypatch.setattr(service, "Engine", no_engine)
+    result = service.translate_pdf(pdf, "pt", settings, ocr=False, notation_style="figurine")
+    assert result["finished"] and result["pdf"].exists()
