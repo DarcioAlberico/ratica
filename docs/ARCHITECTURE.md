@@ -2,7 +2,7 @@
 
 Ratica is a desktop app that translates long technical PDF books **entirely on your computer**. It reads a PDF, translates it paragraph by paragraph with a local language model, and writes the translation as both PDF and EPUB. No text leaves the machine.
 
-This document describes the app as of v0.1.3.
+This document describes the app as of v0.1.4.
 
 ![Translation pipeline](images/pipeline.svg)
 
@@ -25,12 +25,19 @@ All modules live in `src/ratica/`.
 | `docmodel.py` | Format-independent book: blocks (heading, paragraph, item, header, code, formula, figure, mark, image), each with a stable ID, a hash of its text and its boxes on the page. | dataclasses |
 | `detect.py` | Guess the book's language from its script and most common words. | – |
 | `protect.py` | Wrap spans that must survive unchanged in `<keep>…</keep>` (URLs, code, identifiers, the user's do-not-translate list) and check them after translation. | regex |
-| `queue.py` | SQLite job store: every block's state and translation, a cache keyed by text hash, parallel dispatch, one retry, fallback to the source text. Section numbers and quotation marks are kept. | sqlite3 |
-| `engine.py` | Start, watch and stop `llama-server` on `127.0.0.1`; the translation prompt. | subprocess, requests |
+| `queue.py` | SQLite job store: every block's state and translation, a cache keyed by the text and the do-not-translate names it holds, parallel dispatch, one retry, fallback to the source text (with the reason, for the review report). The settings a book was translated with (source language, glossary, model) are recorded: with others it is translated again. Section numbers and quotation marks are kept. | sqlite3 |
+| `engine.py` | Start, watch and stop `llama-server` on `127.0.0.1`; the translation prompt and the chess glossary (`assets/glossary/`). | subprocess, requests |
+| `postedit.py`, `contractions.py` | Fixed corrections after the model (`assets/postedit/`) and the Portuguese contractions it leaves undone. | regex |
+| `keeplist.py` | The do-not-translate list, typed or read from a file (text, CSV, spreadsheet). | – |
+| `notation.py`, `chessfonts.py`, `figurines.py`, `glyph_images.py` | Chess notation found in the text and kept as it is, figurine fonts decoded, figurines set tight, figurines drawn as pictures read. | regex, PyMuPDF |
+| `positions.py`, `diagram_ocr.py`, `boardfonts.py` | The position of a diagram (from a diagram font, or read from its picture with ChessVisionOFF's piece classifier) and diagrams set again in a diagram font. | PyMuPDF, numpy |
+| `textocr.py`, `scanned.py`, `glyph_ocr.py`, `picturetext.py` | Scanned pages read with Tesseract (figurines and signs with ChessVisionOFF's glyph classifier), scans with an OCR layer already, and titles drawn as pictures. | Tesseract, PyMuPDF |
+| `contents.py` | Tables of contents and indexes: one entry a line, the title translated, the page number kept. | PyMuPDF |
 | `hardware.py`, `install.py`, `tune.py` | Probe the GPU, download the matching llama.cpp build and the model (pinned by SHA-256, resumable), and measure how many paragraphs to run at once. | requests, psutil |
 | `layout.py` | Write the translation into the original pages (see below). | PyMuPDF |
 | `render.py` | Reflowed EPUB (and an optional reflowed PDF with `--reflow`). | PyMuPDF, ebooklib |
 | `service.py` | The operations shared by the window and the command line: setup, translate, time estimate, freeing disk space. | – |
+| `report.py`, `pairs.py` | The review report (where the book needs a human look) and the translation pairs (CSV) for the PGN Tradutor Pro. | – |
 | `gui.py`, `cli.py` | Desktop window and command line. | PySide6, argparse |
 
 **Keeping the layout (`layout.py`).** Each page is planned before it changes: every translated block gets the room
@@ -108,8 +115,8 @@ ratica/
 
 | v1 | v2 | Later ideas (not committed) |
 |---|---|---|
-| Text PDFs, PDF + EPUB output | OCR for scanned pages (local PaddleOCR) | Right-to-left scripts |
-| Code, URL, formula and name protection | Translated diagram labels (numbered legend) | Vertical text |
+| Text PDFs, PDF + EPUB output; scanned pages read with Tesseract | Better OCR of chess notation | Right-to-left scripts |
+| Code, URL, formula and name protection; a do-not-translate list | Translated diagram labels (numbered legend) | Vertical text |
 | Resumable queue, parallel paragraphs | Splitting large tables across pages | Comics and manga: text in speech bubbles |
-| Automatic engine and slot selection | Glossary (CSV) for consistent terms | |
-| Minimal GUI | Side-by-side preview, mark text not to translate | |
+| Automatic engine and slot selection; a glossary (CSV) of chess terms | Side-by-side preview | |
+| Minimal GUI | | |
