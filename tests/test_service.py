@@ -297,3 +297,11 @@ def test_a_book_already_translated_is_written_again_without_starting_the_engine(
     monkeypatch.setattr(service, "Engine", no_engine)
     result = service.translate_pdf(pdf, "pt", settings, ocr=False, notation_style="figurine")
     assert result["finished"] and result["pdf"].exists()
+
+
+def test_a_diagram_font_that_is_not_there_stops_before_anything_is_done(book_pdf, tmp_path):
+    from ratica.service import translate_pdf
+    with pytest.raises(ValueError, match="diagram font not found: no-such-font"):
+        translate_pdf(book_pdf, "pt", server_url="http://127.0.0.1:9", out_dir=tmp_path / "out",
+                      diagram_font="no-such-font")
+    assert not (tmp_path / "out").exists()

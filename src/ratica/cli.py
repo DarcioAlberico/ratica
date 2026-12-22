@@ -109,20 +109,51 @@ def fonts_command(a) -> int:
 
 def translate_command(a) -> int:
     pdf = Path(a.pdf)
-    if not pdf.exists():
-        _err(f"error: {pdf} not found")
+    problem = _problem(a, pdf)
+    if problem:
+        _err(f"error: {problem}")
         return 2
+    try:
+        keep = _keep_terms(a)
+    except keeplist.KeepListError as e:
+        _err(f"error: {e}")
+        return 2
+    book = _read_book(a, pdf)
+    if not any(b.translatable for b in book.blocks):
+        _err("error: there is no text to translate in this PDF")
+        return 2
+    source = _source(a, book)
+    settings = _settings(a, book)
+    result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
+                           keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
+                           notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
+                           diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates,
+                           book=book)
+    _err("")
+    _say_written(result)
+    return 0
+
+
+def _problem(a, pdf: Path) -> str | None:
+    """What stops the translation before it starts: no such PDF, no such diagram font."""
+    if not pdf.exists():
+        return f"{pdf} not found"
     if a.diagram_font and boardfonts.find(a.diagram_font) is None:
         names = ", ".join(boardfonts.installed()) or "none installed"
-        _err(f"error: no chess diagram font '{a.diagram_font}' (found: {names})")
-        return 2
+        return f"no chess diagram font '{a.diagram_font}' (found: {names})"
+    return None
+
+
+def _keep_terms(a) -> list[str]:
+    """The names typed (--keep) and those of the files given (--keep-file)."""
     keep = keeplist.parse_text(a.keep or "")
     for name in a.keep_file or []:
-        try:
-            keep = keeplist.unique([*keep, *keeplist.read_file(name)])
-        except keeplist.KeepListError as e:
-            _err(f"error: {e}")
-            return 2
+        keep = keeplist.unique([*keep, *keeplist.read_file(name)])
+    return keep
+
+
+def _read_book(a, pdf: Path):
+    """The book, its scanned pages read with Tesseract first (unless --no-ocr); its warnings said."""
     if not a.no_ocr and (pending := textocr.pending(pdf)):
         _err(f"Reading {pending} scanned pages with Tesseract (once: the result is kept)…")
     text_pdf = pdf if a.no_ocr else textocr.readable(
@@ -132,38 +163,39 @@ def translate_command(a) -> int:
     book = extract(text_pdf)
     for warning in book.warnings:
         _err(f"warning: {warning}")
-    if not any(b.translatable for b in book.blocks):
-        _err("error: there is no text to translate in this PDF")
-        return 2
-    source = a.source
-    if source == "auto":
-        sample = " ".join(b.text for b in book.blocks if b.translatable)[:20000]
-        source = detect_language(sample) or "en"
-        _err(f"Source language: {language_name(source)} (detected; use --source to change it)")
+    return book
 
+
+def _source(a, book) -> str:
+    """The language the book is in: as given, or detected from its text."""
+    if a.source != "auto":
+        return a.source
+    sample = " ".join(b.text for b in book.blocks if b.translatable)[:20000]
+    source = detect_language(sample) or "en"
+    _err(f"Source language: {language_name(source)} (detected; use --source to change it)")
+    return source
+
+
+def _settings(a, book) -> Settings:
+    """The engine: a server of its own (--server-url), one given (--llama-server, --model), or Ratica's."""
     if a.server_url:
-        settings = Settings("external", "", "", a.slots or 1, 0, "")
-    elif a.llama_server and a.model:
-        settings = Settings("cpu" if a.cpu else "gpu", a.llama_server, a.model, a.slots or 1, 0, "")
-    else:
-        settings = _ready_settings()
-        if a.slots:
-            settings.slots = a.slots
-        minutes = book_estimate(book, settings) / 60
-        _err(f"Estimated time on this computer: about {max(1, round(minutes))} min")
+        return Settings("external", "", "", a.slots or 1, 0, "")
+    if a.llama_server and a.model:
+        return Settings("cpu" if a.cpu else "gpu", a.llama_server, a.model, a.slots or 1, 0, "")
+    settings = _ready_settings()
+    if a.slots:
+        settings.slots = a.slots
+    minutes = book_estimate(book, settings) / 60
+    _err(f"Estimated time on this computer: about {max(1, round(minutes))} min")
+    return settings
 
-    result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
-                           keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
-                           notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
-                           diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates,
-                           book=book)
-    _err("")
+
+def _say_written(result: dict):
     _err(f"Wrote {result['pdf']}\nWrote {result['epub']}")
     if result.get("report"):
         _err(f"Wrote {result['report']} (where the translation needs a look)")
     if result.get("pairs"):
         _err(f"Wrote {result['pairs']} (translation pairs for the PGN Tradutor Pro)")
-    return 0
 
 
 def _language(code: str) -> str:

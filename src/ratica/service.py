@@ -213,74 +213,105 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     ``book`` is the book as ``extract`` read it, when the caller has it already (the window, which shows it): it
     is used if it was read from the same file, and not read again.
     """
-    board = boardfonts.find(diagram_font) if diagram_font else None
-    if diagram_font and board is None:
-        raise ValueError(f"diagram font not found: {diagram_font}")
-    if board is not None:
-        board = board.styled(diagram_frame, diagram_coordinates)
+    board = _board(diagram_font, diagram_frame, diagram_coordinates)
     pdf = Path(pdf)
     out_dir = Path(out_dir) if out_dir else pdf.parent
     work = work_dir(pdf, out_dir, lang)
     name = work.name.removesuffix(f".{lang}.ratica")  # the book's name, or "name (2)" beside another of that name
-    text_pdf = textocr.readable(pdf, source, should_stop=should_stop) if ocr else pdf
-    if ocr and should_stop and should_stop() and textocr.left_unread(pdf, text_pdf):  # paused while reading
+    book = _book_to_translate(pdf, source, ocr, should_stop, book)
+    if book is None:  # paused while reading the scanned pages
         return {"finished": False, "pdf": None, "epub": None, "report": None, "pairs": None, "seconds": 0.0}
-    if book is None or book.source != str(text_pdf):
-        book = extract(text_pdf)
     if board is not None:
         diagram_ocr.read_book(book)
     store = JobStore(work / "job.sqlite")
-    model = Path(settings.model).name if settings and settings.model else ""  # not known for a server of its own
-    made = made_with(source, lang, model)
+    made = made_with(source, lang, _model_name(settings))
     store.load(book, keep_terms, made)  # here: what is left to ask tells whether the engine is needed at all
     to_ask = [src for _, h, src in store.pending() if not store.done_for_hash(h)]
-    new_words = sum(len(src.split()) for src in to_ask)
     t0 = time.monotonic()
 
     def run(url, slots):
         return translate_book(book, store, make_translator(url, source, lang), slots=slots, keep_terms=keep_terms,
                               on_progress=on_progress, should_stop=should_stop, made_with=made)
 
-    if server_url:
-        finished = run(server_url, settings.slots if settings else 1)
-    elif not to_ask:  # all of it translated before (written again in another notation, say): no engine to start
-        finished = run("", settings.slots)
-    else:
-        with Engine(settings.engine_config(), log_path=work / "llama-server.log") as engine:
-            finished = run(engine.url, settings.slots)
-
+    finished = _run_engine(run, settings, server_url, bool(to_ask), work)
     result = {"finished": finished, "pdf": None, "epub": None, "report": None, "pairs": None,
               "seconds": time.monotonic() - t0}
-    # Learn this computer's real speed from whole books run on the installed engine.
-    if finished and settings and settings.llama_build and new_words >= LEARN_MIN_WORDS:
-        save_settings(learn_speed(settings, new_words, result["seconds"]))
     if finished:
-        translations = contract_all(localise_all(store.translations(), notation_style, source, lang), lang)
-        first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
-        book.title = translations.get(first_heading, book.title)
-        unplaced: dict[str, str] = {}
-        failed: list[tuple[Path, Exception]] = []
-
-        def write(kind: str, path: Path, make):  # one file that cannot be written does not cost the others
-            try:
-                result[kind] = make(path)
-            except Exception as e:
-                failed.append((path, e))
-
-        if reflow_pdf or book.scanned:  # a scan's words are pixels: writing over them would leave them there
-            write("pdf", out_dir / f"{name}.{lang}.pdf", lambda p: write_pdf(book, translations, p, lang=lang,
-                                                                            board=board))
-        else:
-            write("pdf", out_dir / f"{name}.{lang}.pdf", lambda p: write_layout_pdf(book, translations, p, unplaced))
-        write("epub", out_dir / f"{name}.{lang}.epub", lambda p: write_epub(book, translations, p, lang=lang,
-                                                                          board=board))
-        # The pairs for the PGN Tradutor Pro, its moves in each language's letters (see ``pairs``).
-        write("pairs", out_dir / f"{name}.{lang}.csv", lambda p: translation_pairs.write_csv(
-            translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang), p, source, lang))
-        write("report", out_dir / f"{name}.{lang}.review.html", lambda p: write_report(
-            book, translations, store.statuses(), store.reasons(), p, lang, unplaced=unplaced))
-        if failed:
-            files = "; ".join(f"{path} ({e})" for path, e in failed)
-            raise OutputNotWritten(f"could not write {files}. If another program has it open, close it and "
-                                   "translate again: the translation is saved.") from failed[0][1]
+        _learn(settings, sum(len(src.split()) for src in to_ask), result["seconds"])
+        _write_outputs(book, store, result, out_dir / f"{name}.{lang}", source, lang, notation_style,
+                       reflow_pdf or book.scanned, board)
     return result
+
+
+def _board(diagram_font: str, frame: str, coordinates: bool):
+    """The diagram font asked for, in its frame and with its coordinates or not; None for pictures."""
+    if not diagram_font:
+        return None
+    board = boardfonts.find(diagram_font)
+    if board is None:
+        raise ValueError(f"diagram font not found: {diagram_font}")
+    return board.styled(frame, coordinates)
+
+
+def _book_to_translate(pdf: Path, source: str, ocr: bool, should_stop, book: Book | None) -> Book | None:
+    """The book with its text: a scan read with Tesseract first. None when stopped while reading it."""
+    text_pdf = textocr.readable(pdf, source, should_stop=should_stop) if ocr else pdf
+    if ocr and should_stop and should_stop() and textocr.left_unread(pdf, text_pdf):
+        return None
+    if book is None or book.source != str(text_pdf):
+        book = extract(text_pdf)
+    return book
+
+
+def _model_name(settings: Settings | None) -> str:
+    """The model's file name; not known for a server of its own."""
+    return Path(settings.model).name if settings and settings.model else ""
+
+
+def _run_engine(run, settings: Settings | None, server_url: str | None, needed: bool, work: Path) -> bool:
+    """``run(url, slots)`` on the server given, on none when nothing is left to ask, or on the installed engine."""
+    if server_url:
+        return run(server_url, settings.slots if settings else 1)
+    if not needed:  # all of it translated before (written again in another notation, say): no engine to start
+        return run("", settings.slots)
+    with Engine(settings.engine_config(), log_path=work / "llama-server.log") as engine:
+        return run(engine.url, settings.slots)
+
+
+def _learn(settings: Settings | None, new_words: int, seconds: float):
+    """Learn this computer's real speed from whole books run on the installed engine."""
+    if settings and settings.llama_build and new_words >= LEARN_MIN_WORDS:
+        save_settings(learn_speed(settings, new_words, seconds))
+
+
+def _write_outputs(book: Book, store: JobStore, result: dict, stem: Path, source: str, lang: str,
+                   notation_style: str, reflow: bool, board):
+    """The PDF, the EPUB, the pairs and the review report, named ``stem`` + their suffix, into ``result``. A file
+    that cannot be written does not cost the others; then OutputNotWritten names it."""
+    translations = contract_all(localise_all(store.translations(), notation_style, source, lang), lang)
+    first_heading = next((b.id for b in book.blocks if b.kind == "heading"), None)
+    book.title = translations.get(first_heading, book.title)
+    unplaced: dict[str, str] = {}
+    failed: list[tuple[Path, Exception]] = []
+
+    def write(kind: str, suffix: str, make):
+        path = stem.with_name(stem.name + suffix)
+        try:
+            result[kind] = make(path)
+        except Exception as e:
+            failed.append((path, e))
+
+    if reflow:  # a scan's words are pixels: writing over them would leave them there
+        write("pdf", ".pdf", lambda p: write_pdf(book, translations, p, lang=lang, board=board))
+    else:
+        write("pdf", ".pdf", lambda p: write_layout_pdf(book, translations, p, unplaced))
+    write("epub", ".epub", lambda p: write_epub(book, translations, p, lang=lang, board=board))
+    # The pairs for the PGN Tradutor Pro, its moves in each language's letters (see ``pairs``).
+    write("pairs", ".csv", lambda p: translation_pairs.write_csv(
+        translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang), p, source, lang))
+    write("report", ".review.html", lambda p: write_report(
+        book, translations, store.statuses(), store.reasons(), p, lang, unplaced=unplaced))
+    if failed:
+        files = "; ".join(f"{path} ({e})" for path, e in failed)
+        raise OutputNotWritten(f"could not write {files}. If another program has it open, close it and "
+                               "translate again: the translation is saved.") from failed[0][1]

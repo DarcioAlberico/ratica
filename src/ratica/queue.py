@@ -140,22 +140,38 @@ def _clean(src: str, out: str) -> str:
     if "**" not in src:
         out = out.replace("**", "")
     src = src.strip()
-    if "“" in src and '"' in out and "“" not in out:  # the model wrote straight quotes: use the book's
-        parts = out.split('"')
-        out = "".join(p + ("“" if i % 2 == 0 else "”") for i, p in enumerate(parts[:-1])) + parts[-1]
-    if src[:1] in OPENING_QUOTES and out and out[0] not in OPENING_QUOTES:
-        out = src[0] + out
-    # “I lose.” → “Eu perco”.: the mark closes the quotation before its full stop, as the target language writes it.
-    if src[-1:] in CLOSING_QUOTES and out and out.rstrip(".!?…")[-1:] not in CLOSING_QUOTES:
-        out = out + src[-1]
-    # "Tablas." → "Empate": a short text loses its full stop; "(rodeo)" → "flanqueamento": its brackets.
-    if src[-1:] in ".!?" and out and out[-1].isalnum() and ord(out[-1]) < LETTERS_WITH_STOPS:
-        out = out + src[-1]
-    if _enclosed(src) and out and out[0] != src[0]:
-        out = src[0] + out + src[-1]
+    if not out:
+        return out
+    out = _ends_kept(src, _quotes_kept(src, _book_quotes(src, out)))
     # "White wins the key pawn." → "as brancas ganham…": the sentence keeps its capital letter.
     if src[:1].isupper() and out[:1].islower():
         out = out[0].upper() + out[1:]
+    return out
+
+
+def _book_quotes(src: str, out: str) -> str:
+    """The model wrote straight quotes: use the book's."""
+    if "“" not in src or '"' not in out or "“" in out:
+        return out
+    parts = out.split('"')
+    return "".join(p + ("“" if i % 2 == 0 else "”") for i, p in enumerate(parts[:-1])) + parts[-1]
+
+
+def _quotes_kept(src: str, out: str) -> str:
+    if src[:1] in OPENING_QUOTES and out[0] not in OPENING_QUOTES:
+        out = src[0] + out
+    # “I lose.” → “Eu perco”.: the mark closes the quotation before its full stop, as the target language writes it.
+    if src[-1:] in CLOSING_QUOTES and out.rstrip(".!?…")[-1:] not in CLOSING_QUOTES:
+        out = out + src[-1]
+    return out
+
+
+def _ends_kept(src: str, out: str) -> str:
+    # "Tablas." → "Empate": a short text loses its full stop; "(rodeo)" → "flanqueamento": its brackets.
+    if src[-1:] in ".!?" and out[-1].isalnum() and ord(out[-1]) < LETTERS_WITH_STOPS:
+        out = out + src[-1]
+    if _enclosed(src) and out[0] != src[0]:
+        out = src[0] + out + src[-1]
     return out
 
 
@@ -274,74 +290,112 @@ def _translate_one(src: str, translate, keep_terms, context: str | None = None) 
 
 def _translate(src: str, translate, keep_terms, context: str | None = None, *,
                split_moves: bool = True) -> tuple[str, str, str]:
-    """(text, status, why it is the source text) for one text."""
+    """(text, status, why it is the source text) for one text. A text in one of the FORMS is translated in its
+    pieces; any other is asked as it is."""
+    for form in FORMS:
+        result = form(src, translate, keep_terms, context, split_moves)
+        if result:
+            return result
+    return _ask(src, translate, keep_terms, context)
+
+
+def _wrapped(src: str, before: str, after: str, result: tuple[str, str, str]) -> tuple[str, str, str]:
+    """The translation of the inside of ``src`` between ``before`` and ``after``; ``src`` itself when it failed."""
+    out, status, why = result
+    return (before + out + after, status, why) if status == "done" else (src, status, why)
+
+
+def _noted(src, translate, keep_terms, context, split_moves):
     mark = NOTE_MARK.match(src)
-    if mark:
-        out, status, why = _translate(src[mark.end():], translate, keep_terms, context, split_moves=split_moves)
-        return (src[:mark.end()] + out, status, why) if status == "done" else (src, status, why)
+    if not mark:
+        return None
+    return _wrapped(src, src[:mark.end()], "", _translate(src[mark.end():], translate, keep_terms, context,
+                                                          split_moves=split_moves))
+
+
+def _with_eco(src, translate, keep_terms, context, split_moves):
     eco = TRAILING_ECO.search(src)
-    if eco and eco.start():
-        out, status, why = _translate(src[:eco.start()], translate, keep_terms, context, split_moves=split_moves)
-        return (out + src[eco.start():], status, why) if status == "done" else (src, status, why)
+    if not eco or not eco.start():
+        return None
+    return _wrapped(src, "", src[eco.start():], _translate(src[:eco.start()], translate, keep_terms, context,
+                                                           split_moves=split_moves))
+
+
+def _numbered_title(src, translate, keep_terms, context, split_moves):
     number = SECTION_NUMBER.match(src)
-    if number and len(src.split()) <= SECTION_TITLE_WORDS:
-        out, status, why = _translate(src[number.end():], translate, keep_terms, context)
-        return (number.group(1) + out, status, why) if status == "done" else (src, status, why)
+    if not number or len(src.split()) > SECTION_TITLE_WORDS:
+        return None
+    return _wrapped(src, number.group(1), "", _translate(src[number.end():], translate, keep_terms, context))
+
+
+def _labelled(src, translate, keep_terms, context, split_moves):
+    """"Answer: …": the label translated on its own, unless it is a number. "Chapter 1: The Early Years" goes
+    whole, as the book has it elsewhere without the colon."""
     label = LABEL.match(src)
-    # "Chapter 1: The Early Years" goes whole, as the book has it elsewhere without the colon.
-    if label and not re.search(r"[^\W\d_].*\d", label.group()):  # translated on its own, unless it is a number
-        head = label.group()
-        if any(c.isalpha() for c in head):
-            # Its context is the text it heads: the page's would make "Answer:" a word of the page.
-            out, status, why = _translate(head.rstrip(), translate, keep_terms, src[:CONTEXT_CHARS])
-            if status != "done":
-                return src, status, why
-            head = out.rstrip(" .:;") + ":" + head[len(head.rstrip()):]
-        out, status, why = _translate(src[label.end():], translate, keep_terms, context)
-        return (head + out, status, why) if status == "done" else (src, status, why)
-    if is_notation_only(src):  # "23.axb3 Bc8!?": the same in every language, and left as it is on the page
-        return src, "done", ""
+    if not label or re.search(r"[^\W\d_].*\d", label.group()):
+        return None
+    head = label.group()
+    if any(c.isalpha() for c in head):
+        # Its context is the text it heads: the page's would make "Answer:" a word of the page.
+        out, status, why = _translate(head.rstrip(), translate, keep_terms, src[:CONTEXT_CHARS])
+        if status != "done":
+            return src, status, why
+        head = out.rstrip(" .:;") + ":" + head[len(head.rstrip()):]
+    return _wrapped(src, head, "", _translate(src[label.end():], translate, keep_terms, context))
+
+
+def _only_notation(src, translate, keep_terms, context, split_moves):
+    """"23.axb3 Bc8!?": the same in every language, and left as it is on the page."""
+    return (src, "done", "") if is_notation_only(src) else None
+
+
+def _bracketed(src, translate, keep_terms, context, split_moves):
+    """Each piece in or out of brackets on its own; the brackets, and pieces with no word, as they are."""
     pieces = bracket_pieces(src)
-    if pieces:
-        out = []
-        for piece in pieces:
-            core = piece.strip()
-            if piece in "[]" or not _WORD.search(core):
-                out.append(piece)
-                continue
-            done, status, why = _translate(core, translate, keep_terms, context, split_moves=split_moves)
-            if status != "done":
-                return src, status, why
-            lead = piece[:len(piece) - len(piece.lstrip())]
-            out.append(lead + done + piece[len(piece.rstrip()):])
-        return "".join(out), "done", ""
+    if not pieces:
+        return None
+    out = []
+    for piece in pieces:
+        core = piece.strip()
+        if piece in "[]" or not _WORD.search(core):
+            out.append(piece)
+            continue
+        done, status, why = _translate(core, translate, keep_terms, context, split_moves=split_moves)
+        if status != "done":
+            return src, status, why
+        lead = piece[:len(piece) - len(piece.lstrip())]
+        out.append(lead + done + piece[len(piece.rstrip()):])
+    return "".join(out), "done", ""
+
+
+def _after_moves(src, translate, keep_terms, context, split_moves):
+    """A line of moves that opens a comment stays in front of the translated comment."""
     moves = leading(src) if split_moves else 0
-    if moves:  # a line of moves that opens a comment stays in front of the translated comment
-        out, status, why = _translate(src[moves:], translate, keep_terms, context)
-        if status == "done":
-            return src[:moves] + out, status, why
-        # "2.♖e8! (instead of 2.♔xf5?) 2...♖xa7 …": cut from its move, the text opens with an aside the model
-        # drops, on both tries. With the move in front, as a kept span, the aside is translated.
-        whole = _translate(src, translate, keep_terms, context, split_moves=False)
-        return whole if whole[1] == "done" else (src, status, why)
+    if not moves:
+        return None
+    out, status, why = _translate(src[moves:], translate, keep_terms, context)
+    if status == "done":
+        return src[:moves] + out, status, why
+    # "2.♖e8! (instead of 2.♔xf5?) 2...♖xa7 …": cut from its move, the text opens with an aside the model
+    # drops, on both tries. With the move in front, as a kept span, the aside is translated.
+    whole = _translate(src, translate, keep_terms, context, split_moves=False)
+    return whole if whole[1] == "done" else (src, status, why)
+
+
+FORMS = (_noted, _with_eco, _numbered_title, _labelled, _only_notation, _bracketed, _after_moves)  # in this order
+
+
+def _ask(src: str, translate, keep_terms, context: str | None) -> tuple[str, str, str]:
+    """The text asked of the model, its kept spans protected; again with placeholders when they came back
+    changed: at temperature 0 the model would only make the same change again."""
     tagged, spans = protect(src, keep_terms)
-    # The second try sends placeholders instead of the kept text: at temperature 0 the model would only make
-    # the same change again.
     placeholders, _ = with_placeholders(src, keep_terms)
-    with_context = context and getattr(translate, "accepts_context", False)
+    call = _caller(translate, context)
     target = getattr(translate, "target", None)
-
-    def call(text: str) -> str:
-        return translate(text, context=context) if with_context else translate(text)
-
     why = ""
     for sent in dict.fromkeys((tagged, placeholders)):  # with nothing kept, a second try would be the first
         try:
-            reply = call(sent)
-            # It translated the page given as context ("Example"), or took the text for something put to it: in
-            # quotation marks it reads as a text to translate.
-            if not looks_like_translation(sent, reply) or _lost_question(src, reply, target):
-                reply = _unquote(src, call(f"“{sent}”"))
+            reply = _reply(call, src, sent, target)
         except TextRefused as e:
             return src, "kept_source", str(e)
         out = _clean(src, reply)
@@ -349,15 +403,39 @@ def _translate(src: str, translate, keep_terms, context: str | None = None, *,
             out = fill_placeholders(out, spans)
         if out is not None:
             out = _unglue(tagged, out)
-        if out is None:
-            why = LOST_PLACEHOLDERS
-        elif not is_intact(out, spans):
-            why = LOST_KEPT
-        elif not looks_like_translation(tagged, out):
-            why = TOO_LONG
-        else:
+        why = _fault(out, tagged, spans)
+        if not why:
             return postedit(unprotect(out), target), "done", ""
     return src, "kept_source", why
+
+
+def _caller(translate, context: str | None):
+    """``translate`` with the context, when there is one and it takes it."""
+    with_context = context and getattr(translate, "accepts_context", False)
+
+    def call(text: str) -> str:
+        return translate(text, context=context) if with_context else translate(text)
+    return call
+
+
+def _reply(call, src: str, sent: str, target: str | None) -> str:
+    reply = call(sent)
+    # It translated the page given as context ("Example"), or took the text for something put to it: in
+    # quotation marks it reads as a text to translate.
+    if not looks_like_translation(sent, reply) or _lost_question(src, reply, target):
+        reply = _unquote(src, call(f"“{sent}”"))
+    return reply
+
+
+def _fault(out: str | None, tagged: str, spans) -> str:
+    """Why ``out`` is no translation to keep; "" when it is one."""
+    if out is None:
+        return LOST_PLACEHOLDERS
+    if not is_intact(out, spans):
+        return LOST_KEPT
+    if not looks_like_translation(tagged, out):
+        return TOO_LONG
+    return ""
 
 
 def _without_limit(translate):
@@ -450,66 +528,91 @@ def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, ke
     depends on (see ``JobStore._settings``).
     """
     store.load(book, keep_terms, made_with)
-    inline_code = {b.id: b.keep for b in book.blocks}
-    # The players of the book's game headers come back as they are in all its text ("Darga" is no "Dama").
-    players = book_players([b.text for b in book.blocks if b.translatable])
-
-    # Group pending blocks by source text; reuse anything already translated.
-    groups: dict[str, list[str]] = {}
-    sources: dict[str, str] = {}
-    terms: dict[str, list[str]] = {}
-    contexts: dict[str, str | None] = {}
-    page_of = {b.id: b.page for b in book.blocks}
-    # A title read inside a picture has room around it, and the model shortens a label it is told must fit
-    # ("Chapter 1" → "Cap. 1"): it goes without the page as context. An entry of a table of contents has room too
-    # (some chapters came back as "Capítulo", others as "Cap."), but needs the context: alone, "Set 5" came back as
-    # "Sete".
-    roomy = {b.id for b in book.blocks if b.kind == "picture"}
-    cells = _in_tables(book)
-    entries = {b.id for b in book.blocks if b.page in book.contents_pages} - cells
-    listed: set[str] = set()
-    page_context = page_contexts(book)
-    for block_id, h, src in store.pending():
-        prior = store.done_for_hash(h)
-        if prior:
-            store.save([block_id], *prior)
-            continue
-        groups.setdefault(h, []).append(block_id)
-        sources[h] = src
-        terms[h] = [*keep_terms, *players, *inline_code.get(block_id, [])]
-        if block_id in cells:
-            terms[h] += _EVENT.findall(src)
-        if h not in contexts:
-            if block_id in entries:
-                listed.add(h)
-            short = len(src.split()) <= SHORT_WORDS and block_id not in roomy
-            contexts[h] = page_context.get(page_of.get(block_id)) if short else None
+    asks = _pending_asks(book, store, keep_terms)
 
     def report():
         if on_progress:
             on_progress(*store.counts())
 
     report()
-    todo = list(groups)
+    todo = _ask_all(asks, store, translate, max(1, slots), should_stop, report)
+    if not todo:
+        _keep_names(book, store)
+    return not todo
+
+
+class _Asks:
+    """The pending texts of a book, each asked once (by its hash): the blocks waiting for it, its text, the terms
+    it keeps, the context it goes with, and whether it is an entry of contents."""
+
+    def __init__(self, book: Book, keep_terms):
+        self.inline_code = {b.id: b.keep for b in book.blocks}
+        # The players of the book's game headers come back as they are in all its text ("Darga" is no "Dama").
+        self.kept = [*keep_terms, *book_players([b.text for b in book.blocks if b.translatable])]
+        self.page_of = {b.id: b.page for b in book.blocks}
+        # A title read inside a picture has room around it, and the model shortens a label it is told must fit
+        # ("Chapter 1" → "Cap. 1"): it goes without the page as context. An entry of a table of contents has room
+        # too (some chapters came back as "Capítulo", others as "Cap."), but needs the context: alone, "Set 5"
+        # came back as "Sete".
+        self.roomy = {b.id for b in book.blocks if b.kind == "picture"}
+        self.cells = _in_tables(book)
+        self.entries = {b.id for b in book.blocks if b.page in book.contents_pages} - self.cells
+        self.page_context = page_contexts(book)
+        self.groups: dict[str, list[str]] = {}
+        self.sources: dict[str, str] = {}
+        self.terms: dict[str, list[str]] = {}
+        self.contexts: dict[str, str | None] = {}
+        self.listed: set[str] = set()
+
+    def add(self, block_id: str, h: str, src: str):
+        self.groups.setdefault(h, []).append(block_id)
+        self.sources[h] = src
+        self.terms[h] = [*self.kept, *self.inline_code.get(block_id, [])]
+        if block_id in self.cells:
+            self.terms[h] += _EVENT.findall(src)
+        if h in self.contexts:
+            return
+        if block_id in self.entries:
+            self.listed.add(h)
+        short = len(src.split()) <= SHORT_WORDS and block_id not in self.roomy
+        self.contexts[h] = self.page_context.get(self.page_of.get(block_id)) if short else None
+
+    def submit(self, pool, h: str, translate):
+        work = _translate_entry if h in self.listed else _translate
+        return pool.submit(work, self.sources[h], translate, self.terms[h], self.contexts[h])
+
+
+def _pending_asks(book: Book, store: JobStore, keep_terms) -> _Asks:
+    """Group pending blocks by source text; reuse anything already translated."""
+    asks = _Asks(book, keep_terms)
+    for block_id, h, src in store.pending():
+        prior = store.done_for_hash(h)
+        if prior:
+            store.save([block_id], *prior)
+        else:
+            asks.add(block_id, h, src)
+    return asks
+
+
+def _ask_all(asks: _Asks, store: JobStore, translate, slots: int, should_stop, report) -> list[str]:
+    """Ask every text, ``slots`` at a time, saving each answer as it comes; the texts left when asked to pause."""
+    todo = list(asks.groups)
     stopped = False
-    with ThreadPoolExecutor(max_workers=max(1, slots)) as pool:
+    with ThreadPoolExecutor(max_workers=slots) as pool:
         in_flight = {}
         while todo or in_flight:
             # Keep exactly `slots` blocks in flight, in reading order, unless asked to pause.
-            while todo and len(in_flight) < max(1, slots) and not stopped:
+            while todo and len(in_flight) < slots and not stopped:
                 if should_stop and should_stop():
                     stopped = True
                     break
                 h = todo.pop(0)
-                work = _translate_entry if h in listed else _translate
-                in_flight[pool.submit(work, sources[h], translate, terms[h], contexts[h])] = h
+                in_flight[asks.submit(pool, h, translate)] = h
             if not in_flight:
                 break
             fut = next(as_completed(in_flight))
             h = in_flight.pop(fut)
             out, status, why = fut.result()  # an engine error propagates; finished work is already saved
-            store.save(groups[h], out, status, why)
+            store.save(asks.groups[h], out, status, why)
             report()
-    if not todo:
-        _keep_names(book, store)
-    return not todo
+    return todo
