@@ -347,11 +347,15 @@ def left_unread(pdf, text_pdf) -> bool:
 def readable(pdf, source: str | None = None, on_progress=None, should_stop=None) -> Path:
     """The PDF to translate: the copy of ``pdf`` whose scanned pages Tesseract read (made now, or kept from
     before), or ``pdf`` itself when it has no such pages or Tesseract is not installed. A ``source`` language
-    other than the one the copy was read in reads the pages again."""
+    other than the one the copy was read in reads the pages again, unless Tesseract has no data for it: it would
+    read them in English again."""
     pdf = Path(pdf)
     cached = cache_path(pdf)
     if cached.exists():
         want = TESSERACT_LANGS.get(source) if source and source != "auto" else None
         if want is None or _cached_language(cached) in (want, None):
+            return cached
+        exe = find_tesseract()
+        if exe is None or want not in installed_languages(exe):
             return cached
     return searchable(pdf, source, on_progress, should_stop) or pdf
