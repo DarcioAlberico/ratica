@@ -209,7 +209,8 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 - Scanned PDFs (pages that are images) are read with Tesseract, which must be installed (see *Chess books*); the
   moves in them are read less surely than the prose, the figurines and evaluation signs only with ChessVisionOFF's
   glyph model, which still misses some rare signs (∆, ↑, and signs drawn in a way it does not know).
-- Text inside images stays in the original language.
+- Text inside images stays in the original language, except the titles a digital book draws as pictures ("Chapter 2"
+  over a drawing): Tesseract reads them and the translation is written over the picture.
 - Formulas are kept exactly as they are, so a sentence that is part of a formula stays in the original language.
 - Pages rotated sideways (wide tables) stay in the original language.
 - When a paragraph mixes styles (an italic phrase, a coloured link), the translation uses the paragraph's main
@@ -224,8 +225,8 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 | Text PDFs → PDF + EPUB, scans read with Tesseract | Better OCR of chess notation |
 | Code, URL, formula and name protection | Translated diagram labels |
 | Resumable, parallel translation | Splitting large tables |
-| Automatic hardware setup | Glossary for consistent terms |
-| Simple desktop app | Side-by-side preview, translated app window |
+| Automatic hardware setup, glossary of chess terms | Side-by-side preview |
+| Simple desktop app, titles drawn as pictures translated | Translated app window |
 
 Right-to-left scripts and comics (text inside speech bubbles) are ideas for later, not promises.
 
