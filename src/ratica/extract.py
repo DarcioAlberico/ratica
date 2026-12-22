@@ -409,12 +409,57 @@ def _runs(lines: list[dict], key) -> list[list[dict]]:
     return pieces
 
 
+_PIECES = set("♔♕♖♗♘♙♚♛♜♝♞♟")
+
+
+SPACED = 1.6  # of the page's usual step from a baseline to the next: an empty line stands between the two
+
+
+def _leading(content) -> float | None:
+    """The page's usual step from one baseline to the next, in font sizes (1.2 in most books, 2.4 double spaced)."""
+    steps = Counter()
+    for b in content["blocks"]:
+        lines = [l for l in b.get("lines", []) if l["spans"]]
+        for a, c in pairwise(lines):
+            size = max(s["size"] for s in a["spans"] + c["spans"])
+            step = (c["spans"][0]["origin"][1] - a["spans"][-1]["origin"][1]) / size if size else 0
+            if 0.8 < step < 3:
+                steps[round(step, 1)] += 1
+    return steps.most_common(1)[0][0] if steps else None
+
+
+def _split_spaced(lines: list[dict], leading: float | None) -> list[list[dict]]:
+    """Cut where an empty line stands between two lines: some PDFs keep all the paragraphs of a column in one
+    block, an empty line between each and the next ("Not a good line in our opinion." / "A) 8... ♘g4?! …")."""
+    if not leading:
+        return [lines]
+    pieces = [lines[:1]]
+    for prev, line in pairwise(lines):
+        step = line["spans"][0]["origin"][1] - prev["spans"][-1]["origin"][1]
+        if step > SPACED * leading * max(s["size"] for s in prev["spans"] + line["spans"]):
+            pieces.append([])
+        pieces[-1].append(line)
+    return pieces
+
+
+def _piece_only(span) -> bool:
+    text = span["text"].strip()
+    return bool(text) and set(text) <= _PIECES
+
+
+def _styled_spans(line) -> list[dict]:
+    """The spans of ``line`` that show its style: a figurine font has no bold nor italic, so the piece of a bold
+    move ("12. ♗e2") says nothing of it."""
+    spans = [s for s in line["spans"] if s["text"].strip()]
+    return [s for s in spans if not _piece_only(s)] or spans
+
+
 def _split_move_lines(lines: list[dict], shapes=None) -> list[list[dict]]:
     """Cut out the lines that hold only moves in bold: chess books print the game's own moves so, on a line of
     their own between the comments ("16.♘g6!" and then "A strong move."). Joined to the comment they would be
     re-typeset in its plain font; on their own they are notation and stay on the page as they are."""
     def bold_moves(line):
-        spans = [s for s in line["spans"] if s["text"].strip()]
+        spans = _styled_spans(line)
         return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans)
                 and notation.is_notation_only(line["text"]))
     return _runs(lines, bold_moves)
@@ -435,7 +480,7 @@ def _split_styles(lines: list[dict], shapes=None, measure: float = 0) -> list[li
         return [lines]
 
     def style(line):
-        spans = [s for s in line["spans"] if s["text"].strip()]
+        spans = _styled_spans(line)
         return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans),
                 bool(spans) and all(looks_italic(s["font"], s["flags"]) for s in spans))
 
@@ -744,9 +789,12 @@ def _cells(row: dict, columns=()) -> list[dict]:
         # A number set apart from words is a cell of its own ("Units.   1.258   1.397").
         number_edge = bool(NO_WORDS.match(_span_text(runs[-1]).strip())) != bool(NO_WORDS.match(s["text"].strip()))
         at_column = gap > STYLE_GAP * last["size"] and any(abs(_ink_rect(s).x0 - x) < 1.5 for x in columns)
+        # A piece belongs to its move ("13. ♕xc3"): in a justified line the space before it is widened, and its
+        # figurine font is no change of style.
+        piece = _piece_only(s) or _piece_only(last)
         if last.get("leader") or at_column or not bullet and (gap > LABEL_GAP * last["size"]
-                           or (gap > STYLE_GAP * last["size"] and (number_edge or _looks(s) != _looks(last))
-                               and not sentence_goes_on)):
+                           or (gap > STYLE_GAP * last["size"] and not piece
+                               and (number_edge or _looks(s) != _looks(last)) and not sentence_goes_on)):
             runs.append([])
         runs[-1].append(s)
     if len(runs) == 1:
@@ -1008,7 +1056,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
     for pno, (page, content) in enumerate(zip(doc, page_dicts), start=1):
         height = page.rect.height
         page_cells = None
-        measure = None
+        measure = leading = None
         dots = drawn_dots(page)
         page_chars = cache(partial(contents.page_chars, page))
         page_lines = contents.line_boxes(content) if pno in listed else []
@@ -1088,13 +1136,18 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 segments = [("", seg) for seg in _cell_segments(cells, page_cells)]
             else:
                 if measure is None:
-                    measure = _measure(content)
-                segments = [(marker, piece) for whole in _split_board_lines([c[0] for c in cells])
-                            for group in _split_disjoint(whole)
-                            for marker, seg in _split_items(group, dots)
-                            for moves in _split_move_lines(seg, shapes)
-                            for styled in _split_styles(moves, shapes, measure)
-                            for piece in (_split_indents(styled) if not marker else [styled])]
+                    measure, leading = _measure(content), _leading(content)
+                segments = []
+                for whole in _split_board_lines([c[0] for c in cells]):
+                    for group in _split_disjoint(whole):
+                        for marker, seg in _split_items(group, dots):
+                            pieces = [piece for spaced in _split_spaced(seg, leading)
+                                      for moves in _split_move_lines(spaced, shapes)
+                                      for styled in _split_styles(moves, shapes, measure)
+                                      for piece in (_split_indents(styled) if not marker else [styled])]
+                            # The marker is the first piece's: a heading cut from the text under it ("12. ♗e2"
+                            # over "12. ♖g1 ♗b7 …") does not number that text again.
+                            segments += [(marker if k == 0 else "", piece) for k, piece in enumerate(pieces)]
             for marker, seg in segments:
                 text = _join_lines([l["text"] for l in seg], words)
                 seg_spans = [s for l in seg for s in l["spans"]]
@@ -1484,8 +1537,9 @@ def extract(path, picture_text: bool = True) -> Book:
                 if not chessfonts.is_figurine_font(f)} - {_base_name(f) for f in chessbase}
     shapes = {**font_shapes(doc), **type3_shapes(doc, page_dicts)}
     words = book_words(page_dicts)
+    for content in page_dicts:
+        contents.trim_tall_lines(content)
     for pno in listed:
-        contents.trim_tall_lines(page_dicts[pno - 1])
         contents.drop_tabs(page_dicts[pno - 1], contents.page_chars(doc[pno - 1]))
     raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase, listed))
     furniture = _furniture_keys(raw, len(doc))
