@@ -1,6 +1,6 @@
 """The translated PDF keeps the original pages: only translated text boxes change."""
 import pymupdf
-from conftest import font_copies, png_bytes
+from conftest import font_copies, png_bytes, tall_font
 
 from ratica.extract import extract
 from ratica.layout import OVERLAPS, TOO_SMALL, write_layout_pdf
@@ -642,8 +642,8 @@ def test_erasing_a_line_keeps_the_letters_of_the_next_line_whose_box_reaches_int
     assert "Qxd4" not in words(page)  # what the plain removal did
 
     doc, page = page_with_two_lines()
-    spared, stuck = _spare_neighbours(doc, page, [box], [box])
-    assert not stuck
+    spared, stuck, again = _spare_neighbours(doc, page, [box], [box])
+    assert not stuck and not again
     for r in spared:
         page.add_redact_annot(r, fill=False)
     page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
@@ -658,8 +658,42 @@ def test_a_line_that_cannot_be_erased_without_its_neighbour_is_told():
     page.insert_text((40, 100), "White has the bishop pair", fontname="helv", fontsize=12)
     page.insert_text((40, 103), "Qxd4 b5 Bb7", fontname="helv", fontsize=12)
     box = pymupdf.Rect(38, 92, 300, 100)
-    spared, stuck = _spare_neighbours(doc, page, [box], [box])
+    spared, stuck, again = _spare_neighbours(doc, page, [box], [box])
     assert stuck == {0}
+
+
+def test_a_sign_whose_box_spans_several_lines_is_written_again_after_the_erasing():
+    """"∓" in Cambria Math claims five lines' height: any erasing across its column took it, however thin, so
+    the paragraph above stayed in English ("18. ♔xb2 ♘g6 19. exf7+ ♔h8∓]" under "[Obviously the knight …")."""
+    from ratica.layout import _spare_neighbours, _write_again
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((40, 100), "Obviously not correct", fontname="helv", fontsize=11)
+    page.insert_font(fontname="tall", fontbuffer=tall_font())
+    page.insert_text((40, 113.5), "19. exf7+ Kh8", fontname="helv", fontsize=11)
+    page.insert_text((120, 113.5), "±", fontname="tall", fontsize=11)
+    box = pymupdf.Rect(38, 90, 300, 102)
+    spared, stuck, again = _spare_neighbours(doc, page, [box], [box])
+    assert not stuck and spared == [box] and len(again) == 1
+    for r in spared:
+        page.add_redact_annot(r, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    assert "±" not in page.get_text()  # what the erasing alone does
+    _write_again(page, again)
+    doc = pymupdf.open("pdf", doc.tobytes())
+    words = [(w[4], round(w[0]), round(w[3])) for w in doc[0].get_text("words")]
+    assert "Obviously" not in [w for w, _, _ in words]
+    sign = [c for b in doc[0].get_text("rawdict")["blocks"] for l in b["lines"] for s in l["spans"]
+            for c in s["chars"] if c["c"] == "±"]
+    assert len(sign) == 1 and abs(sign[0]["origin"][0] - 120) < 0.1 and abs(sign[0]["origin"][1] - 113.5) < 0.1
+
+
+def test_a_sign_of_a_font_with_one_byte_codes_is_not_written_again():
+    """Only two-byte codes that are the font's glyph numbers can be written again as they were."""
+    from ratica.layout import _glyph_codes
+    page = pymupdf.open().new_page(width=400, height=300)
+    page.insert_text((40, 100), "+-", fontname="helv", fontsize=11)
+    assert not _glyph_codes(page)
 
 
 def test_a_text_moved_over_by_its_label_is_not_reported_as_left_out(tmp_path):

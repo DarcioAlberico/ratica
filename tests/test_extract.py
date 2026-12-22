@@ -699,3 +699,92 @@ def test_an_unmapped_glyph_before_words_reads_as_a_bullet():
     alone = [{"text": "\x02", "spans": [{"text": "\x02", "font": "X", "size": 11}]}]  # no words: an equation's sign
     _read_bullets(alone)
     assert alone[0]["text"] == "\x02"
+
+
+def _figurines() -> bytes:
+    from importlib.resources import files
+    return (files("ratica") / "assets" / "figurines.otf").read_bytes()
+
+
+def test_a_sign_whose_font_claims_several_lines_stays_on_its_own_line(tmp_path):
+    """Cambria Math gives "±" the height of five lines: its line was read as part of the line above, and the
+    paragraph came out as "17. 0-0± compensation with the two bishops]"."""
+    from conftest import tall_font
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_font(fontname="tall", fontbuffer=tall_font())
+    lines = ["[14. Nxa7 Rxa7 15. Bxa7 Qxa7 Black has good", "compensation with the two bishops]",
+             "14... Nxb5 15. cxb5 Bb7 16. Rd1 Qd8"]
+    for i, line in enumerate(lines):
+        page.insert_text((40, 100 + 13.5 * i), line, fontname="helv", fontsize=11)
+    page.insert_text((40, 140.5), "17. 0-0", fontname="helv", fontsize=11)
+    page.insert_text((76, 140.5), "±", fontname="tall", fontsize=11)
+    doc.save(tmp_path / "t.pdf")
+    text = " ".join(b.text for b in extract(tmp_path / "t.pdf").blocks if b.translatable)
+    assert text.index("bishops]") < text.index("14... Nxb5") < text.index("17. 0-0")
+
+
+def test_a_bold_move_with_a_figurine_is_a_heading_of_its_own(tmp_path):
+    """A figurine font has no bold: "12. ♗e2" (bold, its piece not) was joined to the comment under it, and the
+    comment was numbered "12." again."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_font(fontname="fig", fontbuffer=_figurines())
+    page.insert_text((40, 100), "12. ", fontname="hebo", fontsize=11)
+    page.insert_text((58, 100), "♗", fontname="fig", fontsize=11)
+    page.insert_text((67, 100), "e2", fontname="hebo", fontsize=11)
+    page.insert_text((40, 113.5), " ", fontname="helv", fontsize=11)  # the empty line between, of the same block
+    comment = ["12. Rg1 Bb7 13. g5 hxg5 14. hxg5 In the game Ziatdinov", "against Arakhamia, Cork 2005, Black missed",
+               "the excellent possibility of 14... Nxf3 15. Nxf3."]
+    for i, line in enumerate(comment):
+        page.insert_text((40, 127 + 13.5 * i), line, fontname="helv", fontsize=11)
+    doc.save(tmp_path / "t.pdf")
+    blocks = [b for b in extract(tmp_path / "t.pdf").blocks if b.text.strip()]
+    assert [(b.marker, b.text.split()[0]) for b in blocks] == [("12.", "♗e2"), ("", "12.")]
+
+
+def test_a_piece_after_a_widened_space_stays_with_its_move(tmp_path):
+    """A justified line widens the space before a figurine ("13.  ♕xc3  ♕xc3 14. bxc3  ♔e7 White"): read as the
+    cells of a table, it cut the paragraph into pieces that were translated each on its own."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_font(fontname="fig", fontbuffer=_figurines())
+    page.insert_text((40, 100), "e5 10. Be3 Bb4 11. f3 d6 12. a3 Bxc3", fontname="helv", fontsize=11)
+    x = 40
+    for text, font in [("13.", "helv"), ("♕", "fig"), ("xc3", "helv"), ("♕", "fig"), ("xc3 14. bxc3", "helv"),
+                       ("♔", "fig"), ("e7 White", "helv")]:
+        x += 5.5 if font == "fig" else 0
+        page.insert_text((x, 113.5), text, fontname=font, fontsize=11)
+        x += pymupdf.get_text_length(text, fontname="helv", fontsize=11) if font == "helv" else 10
+    page.insert_text((40, 127), "has the bishop pair but his pawn structure is ruined.", fontname="helv",
+                     fontsize=11)
+    doc.save(tmp_path / "t.pdf")
+    blocks = [b.text for b in extract(tmp_path / "t.pdf").blocks if b.text.strip()]
+    assert len(blocks) == 1 and "♔e7 White has the bishop pair" in blocks[0]
+
+
+def test_an_empty_line_parts_two_paragraphs_of_one_block(tmp_path):
+    """Some PDFs keep a column's paragraphs in one block, with an empty line between them."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    lines = ["Not a good line in our opinion.", " ", "A) 8... Ng4?! 9. Bf4 Nge5 10. Bg3 Nxd4 11. Qxd4 f6",
+             "12. f4 Bc5 13. Qd2 Nf7 14. e5 f5 15. Bf2 Bxf2 16. Qxf2"]
+    for i, line in enumerate(lines):
+        page.insert_text((40, 100 + 13.5 * i), line, fontname="helv", fontsize=11)
+    doc.save(tmp_path / "t.pdf")
+    blocks = [b.text for b in extract(tmp_path / "t.pdf").blocks if b.text.strip()]
+    assert blocks == ["Not a good line in our opinion.", "A) 8... Ng4?! 9. Bf4 Nge5 10. Bg3 Nxd4 11. Qxd4 f6 12. f4 "
+                      "Bc5 13. Qd2 Nf7 14. e5 f5 15. Bf2 Bxf2 16. Qxf2"]
+
+
+
+def test_double_spaced_lines_stay_one_paragraph():
+    """Lines set two sizes apart all through the page are no empty lines between paragraphs; twice that is."""
+    from ratica.extract import _leading, _split_spaced
+
+    def line(y):
+        return {"spans": [{"origin": (40, y), "size": 11, "text": "words"}]}
+
+    lines = [line(100 + 24 * i) for i in range(4)] + [line(100 + 24 * 3 + 48)]
+    leading = _leading({"blocks": [{"lines": lines}]})
+    assert [len(p) for p in _split_spaced(lines, leading)] == [4, 1]

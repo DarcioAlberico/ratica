@@ -1,4 +1,5 @@
 import json
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -87,3 +88,18 @@ def font_copies(path) -> dict[str, int]:
         if "/Type/FontDescriptor" in obj and re.search(r"/FontFile[23]? ", obj):
             names[re.search(r"/FontName/([^/\s]+)", obj).group(1).split("+")[-1]] += 1
     return dict(names)
+
+
+def tall_font(ascender=3.12, descender=-2.46) -> bytes:
+    """Noto Sans claiming the height of a mathematics font (Cambria Math: 5.6 font sizes), whose letters' boxes
+    reach over the lines above and below."""
+    buf = bytearray(pymupdf.Font("notos").buffer)
+    count = struct.unpack(">H", buf[4:6])[0]
+    tables = {bytes(buf[12 + 16 * i:16 + 16 * i]).decode(): struct.unpack(">I", buf[20 + 16 * i:24 + 16 * i])[0]
+              for i in range(count)}
+    units = struct.unpack(">H", buf[tables["head"] + 18:tables["head"] + 20])[0]
+    up, down = round(ascender * units), round(descender * units)
+    struct.pack_into(">hh", buf, tables["hhea"] + 4, up, down)
+    struct.pack_into(">hh", buf, tables["OS/2"] + 68, up, down)
+    struct.pack_into(">HH", buf, tables["OS/2"] + 74, up, -down)
+    return bytes(buf)

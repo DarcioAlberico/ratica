@@ -618,12 +618,89 @@ def _glyphs(page) -> list[tuple]:
             for l in b.get("lines", []) for s in l["spans"] for c in s["chars"] if c["c"].strip()]
 
 
+SPANS_LINES = 2.0  # font sizes: a letter whose box is taller than this claims the lines above and below it
+
+
+def _codes_are_glyphs(doc, xref: int) -> bool:
+    """Whether the codes of the Type0 font ``xref`` are its glyph numbers (no CIDToGIDMap, or /Identity)."""
+    kind, value = doc.xref_get_key(xref, "DescendantFonts")
+    if kind == "xref" and doc.xref_object(int(value.split()[0])).lstrip().startswith("["):
+        value = doc.xref_object(int(value.split()[0]))
+    found = re.findall(r"(\d+) 0 R", value)
+    if not found:
+        return False
+    kind, value = doc.xref_get_key(int(found[0]), "CIDToGIDMap")
+    return kind == "null" or value == "/Identity"
+
+
+def _glyph_codes(page) -> dict[str, list[tuple]]:
+    """character -> (x, baseline, font xref, code, size, colour) of the letters that can be written again exactly
+    as they were: in a font with two-byte codes that are its glyph numbers (Identity-H), the font of most PDFs that
+    embed a subset. A second font of the same name with one-byte WinAnsi codes cannot have set a letter WinAnsi
+    has no code for ("⇆")."""
+    fonts = defaultdict(list)
+    for xref, _, kind, name, _, encoding in page.get_fonts():
+        fonts[_font_key(name)].append((xref, kind, encoding))
+    doc, codes = page.parent, defaultdict(list)
+    for span in page.get_texttrace():
+        if span["dir"] != (1.0, 0.0) or span["wmode"]:
+            continue
+        found = fonts.get(_font_key(span["font"]), [])
+        wide = [f for f in found if f[1:] == ("Type0", "Identity-H") and _codes_are_glyphs(doc, f[0])]
+        ansi = [f for f in found if f[1:] == ("TrueType", "WinAnsiEncoding")
+                and doc.xref_get_key(f[0], "Encoding") == ("name", "/WinAnsiEncoding")]
+        if len(wide) != 1 or len(wide) + len(ansi) != len(found):
+            continue
+        for c, gid, origin, _ in span["chars"]:
+            if gid >= 0 and chr(c).strip() and (not ansi or not _in_win_ansi(chr(c))):
+                codes[chr(c)].append((*origin, wide[0][0], gid, span["size"], span["color"]))
+    return codes
+
+
+def _font_key(name: str) -> str:
+    """A font's name without its subset tag and spelling ("ABCDEF+Noto Sans Regular", "NotoSans-Regular")."""
+    return re.sub(r"[\s_,-]", "", name.split("+", 1)[-1]).lower()
+
+
+def _in_win_ansi(c: str) -> bool:
+    try:
+        c.encode("cp1252")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _write_again(page, letters: list[tuple]) -> None:
+    """Write again, in their own font and place, letters an erasing took with it: ``letters`` are (font xref, code,
+    size, colour, x, baseline)."""
+    if not letters:
+        return
+    doc, back = page.parent, ~page.transformation_matrix
+    page.wrap_contents()
+    ops = []
+    for xref, code, size, colour, x, y in letters:
+        name = f"RaticaF{xref}"
+        doc.xref_set_key(page.xref, f"Resources/Font/{name}", f"{xref} 0 R")
+        at = pymupdf.Point(x, y) * back
+        paint = {1: "g", 3: "rg", 4: "k"}.get(len(colour), "rg")
+        ops.append(f"BT /{name} {size:g} Tf {' '.join(f'{v:g}' for v in colour)} {paint} "
+                   f"1 0 0 1 {at.x:g} {at.y:g} Tm <{code:04x}> Tj ET")
+    xref = doc.get_new_xref()
+    doc.update_object(xref, "<<>>")
+    doc.update_stream(xref, ("q\n" + "\n".join(ops) + "\nQ\n").encode())
+    contents = page.get_contents() + [xref]
+    doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in contents) + "]")
+
+
 def _spare_neighbours(doc, page, redacted: list[pymupdf.Rect],
-                      erased: list[pymupdf.Rect]) -> tuple[list[pymupdf.Rect], set[int]]:
+                      erased: list[pymupdf.Rect]) -> tuple[list[pymupdf.Rect], set[int], list[tuple]]:
     """The boxes to erase, cut back where erasing would take a letter of another line: a font that claims more
     than a line's height for its letters (a chess figurine) reaches into the line above, and the removal takes
     every letter its box touches. Tried on a copy of the page. Also the boxes (by their place in ``redacted``)
-    that, cut back, no longer take all of their own line: in text set so tightly the two cannot be told apart."""
+    that, cut back, no longer take all of their own line: in text set so tightly the two cannot be told apart.
+    A letter that claims several lines (a sign of a mathematics font, "∓", 5 lines high) goes with any erasing
+    across its column, however thin: it is written again after the erasing (the letters returned for
+    ``_write_again``), where its font allows."""
     def own(x, y, size, r):
         return r.x0 - 1 <= x <= r.x1 + 1 and r.y0 <= y - 0.2 * size <= r.y1
 
@@ -644,11 +721,22 @@ def _spare_neighbours(doc, page, redacted: list[pymupdf.Rect],
 
     gone = first = trial(redacted)
     if not gone:
-        return redacted, set()
+        return redacted, set(), []
     boxes = [pymupdf.Rect(r) for r in redacted]
+    codes, again = None, {}
     for _ in range(4):
-        lost = [(y, box, size) for c, x, y, box, size in gone
-                if not any(own((box.x0 + box.x1) / 2, y, size, e) for e in erased)]
+        lost = []
+        for c, x, y, box, size in gone:
+            if any(own((box.x0 + box.x1) / 2, y, size, e) for e in erased):
+                continue
+            if box.height > SPANS_LINES * size:
+                if codes is None:
+                    codes = _glyph_codes(page)
+                code = next((k[2:] for k in codes[c] if abs(k[0] - x) < 0.5 and abs(k[1] - y) < 0.5), None)
+                if code:
+                    again[(c, round(x), round(y))] = (*code, x, y)
+                    continue
+            lost.append((y, box, size))
         if not lost:
             break
         for y, box, size in lost:
@@ -663,7 +751,8 @@ def _spare_neighbours(doc, page, redacted: list[pymupdf.Rect],
     taken = {(c, round(x), round(y)) for c, x, y, _, _ in gone}
     stuck = {i for i, e in enumerate(erased) for c, x, y, box, size in first
              if own((box.x0 + box.x1) / 2, y, size, e) and (c, round(x), round(y)) not in taken}
-    return [r for r in boxes if not r.is_empty], stuck
+    taken_again = [v for k, v in again.items() if k in taken]
+    return [r for r in boxes if not r.is_empty], stuck, taken_again
 
 
 def _write_dots(page, row, starts: list[float]) -> None:
@@ -847,7 +936,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
                 xref = page.get_contents()[0]
                 doc.update_stream(xref, _without_line_spacing(doc.xref_stream(xref)))
                 plain_moves = True
-            redacted, stuck = _spare_neighbours(doc, page, redacted, erased)
+            redacted, stuck, again = _spare_neighbours(doc, page, redacted, erased)
             # A line that cannot be erased without its neighbour's letters keeps its original text.
             stuck = {owners[i] for i in stuck}
             if not stuck:
@@ -864,6 +953,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
         for box in redacted:
             page.add_redact_annot(box, fill=False)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+        _write_again(page, again)
         _put_back(page, before, erased)
         if pictures:
             for alone, rect in pictures:
