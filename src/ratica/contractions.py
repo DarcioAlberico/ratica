@@ -26,7 +26,10 @@ PAIR = re.compile(r"(?<![,.])\b(de|em|por|a)\s+(o|a|os|as)\s+([^\W\d_]{3,})\b(?=
 INFINITIVE = re.compile(r"(?:ar|er|ir|or|arem|erem|irem|orem|armos|ermos|irmos)$", re.I)
 INVERTED = re.compile("[¡¿]")  # only Spanish opens an exclamation or a question
 NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor", "calor", "ar", "humor",
-              "jogadores", "lugares", "pares", "valores"}  # nouns that look like infinitives
+              "jogadores", "lugares", "pares", "valores",
+              # nor are these: a preposition, and adjectives (the comparatives above all)
+              "por", "superior", "inferior", "maior", "menor", "melhor", "pior", "anterior", "posterior",
+              "exterior", "interior", "qualquer"}  # words that look like infinitives
 
 
 def _join(m: re.Match) -> str:

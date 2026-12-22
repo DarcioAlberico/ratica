@@ -45,3 +45,13 @@ def test_spanish_opening_marks_go_outside_spanish():
     assert contract("7. Ra5! (¡oposição diagonal!) e ¿por quê?", "pt") == "7. Ra5! (oposição diagonal!) e por quê?"
     assert contract("¡Hola!", "en") == "Hola!"
     assert contract("¡Ganan las blancas!", "es") == "¡Ganan las blancas!"
+
+
+@pytest.mark.parametrize("text, joined", [
+    ("A força de as peças por toda parte.", "A força das peças por toda parte."),
+    ("O valor de a posição superior das brancas.", "O valor da posição superior das brancas."),
+    ("A ameaça de o peão maior que parece.", "A ameaça do peão maior que parece."),
+])
+def test_a_word_in_or_that_is_no_verb_does_not_stop_the_contraction(text, joined):
+    """"por" and "superior" end like infinitives ("compor"), and kept the article apart as for one."""
+    assert contract(text, "pt") == joined

@@ -162,3 +162,16 @@ def test_the_book_players_are_kept_in_the_prose():
     players = book_players(["Smyslov – Darga"])
     tagged, spans = protect("Darga's king was safe.", players)
     assert "Darga" in spans
+
+
+def test_a_move_given_twice_must_come_back_twice():
+    """"Nf3, and after ...Nf6 again Nf3": the model wrote the move once, and the check let it through."""
+    _, spans = protect("White plays Nf3, and after Nf6 plays Nf3 again.")
+    assert not is_intact("As brancas jogam Nf3 e, depois de Nf6, jogam de novo.", spans)
+    assert is_intact("As brancas jogam Nf3 e, depois de Nf6, jogam Nf3 de novo.", spans)
+
+
+def test_a_name_given_twice_may_come_back_once():
+    """A name of the do-not-translate list said twice may come back once: "Tal won; he played well"."""
+    _, spans = protect("Tal won because Tal played well.", ["Tal"])
+    assert is_intact("Tal venceu porque jogou bem.", spans)
