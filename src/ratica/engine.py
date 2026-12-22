@@ -9,6 +9,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 import psutil
 import requests
@@ -88,7 +89,7 @@ class Engine:
             if self.proc.poll() is not None:
                 raise RuntimeError(f"llama-server exited with code {self.proc.returncode}; see {self.log_path}")
             try:
-                if requests.get(f"{self.url}/health", timeout=2).json().get("status") == "ok":
+                if _session(self.url).get(f"{self.url}/health", timeout=2).json().get("status") == "ok":
                     return self
             except requests.RequestException:
                 pass
@@ -99,6 +100,17 @@ class Engine:
     def __exit__(self, *exc):
         if self.proc:
             lifeline.stop(self.proc)
+
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _session(url: str) -> requests.Session:
+    """A session for the engine at ``url``. The one on this computer is reached directly: a proxy set for the
+    internet (HTTP_PROXY) cannot reach it. A server elsewhere (``--server-url``) goes as the system says."""
+    session = requests.Session()
+    session.trust_env = urlparse(url).hostname not in LOCAL_HOSTS
+    return session
 
 
 GLOSSARY_DIR = Path(__file__).parent / "assets" / "glossary"
@@ -284,7 +296,7 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
     prompt = system_prompt(source, target)
     path = _glossary_file(source, target)  # its terms are in the book's language: the text can be searched for them
     openings = _openings(glossary(source, target)) if path is not None and path.stem == f"{source}-{target}" else []
-    session = requests.Session()
+    session = _session(url)
     rule = []  # NEVER_ANSWER in the target language, asked of the model once
 
     def ask(system: str, text: str, limit: int) -> str:

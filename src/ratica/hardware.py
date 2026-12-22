@@ -9,12 +9,16 @@ import subprocess
 import sys
 
 
+def _mib(value: str) -> int | None:
+    return int(value) if value.isdigit() else None  # "[N/A]": some cards do not tell
+
+
 def parse_nvidia_smi(output: str) -> list[dict]:
     gpus = []
     for line in output.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) == 3 and parts[1].isdigit():
-            gpus.append({"name": parts[0], "total_mib": int(parts[1]), "free_mib": int(parts[2])})
+        if len(parts) == 3 and parts[0]:
+            gpus.append({"name": parts[0], "total_mib": _mib(parts[1]), "free_mib": _mib(parts[2])})
     return gpus
 
 

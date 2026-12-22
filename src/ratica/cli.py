@@ -69,7 +69,8 @@ def info_command(a) -> int:
     s = load_settings()
     print(f"Ratica {__version__}")
     print(f"System: {hw['system']} {hw['machine']}")
-    print(f"NVIDIA GPUs: {', '.join(f'{g['name']} ({g['total_mib']} MiB)' for g in hw['nvidia']) or 'none'}")
+    cards = [g["name"] + (f" ({g['total_mib']} MiB)" if g["total_mib"] else "") for g in hw["nvidia"]]
+    print(f"NVIDIA GPUs: {', '.join(cards) or 'none'}")
     print(f"Backend: {s.backend if s else hw['backend']}")
     print(json.dumps(s.__dict__, indent=1) if s else "Not set up yet: run `ratica setup`.")
     print(f"Data folder: {paths.data_dir()}")
