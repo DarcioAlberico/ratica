@@ -172,6 +172,83 @@ def test_downloaded_files_can_be_removed_from_the_window(qtbot, ready, monkeypat
     assert removed and w.setup_box.isVisibleTo(w)
 
 
+def test_setup_shows_each_download_and_the_speed_test(qtbot, monkeypatch):
+    steps = [threading.Event() for _ in range(3)]
+
+    def prepare(on_progress, log):
+        on_progress("model", 2**30, 4 * 2**30)
+        steps[0].wait(10)
+        on_progress("speed test", 0, 1)
+        steps[1].wait(10)
+        log("Checking the graphics card")
+        steps[2].wait(10)
+        return READY
+
+    monkeypatch.setattr(gui, "load_settings", lambda: None)
+    monkeypatch.setattr(gui, "prepare", prepare)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.setup_button.click()
+    qtbot.waitUntil(lambda: "Downloading the model: 1.00 of 4.00 GB" in w.setup_status.text(), timeout=5000)
+    assert w.setup_progress.value() == 250 and not w.setup_button.isEnabled()
+    steps[0].set()
+    qtbot.waitUntil(lambda: "Measuring this computer's speed" in w.setup_status.text(), timeout=5000)
+    assert w.setup_progress.maximum() == 0  # busy: no amount to show
+    steps[1].set()
+    qtbot.waitUntil(lambda: w.setup_status.text() == "Checking the graphics card", timeout=5000)
+    with qtbot.waitSignal(w.job_done, timeout=5000):
+        steps[2].set()
+
+
+def _dragged(*paths):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    enter = QDragEnterEvent(QPointF(5, 5).toPoint(), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton,
+                            Qt.KeyboardModifier.NoModifier)
+    drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton,
+                      Qt.KeyboardModifier.NoModifier)
+    enter.held = drop.held = data  # the events do not own it: without a reference Python frees it under Qt
+    return enter, drop
+
+
+def test_a_book_or_a_list_of_names_can_be_dropped_on_the_window(qtbot, ready, book_pdf, tmp_path):
+    names = tmp_path / "nomes.txt"
+    names.write_text("Dvoretsky\nYusupov\n", encoding="utf-8")
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    enter, drop = _dragged(tmp_path / "setup.exe")
+    w.dragEnterEvent(enter)
+    assert not enter.isAccepted()
+    enter, drop = _dragged(names)
+    w.dragEnterEvent(enter)
+    assert enter.isAccepted()
+    w.dropEvent(drop)
+    assert w.keep_file == names and "2 names" in w.keep_file_info.text()
+    enter, drop = _dragged(book_pdf)
+    with qtbot.waitSignal(w.book_opened, timeout=20000):
+        w.dropEvent(drop)
+    assert w.book is not None and w.pdf == book_pdf
+
+
+def test_the_list_of_names_is_chosen_from_where_the_last_one_was(qtbot, ready, tmp_path, monkeypatch):
+    first, second = tmp_path / "a" / "nomes.txt", tmp_path / "b" / "outros.csv"
+    for path in (first, second):
+        path.parent.mkdir()
+        path.write_text("Tal\n", encoding="utf-8")
+    asked = []
+    answers = iter([str(first), str(second), ""])
+    monkeypatch.setattr(gui.QFileDialog, "getOpenFileName",
+                        lambda parent, title, start, filter: asked.append(start) or (next(answers), filter))
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    for _ in range(3):
+        w.choose_keep_file()
+    assert asked[1:] == [str(first.parent), str(second.parent)]
+    assert w.keep_file == second  # choosing nothing keeps the list
+
+
 def test_setup_can_be_run_again_after_its_downloads_are_removed(qtbot, monkeypatch):
     """Set up, then delete the downloads: the setup panel came back with its button greyed out for good."""
     settings = [None]
