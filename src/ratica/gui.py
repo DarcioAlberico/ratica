@@ -6,6 +6,7 @@ import time
 import traceback
 from pathlib import Path
 
+import pymupdf
 from PySide6.QtCore import QLocale, QObject, QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -89,6 +90,19 @@ def _muted(text=""):
     lbl.setObjectName("muted")
     lbl.setWordWrap(True)
     return lbl
+
+
+def _unreadable(pdf: Path, error: Exception) -> str:
+    """What to tell of a PDF that cannot be opened."""
+    try:
+        with pymupdf.open(pdf) as doc:
+            locked = doc.needs_pass
+    except Exception:
+        locked = False
+    if locked:
+        return ("This PDF cannot be read: it is protected by a password. Open it in a PDF reader, save a copy "
+                "without the password, and choose that copy.")
+    return f"This PDF cannot be read:\n{error}"
 
 
 class MainWindow(QMainWindow):
@@ -438,15 +452,19 @@ class MainWindow(QMainWindow):
         if self.busy:
             return
         self.pdf = Path(path)
-        pages = textocr.pending(self.pdf) if read_scan else 0
+        try:
+            pages = textocr.pending(self.pdf) if read_scan else 0
+            if not pages:
+                self.book = extract(textocr.readable(self.pdf))
+        except Exception as e:  # a damaged PDF, or one with a password
+            self.book = None
+            self.book_name.setText(f"<b>{html.escape(self.pdf.name)}</b>")
+            self.book_info.setText("")
+            self._refresh()
+            QMessageBox.warning(self, "Ratica", _unreadable(self.pdf, e))
+            return
         if pages:
             self.read_scan(pages)
-            return
-        try:
-            self.book = extract(textocr.readable(self.pdf))
-        except Exception as e:  # a damaged or encrypted PDF
-            self.book = None
-            QMessageBox.warning(self, "Ratica", f"This PDF cannot be read:\n{e}")
             return
         pages = max((b.page for b in self.book.blocks), default=0)
         words = sum(len(b.text.split()) for b in self.book.blocks if b.translatable)
