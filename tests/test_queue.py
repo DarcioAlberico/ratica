@@ -92,6 +92,16 @@ def test_a_job_saved_before_its_settings_were_recorded_is_not_translated_again(t
     assert rec.calls == []
 
 
+@pytest.mark.parametrize("src, out", [("He resigned with the words \u201cI lose.\u201d", "Ele abandonou com as palavras \u201cEu perco\u201d."),
+                                      ("\u201cThat is all!\u201d", "\u201cIsso \u00e9 tudo\u201d!")])
+def test_a_quotation_closed_before_its_full_stop_gets_no_second_closing_mark(tmp_path, src, out):
+    """Portuguese puts the full stop after the closing quotation mark: the book's mark was added once more after
+    it, as if it had been lost (40 paragraphs of 22 books ended in \u201d.\u201d)."""
+    store = JobStore(tmp_path / "job.sqlite")
+    translate_book(make_book(src), store, lambda text: out)
+    assert store.translations() == {"b0": out}
+
+
 def test_changed_block_text_is_translated_again(tmp_path):
     db = tmp_path / "job.sqlite"
     translate_book(make_book("old text"), JobStore(db), Recorder())
