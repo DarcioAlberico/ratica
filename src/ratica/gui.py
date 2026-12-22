@@ -107,6 +107,7 @@ def _unreadable(pdf: Path, error: Exception) -> str:
 
 class MainWindow(QMainWindow):
     job_done = Signal(object)
+    book_opened = Signal(object)  # the Book, or None when the PDF cannot be read
 
     def __init__(self, server_url: str | None = None):
         super().__init__()
@@ -449,26 +450,32 @@ class MainWindow(QMainWindow):
         return unique([*typed, *read_file(self.keep_file)]) if self.keep_file else typed
 
     def open_pdf(self, path, read_scan: bool = True):
+        """Read the book in the background: a big one takes a minute. ``book_opened`` tells when it is shown."""
         if self.busy:
             return
-        self.pdf = Path(path)
-        try:
-            pages = textocr.pending(self.pdf) if read_scan else 0
-            if not pages:
-                self.book = extract(textocr.readable(self.pdf))
-        except Exception as e:  # a damaged PDF, or one with a password
-            self.book = None
-            self.book_name.setText(f"<b>{html.escape(self.pdf.name)}</b>")
-            self.book_info.setText("")
-            self._refresh()
-            QMessageBox.warning(self, "Ratica", _unreadable(self.pdf, e))
-            return
-        if pages:
-            self.read_scan(pages)
-            return
+        self.pdf = pdf = Path(path)
+        self.busy = True
+        self.book = None
+        self.result = None
+        for b in (self.open_pdf_button, self.open_epub_button, self.open_review_button):
+            b.setEnabled(False)
+        self.book_name.setText(f"<b>{html.escape(pdf.name)}</b>")
+        self.book_info.setText("Reading the book…")
+        self._refresh()
+
+        def work():
+            try:
+                pages = textocr.pending(pdf) if read_scan else 0
+                self.bridge.done.emit(("scan needed", pages) if pages else ("book", extract(textocr.readable(pdf))))
+            except Exception as e:  # a damaged PDF, or one with a password
+                self.bridge.done.emit(("unreadable", _unreadable(pdf, e)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_book(self, book):
+        self.book = book
         pages = max((b.page for b in self.book.blocks), default=0)
         words = sum(len(b.text.split()) for b in self.book.blocks if b.translatable)
-        self.book_name.setText(f"<b>{self.pdf.name}</b>")
         info = f"{pages} page{'s' if pages != 1 else ''} · {words:,} words to translate"
         chess = is_chess_book(self.book)
         if chess:
@@ -482,10 +489,8 @@ class MainWindow(QMainWindow):
         detected = detect_language(sample)
         if detected in LANGUAGES:
             self.set_source(detected)
-        self.result = None
-        for b in (self.open_pdf_button, self.open_epub_button, self.open_review_button):
-            b.setEnabled(False)
         self._refresh()
+        self.book_opened.emit(self.book)
 
     def read_scan(self, pages: int):
         """Read a scanned book's pages with Tesseract in the background, then open the copy with their text."""
@@ -558,6 +563,7 @@ class MainWindow(QMainWindow):
         self.status.setText("Starting the translation engine…")
         self._refresh()
         pdf, lang, source, settings, url = self.pdf, self.target(), self.source(), self.settings, self.server_url
+        book = self.book  # as it was read to be shown: it is not read again
 
         def work():
             try:
@@ -565,7 +571,7 @@ class MainWindow(QMainWindow):
                                        on_progress=lambda d, t: self.bridge.progress.emit(d, t),
                                        should_stop=lambda: self.pause_requested, notation_style=style,
                                        reflow_pdf=reflow, diagram_font=diagram_font, diagram_frame=frame,
-                                       diagram_coordinates=coordinates)
+                                       diagram_coordinates=coordinates, book=book)
                 self.bridge.done.emit(("translate", result))
             except Exception as e:
                 (paths.logs_dir() / "last-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
@@ -601,6 +607,18 @@ class MainWindow(QMainWindow):
 
     def _on_done(self, payload):
         kind, value = payload
+        if kind in ("book", "unreadable", "scan needed"):  # the book opened by ``open_pdf``
+            self.busy = False
+            if kind == "book":
+                self._show_book(value)
+            elif kind == "scan needed":
+                self.read_scan(value)
+            else:
+                self.book_info.setText("")
+                self._refresh()
+                QMessageBox.warning(self, "Ratica", value)
+                self.book_opened.emit(None)
+            return
         if kind == "scan":
             self.busy = False
             self.status.setText("")

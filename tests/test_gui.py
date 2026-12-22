@@ -1,4 +1,5 @@
 import os
+import threading
 
 import pytest
 
@@ -16,6 +17,57 @@ def ready(monkeypatch):
     monkeypatch.setattr(Settings, "is_current", lambda self: True)
 
 
+def _open(qtbot, w, path):
+    """Open a book in the window and wait until it is read (in the background)."""
+    with qtbot.waitSignal(w.book_opened, timeout=20000):
+        w.open_pdf(path)
+
+
+def test_a_book_is_read_without_freezing_the_window(qtbot, ready, book_pdf, monkeypatch):
+    """A big book took the window's thread for its whole reading (52 s for one of 816 pages): the window froze."""
+    import time
+    from ratica.extract import extract
+    let_go = threading.Event()
+
+    def slow_extract(pdf, **k):
+        let_go.wait(5)
+        return extract(pdf, **k)
+
+    monkeypatch.setattr(gui, "extract", slow_extract)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    t0 = time.monotonic()
+    with qtbot.waitSignal(w.book_opened, timeout=20000):
+        w.open_pdf(book_pdf)
+        assert time.monotonic() - t0 < 2
+        assert w.book is None and "Reading" in w.book_info.text() and not w.start_button.isEnabled()
+        let_go.set()
+    assert "3 pages" in w.book_info.text() and w.start_button.isEnabled()
+
+
+def test_a_book_opened_in_the_window_is_not_read_again_to_translate_it(qtbot, ready, book_pdf, fake_llama,
+                                                                         monkeypatch):
+    from ratica import service
+    from ratica.extract import extract
+    url, _ = fake_llama
+    reads = []
+
+    def counted(pdf, **k):
+        reads.append(pdf)
+        return extract(pdf, **k)
+
+    monkeypatch.setattr(gui, "extract", counted)
+    monkeypatch.setattr(service, "extract", counted)
+    w = gui.MainWindow(server_url=url)
+    qtbot.addWidget(w)
+    _open(qtbot, w, book_pdf)
+    w.set_target("tr")
+    with qtbot.waitSignal(w.job_done, timeout=20000):
+        w.start_button.click()
+    assert (book_pdf.parent / "book.tr.pdf").exists()
+    assert len(reads) == 1
+
+
 def test_setup_panel_shows_when_not_ready(qtbot, monkeypatch):
     monkeypatch.setattr(gui, "load_settings", lambda: None)
     w = gui.MainWindow()
@@ -27,7 +79,7 @@ def test_setup_panel_shows_when_not_ready(qtbot, monkeypatch):
 def test_choosing_a_pdf_shows_its_size_and_an_estimate(qtbot, ready, book_pdf):
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     assert "3 pages" in w.book_info.text()
     assert "min" in w.estimate.text()
     assert w.start_button.isEnabled()
@@ -37,7 +89,7 @@ def test_translation_runs_to_the_end(qtbot, ready, book_pdf, fake_llama, tmp_pat
     url, _ = fake_llama
     w = gui.MainWindow(server_url=url)
     qtbot.addWidget(w)
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     w.set_target("tr")
     with qtbot.waitSignal(w.job_done, timeout=20000):
         w.start_button.click()
@@ -50,7 +102,7 @@ def test_pause_keeps_work_and_offers_resume(qtbot, ready, book_pdf, fake_llama):
     url, _ = fake_llama
     w = gui.MainWindow(server_url=url)
     qtbot.addWidget(w)
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     w.set_target("tr")
     w.pause_requested = True  # pause before the first paragraph is sent
     with qtbot.waitSignal(w.job_done, timeout=20000):
@@ -63,7 +115,7 @@ def test_going_through_the_languages_leaves_no_folders_beside_the_book(qtbot, re
     """Each language picked from the list made an empty "book.<lang>.ratica" folder next to the PDF."""
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     for lang in ("tr", "de", "fr", "pt"):
         w.set_target(lang)
     assert not list(book_pdf.parent.glob("*.ratica"))
@@ -74,7 +126,7 @@ def test_a_one_page_book_says_page(qtbot, ready, tmp_path):
     pdf = write_pages(tmp_path / "one.pdf", [[("A single page of text.", "helv", 11, 90)]])
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(pdf)
+    _open(qtbot, w, pdf)
     assert w.book_info.text().startswith("1 page ·")
 
 
@@ -88,7 +140,7 @@ def test_the_book_language_is_detected_and_used(qtbot, ready, tmp_path, fake_lla
     pdf = write_pages(tmp_path / "buch.pdf", [[(GERMAN, "helv", 11, 90)]])
     w = gui.MainWindow(server_url=url)
     qtbot.addWidget(w)
-    w.open_pdf(pdf)
+    _open(qtbot, w, pdf)
     assert w.source() == "de"
     w.set_target("en")
     with qtbot.waitSignal(w.job_done, timeout=20000):
@@ -100,7 +152,7 @@ def test_the_book_language_is_detected_and_used(qtbot, ready, tmp_path, fake_lla
 def test_the_same_language_on_both_sides_cannot_start(qtbot, ready, book_pdf):
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     assert w.source() == "en"
     w.set_target("en")
     assert not w.start_button.isEnabled()
@@ -154,7 +206,7 @@ def test_a_pdf_that_cannot_be_read_says_so(qtbot, ready, tmp_path, monkeypatch, 
     monkeypatch.setattr(gui.QMessageBox, "warning", lambda parent, title, text: warned.append(text))
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(path)
+    _open(qtbot, w, path)
     assert warned and "cannot be read" in warned[0]
     assert ("password" in warned[0]) == (kind == "with a password")
     assert w.book is None
@@ -185,7 +237,7 @@ def test_a_chess_book_offers_the_notation_and_passes_it_on(qtbot, ready, tmp_pat
     monkeypatch.setattr(gui.QSettings, "setValue", lambda *a: None)
     w = gui.MainWindow(server_url="http://127.0.0.1:1")
     qtbot.addWidget(w)
-    w.open_pdf(_chess_pdf(tmp_path / "chess.pdf"))
+    _open(qtbot, w, _chess_pdf(tmp_path / "chess.pdf"))
     assert w.notation.isVisibleTo(w) and "chess book" in w.book_info.text()
     w.set_target("pt")
     w.set_notation("figurine")
@@ -208,7 +260,7 @@ def test_a_chess_book_offers_the_diagram_fonts_found_and_passes_the_choice_on(qt
     monkeypatch.setattr(gui.boardfonts, "installed", lambda: {"Chess Merida": tmp_path / "m.ttf"})
     w = gui.MainWindow(server_url="http://127.0.0.1:1")
     qtbot.addWidget(w)
-    w.open_pdf(_chess_pdf(tmp_path / "chess.pdf"))
+    _open(qtbot, w, _chess_pdf(tmp_path / "chess.pdf"))
     assert w.diagrams.isVisibleTo(w) and w.diagrams.count() == 2
     w.set_target("pt")
     w.set_diagrams("Chess Merida")
@@ -226,7 +278,7 @@ def test_the_frames_and_coordinates_a_diagram_font_lacks_are_greyed_out(qtbot, r
     monkeypatch.setattr(gui.boardfonts, "find", lambda name: gui.boardfonts.BoardFont(name, b"", fonts[name]))
     w = gui.MainWindow(server_url="http://127.0.0.1:1")
     qtbot.addWidget(w)
-    w.open_pdf(_chess_pdf(tmp_path / "chess.pdf"))
+    _open(qtbot, w, _chess_pdf(tmp_path / "chess.pdf"))
     assert w.frame.isVisibleTo(w) and w.coordinates.isVisibleTo(w)
     assert not w.frame.isEnabled() and not w.coordinates.isEnabled()  # the diagrams stay pictures
     w.set_diagrams("Chess Full")
@@ -244,7 +296,7 @@ def test_the_frames_and_coordinates_a_diagram_font_lacks_are_greyed_out(qtbot, r
 def test_a_book_without_chess_has_no_notation_choice(qtbot, ready, book_pdf):
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     assert not w.notation.isVisibleTo(w) and not w.diagrams.isVisibleTo(w)
     assert w.notation_style() == "original" and w.diagram_font() == ""
 
@@ -260,7 +312,7 @@ def test_a_pdf_without_text_says_so_and_its_warnings_show(qtbot, ready, tmp_path
     doc.save(tmp_path / "scan.pdf")
     w = gui.MainWindow()
     qtbot.addWidget(w)
-    w.open_pdf(tmp_path / "scan.pdf")
+    _open(qtbot, w, tmp_path / "scan.pdf")
     assert not w.start_button.isEnabled()
     assert "no text to translate" in w.estimate.text()
     assert "⚠" in w.book_info.text()  # the scan's warning: give it a text layer first
@@ -270,9 +322,11 @@ def test_a_scan_is_read_in_the_background_then_opened(qtbot, ready, book_pdf, tm
     scan = tmp_path / "scan.pdf"
     scan.write_bytes(book_pdf.read_bytes())
     calls = []
+    let_go = threading.Event()
 
     def readable(pdf, on_progress=None, should_stop=None):
         if on_progress:  # the reading itself, in the worker thread
+            let_go.wait(5)
             calls.append(pdf)
             on_progress(1, 3)
             read[0] = True
@@ -284,8 +338,10 @@ def test_a_scan_is_read_in_the_background_then_opened(qtbot, ready, book_pdf, tm
     w = gui.MainWindow()
     qtbot.addWidget(w)
     w.open_pdf(scan)
+    qtbot.waitUntil(lambda: "Tesseract" in w.book_info.text(), timeout=5000)
     assert "Tesseract" in w.book_info.text() and "3 pages" in w.book_info.text()
     assert not w.start_button.isEnabled()
+    let_go.set()
     qtbot.waitUntil(lambda: w.book is not None, timeout=5000)
     assert calls == [scan] and w.pdf == scan  # the translation is still named after the scan
     assert "3 pages" in w.book_info.text() and w.start_button.isEnabled()
@@ -310,7 +366,7 @@ def test_a_list_file_adds_its_names_to_the_typed_ones(qtbot, ready, book_pdf, tm
     assert "4 names" in w.keep_file_info.text() and "nomes.csv" in w.keep_file_info.text()
     assert w.keep_terms() == ["Tal", "Zugzwang", "Dvoretsky", "Yusupov", "Karpov"]
     names.write_text("Smyslov\n", encoding="utf-8")  # the file is read again when the translation starts
-    w.open_pdf(book_pdf)
+    _open(qtbot, w, book_pdf)
     w.set_target("tr")
     with qtbot.waitSignal(w.job_done, timeout=5000):
         w.start()
