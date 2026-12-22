@@ -207,14 +207,3 @@ def rows(placement: str, coordinates: bool = True, frame: str = "double") -> lis
         bottom = "".join(chr(edge.files + f) for f in range(8)) if coordinates else edge.bottom[1] * 8
         lines.append(edge.bottom[0] + bottom + edge.bottom[2])
     return lines
-
-
-PLACEMENT = re.compile(r"^(?:[KQRBNPkqrbnp1-8]{1,8}/){7}[KQRBNPkqrbnp1-8]{1,8}$")
-
-
-def is_placement(text: str) -> bool:
-    """Whether ``text`` is the board of a FEN: eight ranks of eight squares, at most one king of each side."""
-    if not PLACEMENT.match(text):
-        return False
-    widths = [sum(int(c) if c.isdigit() else 1 for c in rank) for rank in text.split("/")]
-    return all(w == 8 for w in widths) and text.count("K") <= 1 and text.count("k") <= 1
