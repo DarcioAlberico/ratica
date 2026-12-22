@@ -618,3 +618,13 @@ def test_the_line_spacing_is_written_out_as_plain_moves():
         b" q 0 -9 Td  0 -9.00000 Td <41> Tj Q  0 -5.00000 Td <42> Tj")
     picture = b"q BI /W 2 /H 1 ID (' T* 3 TL EI Q"
     assert _without_line_spacing(picture) == picture
+
+
+def test_the_throwaway_page_does_not_grow_without_end():
+    """Each text measured embeds its fonts again; a document that only grew made a 2170-page book slower page
+    after page."""
+    from ratica import layout
+    for _ in range(400):
+        layout._fit("<p>Die Bibliothek eröffnete einen Lesesaal.</p>", "* {font-size: 10pt;}",
+                    pymupdf.Rect(50, 50, 300, 200))
+    assert layout._scratch.xref_length() <= layout.SCRATCH_OBJECTS + 50

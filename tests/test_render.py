@@ -140,3 +140,19 @@ def test_reflowed_pdf_embeds_only_the_letters_it_uses(tmp_path):
     assert all(n == 1 for n in font_copies(out).values())
     assert out.stat().st_size < 150_000  # the whole fonts made it 1.4 MB
     assert len(pymupdf.open(out).get_toc()) == 2
+
+
+def test_copies_of_a_font_are_merged_by_their_contents(tmp_path):
+    """Every text box embeds its fonts again; the copies go without MuPDF's every-object-with-every-other merge,
+    too slow for a big book."""
+    from conftest import font_copies
+    from ratica.pdfsave import save_compact
+    doc = pymupdf.open()
+    for i in range(60):
+        page = doc.new_page() if i % 6 == 0 else doc[-1]
+        page.insert_htmlbox(pymupdf.Rect(50, 50 + 100 * (i % 6), 300, 140 + 100 * (i % 6)),
+                            f"<p>Caixa {i}: as brancas jogam e ganham.</p>", css="* {font-family: serif;}")
+    save_compact(doc, tmp_path / "out.pdf")
+    out = pymupdf.open(tmp_path / "out.pdf")
+    assert all(n == 1 for n in font_copies(tmp_path / "out.pdf").values())
+    assert "Caixa 59: as brancas jogam e ganham." in out[-1].get_text()
