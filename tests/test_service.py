@@ -206,3 +206,24 @@ def test_a_book_translated_again_from_another_language_or_with_another_glossary_
     assert run("de") == ["de"]
     (glossary / "en-pt.csv").write_text("source,target\nbishop,bispo\npair,par\n", encoding="utf-8")
     assert run("de") == ["de"]
+
+
+def test_removing_the_downloads_keeps_the_models_copied_from_chessvisionoff(tmp_path, monkeypatch):
+    """"Delete downloads" deleted the whole models folder, with the piece and glyph classifiers copied there by hand
+    from ChessVisionOFF, which setup does not download again."""
+    from ratica import install, paths, service
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path))
+    models = paths.models_dir()
+    models.mkdir(parents=True)
+    (models / install.MODEL.name).write_bytes(b"m" * 300)
+    (models / (install.MODEL.name + ".part")).write_bytes(b"m" * 20)
+    (models / "piece_classifier.pt").write_bytes(b"p" * 7)
+    (models / "char_classifier.pt").write_bytes(b"c" * 5)
+    engine = paths.engines_dir() / "b1-cuda"
+    engine.mkdir(parents=True)
+    (engine / "llama-server.exe").write_bytes(b"e" * 1000)
+    assert service.downloads_size() == 1320
+    service.remove_downloads()
+    assert sorted(f.name for f in models.iterdir()) == ["char_classifier.pt", "piece_classifier.pt"]
+    assert not paths.engines_dir().exists()
+    assert service.downloads_size() == 0
