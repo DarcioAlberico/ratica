@@ -591,6 +591,7 @@ class MainWindow(QMainWindow):
         if kind == "setup":
             self.settings = value
             self.setup_progress.setVisible(False)
+            self.setup_button.setEnabled(True)  # for when the downloads are deleted and setup is needed again
             self._refresh()
             self.job_done.emit(value)
             return
