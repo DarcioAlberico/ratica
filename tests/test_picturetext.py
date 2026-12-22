@@ -55,6 +55,26 @@ def test_a_title_drawn_as_a_picture_is_read_line_by_line(tmp_path, monkeypatch):
 
 
 @needs_tesseract
+def test_a_picture_tesseract_failed_to_read_is_read_again_next_time(tmp_path, monkeypatch):
+    """Tesseract stopped with an error on a picture (out of memory, say): the picture was kept as one with no text
+    in it, and never read again."""
+    import subprocess
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    real = subprocess.run
+
+    def failing(args, **k):  # only the reading of the picture fails
+        if "tsv" in args:
+            return subprocess.CompletedProcess(args, 1, b"", b"Error: out of memory")
+        return real(args, **k)
+
+    monkeypatch.setattr(picturetext.subprocess, "run", failing)
+    assert not [b for b in extract(_book(tmp_path)).blocks if b.kind == "picture"]
+    monkeypatch.setattr(picturetext.subprocess, "run", real)
+    assert [b.text for b in extract(_book(tmp_path)).blocks if b.kind == "picture"] == ["Chapter 2",
+                                                                                         "Bishop against Knight"]
+
+
+@needs_tesseract
 def test_words_on_a_busy_background_are_left_alone(tmp_path, monkeypatch):
     monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
     texts = [b.text for b in extract(_book(tmp_path, busy=True)).blocks if b.kind == "picture"]
