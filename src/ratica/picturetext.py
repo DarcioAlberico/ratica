@@ -65,9 +65,13 @@ def _candidates(page) -> list[pymupdf.Rect]:
     return found
 
 
-def _read(exe, png: Path, lang: str) -> list[Line]:
-    tsv = subprocess.run([str(exe), str(png), "stdout", "-l", lang, "--psm", "3", "tsv"], capture_output=True,
-                         creationflags=textocr.NO_WINDOW).stdout.decode("utf-8", "replace")
+def _read(exe, png: Path, lang: str) -> list[Line] | None:
+    """The lines Tesseract reads in the picture; None when it failed (and the picture was not read)."""
+    run = subprocess.run([str(exe), str(png), "stdout", "-l", lang, "--psm", "3", "tsv"], capture_output=True,
+                         creationflags=textocr.NO_WINDOW)
+    if run.returncode != 0:
+        return None
+    tsv = run.stdout.decode("utf-8", "replace")
     lines: dict[tuple, list[dict]] = {}
     for w in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
         if w.get("level") == "5" and (w.get("text") or "").strip():
@@ -295,6 +299,8 @@ def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = 
                 png = Path(tmp) / "picture.png"
                 png.write_bytes(png_bytes)
                 lines = _read(exe, png, lang)
+            if lines is None:  # not read: read it again the next time, rather than keep it as a picture of no text
+                return []
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_text(json.dumps([l.__dict__ for l in lines]), encoding="utf-8")
         return _paragraphs(lines, rgb, rect, pno, serif, bold)
