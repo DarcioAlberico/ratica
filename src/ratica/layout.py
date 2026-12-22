@@ -307,6 +307,7 @@ class Placement:
     rect: pymupdf.Rect
     scale: float
     align: str = ""
+    given: Part | None = None  # the part as the caller gave it; ``part`` may be a moved copy (``_inline_labels``)
 
 
 def _to_line_end(box: pymupdf.Rect, size: float, stays: list[pymupdf.Rect]) -> pymupdf.Rect:
@@ -504,6 +505,7 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
     dots = [pymupdf.Rect(p.leader.x0, p.rect[1], p.leader.x1, p.rect[3]) for p, _, _ in items if p.leader]
     obs.lines = [o for o in obs.lines if not any((o & d).get_area() > 0.6 * o.get_area() for d in dots)]
     # The titles of a page of contents keep to their column, whatever stands before them.
+    given = [part for part, _, _ in items]
     labels, items = ({}, items) if entries else _inline_labels(items)
     plans = []
     for i, (part, text, block) in enumerate(items):
@@ -544,6 +546,8 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
             if left_need > need:
                 need, rect, align = left_need, left, "right"
         plans.append(Placement(part, block, body, rect, need, align))
+    for plan, part in zip(plans, given, strict=True):
+        plan.given = part
 
     # One size for all paragraphs of the same style on the page (down to EVEN_SCALE_FLOOR). A one-line paragraph
     # takes the same size but does not set it; the lines of a list stay as they are.
@@ -754,7 +758,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
     for pno, items in per_page.items():
         page = doc[pno - 1]
         plans = _plan_page(page, items, stays[pno], pno in book.contents_pages)
-        placed = {id(p.part) for p in plans}
+        placed = {id(p.given) for p in plans}
         for part, _, b in items:
             if id(part) not in placed:
                 unplaced.setdefault(b.id, TOO_SMALL)
