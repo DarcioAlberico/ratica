@@ -227,3 +227,57 @@ def test_removing_the_downloads_keeps_the_models_copied_from_chessvisionoff(tmp_
     assert sorted(f.name for f in models.iterdir()) == ["char_classifier.pt", "piece_classifier.pt"]
     assert not paths.engines_dir().exists()
     assert service.downloads_size() == 0
+
+
+@pytest.fixture
+def cuda_machine(tmp_path, monkeypatch):
+    """A computer with an NVIDIA card whose engines are downloaded by ``engines[backend]()`` and run (are measured)
+    by ``runs[backend]()``."""
+    from pathlib import Path
+    from ratica import install, service
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path))
+    monkeypatch.setattr(service.hardware, "probe", lambda: {"system": "Windows", "machine": "AMD64",
+                                                             "nvidia": [{"name": "RTX"}], "backend": "cuda"})
+    monkeypatch.setattr(install, "install_model", lambda *a: Path("model.gguf"))
+    engines, runs = {}, {}
+
+    def install_engine(system, backend, *a):
+        engines.get(backend, lambda: None)()
+        return Path(f"{backend}/llama-server.exe")
+
+    def measure(cfg, **k):
+        runs.get(cfg.server.parent.name, lambda: None)()
+        return {"slots": 2, "words_per_second": 30.0, "seconds_per_block": 1.0}
+
+    monkeypatch.setattr(install, "install_engine", install_engine)
+    monkeypatch.setattr(service, "measure", measure)
+    return engines, runs
+
+
+def test_an_engine_that_cannot_run_falls_back_to_the_next_one(cuda_machine):
+    from ratica import service
+    engines, runs = cuda_machine
+
+    def old_driver():
+        raise RuntimeError("CUDA driver version is insufficient")
+
+    runs["cuda"] = old_driver
+    assert service.prepare(log=lambda *a: None).backend == "vulkan"
+
+
+@pytest.mark.parametrize("failure", [ConnectionError, InterruptedError])
+def test_a_download_that_fails_stops_setup_instead_of_choosing_a_slower_engine(cuda_machine, failure):
+    """The network dropped while the CUDA engine was downloaded (or the download was stopped): setup went on to
+    download Vulkan, and kept that slower choice for good."""
+    import requests
+    from ratica import service
+    engines, _ = cuda_machine
+    error = requests.ConnectionError("network dropped") if failure is ConnectionError else InterruptedError("stop")
+
+    def drop():
+        raise error
+
+    engines["cuda"] = drop
+    with pytest.raises(type(error)):
+        service.prepare(log=lambda *a: None)
+    assert load_settings() is None

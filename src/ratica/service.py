@@ -95,14 +95,15 @@ def prepare(on_progress=None, should_stop=None, log=print) -> Settings:
         f"{', '.join(g['name'] for g in hw['nvidia']) or 'no NVIDIA GPU'} -> {hw['backend']}")
 
     model = install.install_model(lambda d, t: progress("model", d, t), should_stop)
-    # Try the best engine first; fall back if it cannot start (for example, an old driver).
+    # Try the best engine first; fall back if it cannot start (for example, an old driver). A download that fails
+    # (the network dropped, or it was stopped) stops setup instead, which goes on from there the next time: it says
+    # nothing of the engine.
     order = {"cuda": ["cuda", "vulkan", "cpu"], "vulkan": ["vulkan", "cpu"], "metal": ["metal", "cpu"],
              "cpu": ["cpu"]}[hw["backend"]]
     last_error = None
     for backend in order:
+        server = install.install_engine(hw["system"], backend, lambda d, t: progress("engine", d, t), should_stop)
         try:
-            server = install.install_engine(hw["system"], backend, lambda d, t: progress("engine", d, t),
-                                            should_stop)
             cfg = EngineConfig(server=server, model=model, gpu=backend != "cpu")
             progress("speed test", 0, 1)
             result = measure(cfg, log_path=paths.logs_dir() / f"speedtest-{backend}.log",
