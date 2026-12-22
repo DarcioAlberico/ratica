@@ -612,6 +612,60 @@ def _put_back(page, before: list[tuple], erased: list[pymupdf.Rect]) -> None:
             writer.write_text(page)
 
 
+def _glyphs(page) -> list[tuple]:
+    """(character, x, baseline, box, size) of the page's letters, with the box the PDF claims for each."""
+    return [(c["c"], *c["origin"], pymupdf.Rect(c["bbox"]), s["size"]) for b in page.get_text("rawdict")["blocks"]
+            for l in b.get("lines", []) for s in l["spans"] for c in s["chars"] if c["c"].strip()]
+
+
+def _spare_neighbours(doc, page, redacted: list[pymupdf.Rect],
+                      erased: list[pymupdf.Rect]) -> tuple[list[pymupdf.Rect], set[int]]:
+    """The boxes to erase, cut back where erasing would take a letter of another line: a font that claims more
+    than a line's height for its letters (a chess figurine) reaches into the line above, and the removal takes
+    every letter its box touches. Tried on a copy of the page. Also the boxes (by their place in ``redacted``)
+    that, cut back, no longer take all of their own line: in text set so tightly the two cannot be told apart."""
+    def own(x, y, size, r):
+        return r.x0 - 1 <= x <= r.x1 + 1 and r.y0 <= y - 0.2 * size <= r.y1
+
+    before = []
+
+    def trial(boxes):
+        with pymupdf.open() as doc_copy:
+            doc_copy.insert_pdf(doc, from_page=page.number, to_page=page.number, annots=False, links=False)
+            copy = doc_copy[0]
+            if not before:  # read once, on the copy: where its letters are is what the removal is checked against
+                before.extend(_glyphs(copy))
+            for box in boxes:
+                if not box.is_empty:
+                    copy.add_redact_annot(box, fill=False)
+            copy.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+            after = {(c, round(x), round(y)) for c, x, y, _, _ in _glyphs(copy)}
+        return [g for g in before if (g[0], round(g[1]), round(g[2])) not in after]
+
+    gone = first = trial(redacted)
+    if not gone:
+        return redacted, set()
+    boxes = [pymupdf.Rect(r) for r in redacted]
+    for _ in range(4):
+        lost = [(y, box, size) for c, x, y, box, size in gone
+                if not any(own((box.x0 + box.x1) / 2, y, size, e) for e in erased)]
+        if not lost:
+            break
+        for y, box, size in lost:
+            for r in boxes:
+                if not r.intersects(box):
+                    continue
+                if y - 0.2 * size > r.y1:  # a letter of the line below
+                    r.y1 = min(r.y1, box.y0 + 1)
+                elif y - 0.2 * size < r.y0:  # of the line above
+                    r.y0 = max(r.y0, box.y1 - 1)
+        gone = trial(boxes)
+    taken = {(c, round(x), round(y)) for c, x, y, _, _ in gone}
+    stuck = {i for i, e in enumerate(erased) for c, x, y, box, size in first
+             if own((box.x0 + box.x1) / 2, y, size, e) and (c, round(x), round(y)) not in taken}
+    return [r for r in boxes if not r.is_empty], stuck
+
+
 def _write_dots(page, row, starts: list[float]) -> None:
     # A dot without a width in the PDF cannot be erased: it is one of the row.
     kept = [x for c, x, y, _, _ in _characters(page) if c == row.char and abs(y - row.baseline) < 1]
@@ -720,7 +774,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
         # Boxes of neighbouring lines touch by a point or two; only a real overlap counts.
         shrink = (0, 2, 0, -2)
         return any(_same_line(box, u) and ((box + shrink) & (u + shrink)).get_area() > 1
-                   for p in b.parts for box in _boxes(p) for u in untouched[p.page])
+                   for p in b.parts for box in _boxes(true_lines(p)) for u in stays[p.page])
 
     inks: dict[int, list[Ink]] = {}
     boxes: dict[int, list[tuple[Part, pymupdf.Rect]]] = defaultdict(list)
@@ -757,41 +811,54 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
     known = {}
     for pno, items in per_page.items():
         page = doc[pno - 1]
-        plans = _plan_page(page, items, stays[pno], pno in book.contents_pages)
+        items, plain_moves = list(items), False
+        while True:
+            plans = _plan_page(page, items, stays[pno], pno in book.contents_pages)
+            erased, redacted, owners, places, dots = [], [], [], {}, []
+            for p in plans:
+                css = _css(p.part, p.block, p.scale, p.align)
+                # Put the first line on the original baseline (fonts differ in how high they sit in their box).
+                dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
+                places[id(p)] = css, _fit(p.body, css, p.rect + (0, dy, 0, dy))[1]
+            under = _underlines(page, [p.part for p in plans if p.part.lines == 1 and p.part.fill is None])
+            ends = {id(p): _written(p.body, *places[id(p)]) for p in plans if p.part.leader or id(p.part) in under}
+            for p in plans:
+                if p.part.fill is not None:  # pixels of a picture: covered, not erased
+                    continue
+                if p.part.leader is not None:
+                    row, start = p.part.leader, _dots_from(p.part, ends[id(p)])
+                    dots.append((row, _new_dots(p.part, start)))
+                    # A dot may have no width in the PDF: the last one is taken by the place it fills.
+                    redacted.append(pymupdf.Rect(row.x0, row.baseline - 0.3 * row.size,
+                                                 row.dots[-1] + 0.2 * row.size, row.baseline + 0.1 * row.size))
+                    erased.append(pymupdf.Rect(row.x0 - 1, row.baseline - row.size, row.dots[-1] + 0.2 * row.size,
+                                               row.baseline + 0.3 * row.size))
+                    owners.append(p.block.id)
+                for box in _boxes(p.part):  # line by line: a label the text wraps under stays
+                    box = _to_line_end(box, p.part.size, untouched[pno])
+                    if p.part.leader is not None and box.y0 < p.part.leader.baseline <= box.y1:  # the line of the dots
+                        box.x1 = min(box.x1, max(p.part.leader.x0 - 0.2, box.x0 + 1))
+                    box = _clear_of(box + (0, INSET, 0, -INSET), untouched[pno])
+                    redacted.append(box)
+                    erased.append(box + (0, -INSET, 0, INSET))
+                    owners.append(p.block.id)
+            if not plain_moves and _erasing_moves_text(doc, page, redacted):
+                page.clean_contents(sanitize=False)  # one stream, its strings and numbers written in one way
+                xref = page.get_contents()[0]
+                doc.update_stream(xref, _without_line_spacing(doc.xref_stream(xref)))
+                plain_moves = True
+            redacted, stuck = _spare_neighbours(doc, page, redacted, erased)
+            # A line that cannot be erased without its neighbour's letters keeps its original text.
+            stuck = {owners[i] for i in stuck}
+            if not stuck:
+                break
+            for i in stuck:
+                unplaced[i] = OVERLAPS
+            items = [item for item in items if item[2].id not in stuck]
         placed = {id(p.given) for p in plans}
         for part, _, b in items:
             if id(part) not in placed:
                 unplaced.setdefault(b.id, TOO_SMALL)
-        erased, redacted, places, dots = [], [], {}, []
-        for p in plans:
-            css = _css(p.part, p.block, p.scale, p.align)
-            # Put the first line on the original baseline (fonts differ in how high they sit in their box).
-            dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
-            places[id(p)] = css, _fit(p.body, css, p.rect + (0, dy, 0, dy))[1]
-        under = _underlines(page, [p.part for p in plans if p.part.lines == 1 and p.part.fill is None])
-        ends = {id(p): _written(p.body, *places[id(p)]) for p in plans if p.part.leader or id(p.part) in under}
-        for p in plans:
-            if p.part.fill is not None:  # pixels of a picture: covered, not erased
-                continue
-            if p.part.leader is not None:
-                row, start = p.part.leader, _dots_from(p.part, ends[id(p)])
-                dots.append((row, _new_dots(p.part, start)))
-                # A dot may have no width in the PDF: the last one is taken by the place it fills.
-                redacted.append(pymupdf.Rect(row.x0, row.baseline - 0.3 * row.size,
-                                             row.dots[-1] + 0.2 * row.size, row.baseline + 0.1 * row.size))
-                erased.append(pymupdf.Rect(row.x0 - 1, row.baseline - row.size, row.dots[-1] + 0.2 * row.size,
-                                           row.baseline + 0.3 * row.size))
-            for box in _boxes(p.part):  # line by line: a label the text wraps under stays
-                box = _to_line_end(box, p.part.size, untouched[pno])
-                if p.part.leader is not None and box.y0 < p.part.leader.baseline <= box.y1:  # the line of the dots
-                    box.x1 = min(box.x1, max(p.part.leader.x0 - 0.2, box.x0 + 1))
-                box = _clear_of(box + (0, INSET, 0, -INSET), untouched[pno])
-                redacted.append(box)
-                erased.append(box + (0, -INSET, 0, INSET))
-        if _erasing_moves_text(doc, page, redacted):
-            page.clean_contents(sanitize=False)  # one stream, its strings and numbers written in one way
-            xref = page.get_contents()[0]
-            doc.update_stream(xref, _without_line_spacing(doc.xref_stream(xref)))
         pictures = _sign_pictures(page, erased, known)
         before = _characters(page) if pno in book.contents_pages else []
         for box in redacted:
