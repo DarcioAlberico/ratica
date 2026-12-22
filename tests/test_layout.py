@@ -660,3 +660,23 @@ def test_a_line_that_cannot_be_erased_without_its_neighbour_is_told():
     box = pymupdf.Rect(38, 92, 300, 100)
     spared, stuck = _spare_neighbours(doc, page, [box], [box])
     assert stuck == {0}
+
+
+def test_a_text_moved_over_by_its_label_is_not_reported_as_left_out(tmp_path):
+    book = _label_page(tmp_path)
+    label, para = book.blocks[0], book.blocks[1]
+    tr = {label.id: "Montag der Woche", para.id: "Die Bibliothek eröffnete einen neuen Lesesaal für die Fakultät."}
+    unplaced = {}
+    page = pymupdf.open(write_layout_pdf(book, tr, tmp_path / "out.pdf", unplaced))[0]
+    assert page.search_for("Bibliothek")  # written on the page …
+    assert unplaced == {}  # … so the review does not say it did not fit
+
+
+def test_the_throwaway_page_does_not_grow_without_end():
+    """Each text measured embeds its fonts again; a document that only grew made a 2170-page book slower page
+    after page."""
+    from ratica import layout
+    for _ in range(400):
+        layout._fit("<p>Die Bibliothek eröffnete einen Lesesaal.</p>", "* {font-size: 10pt;}",
+                    pymupdf.Rect(50, 50, 300, 200))
+    assert layout._scratch.xref_length() <= layout.SCRATCH_OBJECTS + 50

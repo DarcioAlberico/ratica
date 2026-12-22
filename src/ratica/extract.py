@@ -941,6 +941,32 @@ def _recognise(page, span, symbolic):
     return span
 
 
+LONE_GLYPH = re.compile(rf"^\s*({UNMAPPED.pattern})(\s|$)")
+PROSE_WORD = re.compile(r"[^\W\d_]{3,}")
+
+
+def _read_bullets(lines: list[dict]) -> None:
+    """A list bullet from a symbol font (Symbol's U+F0B7, Wingdings' U+F0FC, a stray U+0083) maps to no real
+    character. Read at the start of a line, before words, as "•": otherwise its block is taken for a formula and
+    the list it marks is never translated. The bullet may be a line of its own, beside its item's text."""
+    if not any(PROSE_WORD.search(l["text"]) for l in lines):
+        return
+    for line in lines:
+        first = line["spans"][0] if line["spans"] else None
+        if first is None or not (m := LONE_GLYPH.match(first["text"])):
+            continue
+        rest = first["text"][m.end():] + "".join(s["text"] for s in line["spans"][1:])
+        if rest.strip() and not PROSE_WORD.search(rest):  # "\uf0b7 = x": a symbol in an equation, not a bullet
+            continue
+        # A bullet set as a span of its own ("\uf0b7", then "Utilización…") is spaced from its text, as a typed
+        # "• " is: the line then starts a list item.
+        mark = "• " if not first["text"][m.end(1):] and rest[:1].strip() else "•"
+        bullet = {**first, "text": first["text"][:m.start(1)] + mark + first["text"][m.end(1):], "bullet": True}
+        bullet.pop("recognised", None)
+        line["spans"][0] = bullet
+        line["text"] = bullet["text"] + "".join(s["text"] for s in line["spans"][1:])
+
+
 FRACTION_BAR = re.compile(r"^[-–—_─]{4,}$")  # some PDFs draw a fraction bar as a row of dashes
 
 
@@ -1012,12 +1038,13 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
             if pno in listed:
                 contents.split_leaders(lines, page_chars)
             lines = [l for l in lines if l["spans"]] or lines
+            _read_bullets(lines)
             spans = [s for l in lines for s in l["spans"]]
             if not spans:
                 continue
             chars = sum(len(s["text"].strip()) for s in spans)
             # Diagram fonts are not mathematics: a board in the same block as prose is cut out below.
-            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised")
+            math_spans = [s for s in spans if _font(s) in symbolic and not s.get("recognised") and not s.get("bullet")
                           and not chessfonts.is_diagram_font(_font(s))]
             math_chars = sum(len(s["text"].strip()) for s in math_spans)
             misencoded = any(MISENCODED_MATH.search(s["text"]) or UNMAPPED.search(s["text"]) for s in math_spans)

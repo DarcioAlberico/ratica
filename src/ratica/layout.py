@@ -18,6 +18,7 @@ import html
 import re
 import unicodedata
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -89,6 +90,22 @@ def _css(part: Part, block: Block, scale: float = 1.0, align: str = "") -> str:
 
 
 _scratch = pymupdf.open()
+SCRATCH_OBJECTS = 3000  # each text measured there embeds its fonts again: past this many objects it starts afresh
+
+
+@contextmanager
+def _scratch_page(width: float, height: float):
+    """A throwaway page to measure a text on. The throwaway document only grows (a page deleted leaves its fonts
+    behind), and MuPDF gets slower with it: a 2170-page book wrote each page slower than the one before."""
+    global _scratch
+    if _scratch.xref_length() > SCRATCH_OBJECTS:
+        _scratch.close()
+        _scratch = pymupdf.open()
+    page = _scratch.new_page(width=width, height=height)
+    try:
+        yield page
+    finally:
+        _scratch.delete_page(-1)
 _fonts = pymupdf.Archive()
 _fonts.add(figurines.font_bytes(), figurines.FONT_FILE)
 
@@ -112,12 +129,9 @@ def _fit(body: str, css: str, rect: pymupdf.Rect) -> tuple[float, pymupdf.Rect]:
     for _ in range(MEASURES):
         if rect.is_empty or rect.height < 1:
             break
-        page = _scratch.new_page(width=rect.x1 + 10, height=rect.y1 + 10)
-        try:
+        with _scratch_page(rect.x1 + 10, rect.y1 + 10) as page:
             spare, scale = page.insert_htmlbox(rect, body, css=css, scale_low=0, archive=_fonts)
             whole = _chars(page.get_text()) >= want
-        finally:
-            _scratch.delete_page(-1)
         if spare < 0:
             break
         if whole:
@@ -137,13 +151,10 @@ _baselines: dict[str, float] = {}
 def _baseline_offset(css: str) -> float:
     """How far below the top of its box ``insert_htmlbox`` puts the first baseline with this style."""
     if css not in _baselines:
-        page = _scratch.new_page(width=400, height=200)
-        try:
+        with _scratch_page(400, 200) as page:
             page.insert_htmlbox(pymupdf.Rect(0, 0, 400, 200), "Hg", css=css, archive=_fonts)
             spans = [s for b in page.get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]]
             _baselines[css] = spans[0]["origin"][1] if spans else 0.0
-        finally:
-            _scratch.delete_page(-1)
     return _baselines[css]
 
 
@@ -296,6 +307,7 @@ class Placement:
     rect: pymupdf.Rect
     scale: float
     align: str = ""
+    given: Part | None = None  # the part as the caller gave it; ``part`` may be a moved copy (``_inline_labels``)
 
 
 def _to_line_end(box: pymupdf.Rect, size: float, stays: list[pymupdf.Rect]) -> pymupdf.Rect:
@@ -449,8 +461,7 @@ def _underlines(page, parts: list[Part]) -> dict[int, pymupdf.Rect]:
 
 def _written(body: str, css: str, rect: pymupdf.Rect) -> list[tuple[float, float]]:
     """(right end, baseline) of each line the text takes when it is written in ``rect``."""
-    page = _scratch.new_page(width=rect.x1 + 10, height=rect.y1 + 10)
-    try:
+    with _scratch_page(rect.x1 + 10, rect.y1 + 10) as page:
         page.insert_htmlbox(rect, body, css=css, scale_low=0, archive=_fonts)
         ends: list[list[float]] = []
         for b in page.get_text("dict")["blocks"]:
@@ -465,8 +476,6 @@ def _written(body: str, css: str, rect: pymupdf.Rect) -> list[tuple[float, float
                     else:
                         ends.append([s["bbox"][2], s["origin"][1]])
         return [tuple(e) for e in ends]
-    finally:
-        _scratch.delete_page(-1)
 
 
 def _dots_from(part: Part, ends: list[tuple[float, float]]) -> float:
@@ -496,6 +505,7 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
     dots = [pymupdf.Rect(p.leader.x0, p.rect[1], p.leader.x1, p.rect[3]) for p, _, _ in items if p.leader]
     obs.lines = [o for o in obs.lines if not any((o & d).get_area() > 0.6 * o.get_area() for d in dots)]
     # The titles of a page of contents keep to their column, whatever stands before them.
+    given = [part for part, _, _ in items]
     labels, items = ({}, items) if entries else _inline_labels(items)
     plans = []
     for i, (part, text, block) in enumerate(items):
@@ -536,6 +546,8 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
             if left_need > need:
                 need, rect, align = left_need, left, "right"
         plans.append(Placement(part, block, body, rect, need, align))
+    for plan, part in zip(plans, given, strict=True):
+        plan.given = part
 
     # One size for all paragraphs of the same style on the page (down to EVEN_SCALE_FLOOR). A one-line paragraph
     # takes the same size but does not set it; the lines of a list stay as they are.
@@ -843,7 +855,7 @@ def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: d
             for i in stuck:
                 unplaced[i] = OVERLAPS
             items = [item for item in items if item[2].id not in stuck]
-        placed = {id(p.part) for p in plans}
+        placed = {id(p.given) for p in plans}
         for part, _, b in items:
             if id(part) not in placed:
                 unplaced.setdefault(b.id, TOO_SMALL)

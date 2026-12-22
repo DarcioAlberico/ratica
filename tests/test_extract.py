@@ -655,3 +655,47 @@ def test_an_item_whose_marker_is_a_span_of_its_own_starts_after_it(tmp_path):
     part = item.parts[0]
     assert item.marker == "24." and not part.marker_in_box
     assert part.rect[0] + part.indent >= 91  # where "The knight" starts, past the marker
+
+
+_SYMBOL_CMAP = """/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def
+1 begincodespacerange <00> <FF> endcodespacerange
+1 beginbfchar <B7> <%s> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"""
+
+
+def _symbol_reads_as(doc, page, code: str):
+    """Make the page's Symbol font read its bullet (byte B7) as ``code``, like Symbol and Wingdings in Word PDFs."""
+    font = next(x for x, *rest in page.get_fonts() if rest[2] == "Symbol")
+    cmap = doc.get_new_xref()
+    doc.update_object(cmap, "<<>>")
+    doc.update_stream(cmap, (_SYMBOL_CMAP % code).encode())
+    doc.xref_set_key(font, "ToUnicode", f"{cmap} 0 R")
+
+
+def test_a_symbol_font_bullet_does_not_make_its_list_a_formula(tmp_path):
+    for code in ("F0B7", "F0FC"):  # Symbol's bullet, Wingdings' check mark
+        doc = pymupdf.open()
+        page = doc.new_page()
+        for y in (100, 140):
+            page.insert_text((72, y), "\xb7", fontname="symb", fontsize=11)
+            page.insert_text((90, y), "Las blancas dominan la columna abierta y ganan.", fontname="tiro", fontsize=11)
+            page.insert_text((90, y + 14), "Segunda línea del mismo punto de la lista.", fontname="tiro", fontsize=11)
+        page.insert_text((72, 300), "\xb7", fontname="symb", fontsize=11)
+        page.insert_text((90, 300), "= x + 1", fontname="tiro", fontsize=11)
+        _symbol_reads_as(doc, page, code)
+        doc.save(tmp_path / f"{code}.pdf")
+        blocks = extract(tmp_path / f"{code}.pdf").blocks
+        items = [b for b in blocks if "blancas" in b.text]
+        assert len(items) == 2 and all(b.kind == "item" for b in items)
+        assert items[0].text == "Las blancas dominan la columna abierta y ganan. Segunda línea del mismo punto de la lista."
+        assert [b.kind for b in blocks if "x + 1" in b.text] == ["formula"]  # an equation keeps its symbol
+
+
+def test_an_unmapped_glyph_before_words_reads_as_a_bullet():
+    from ratica.extract import _read_bullets
+    span = {"text": "\x83 Las blancas ganan.", "font": "X", "size": 11}
+    lines = [{"text": span["text"], "spans": [span]}]
+    _read_bullets(lines)
+    assert lines[0]["text"] == "• Las blancas ganan." and lines[0]["spans"][0]["bullet"]
+    alone = [{"text": "\x02", "spans": [{"text": "\x02", "font": "X", "size": 11}]}]  # no words: an equation's sign
+    _read_bullets(alone)
+    assert alone[0]["text"] == "\x02"

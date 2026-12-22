@@ -15,6 +15,7 @@ import io
 import json
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -275,11 +276,16 @@ def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = 
     serif = sum(p.serif for p in heads) * 2 >= len(heads) if heads else True
     bold = sum(p.bold for p in heads) * 2 >= len(heads) if heads else True
 
+    # PyMuPDF is not thread-safe: the pictures are rendered one at a time, Tesseract reads them in parallel.
+    mupdf = threading.Lock()
+
     def read(item):
         pno, rect = item
-        pix = doc[pno - 1].get_pixmap(dpi=DPI, clip=rect, colorspace=pymupdf.csRGB, alpha=False)
-        rgb = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
-        key = hashlib.sha1(pix.samples + f"|{lang}|{VERSION}|{DPI}".encode()).hexdigest()[:20]
+        with mupdf:
+            pix = doc[pno - 1].get_pixmap(dpi=DPI, clip=rect, colorspace=pymupdf.csRGB, alpha=False)
+            samples, png_bytes = pix.samples, pix.tobytes("png")
+        rgb = np.frombuffer(samples, np.uint8).reshape(pix.height, pix.width, 3)
+        key = hashlib.sha1(samples + f"|{lang}|{VERSION}|{DPI}".encode()).hexdigest()[:20]
         cached = _cache(key)
         if cached.exists():
             lines = [Line(l["words"], tuple(l["box"]), l["conf"], tuple(l["key"]))
@@ -287,7 +293,7 @@ def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = 
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 png = Path(tmp) / "picture.png"
-                pix.save(png)
+                png.write_bytes(png_bytes)
                 lines = _read(exe, png, lang)
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_text(json.dumps([l.__dict__ for l in lines]), encoding="utf-8")

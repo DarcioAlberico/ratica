@@ -137,3 +137,40 @@ def test_the_pages_own_text_over_a_picture_is_not_read_again(tmp_path, monkeypat
     book = extract(tmp_path / "book.pdf")
     assert [b.text for b in book.blocks if b.kind == "picture"] == ["Chapter 2", "Bishop against Knight"]
     assert sum("Printed over" in b.text for b in book.blocks) == 1
+
+
+def test_pictures_are_rendered_one_at_a_time_while_tesseract_reads_in_parallel(tmp_path, monkeypatch):
+    """PyMuPDF is not thread-safe: rendering pictures of one document on several threads crashed a 2170-page book
+    (0xC0000005 in get_pixmap). Only Tesseract, a process of its own, runs in parallel."""
+    import threading
+    import time
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    doc = pymupdf.open()
+    for i in range(6):  # pictures that differ: an identical one would be read from the cache
+        doc.new_page(width=612, height=792).insert_image(pymupdf.Rect(30, 40, 580, 540),
+                                                         stream=_title_picture(rule_at=110 + 3 * i))
+    doc.save(tmp_path / "many.pdf")
+    doc = pymupdf.open(tmp_path / "many.pdf")
+    busy = {"pdf": 0, "ocr": 0}
+    most = {"pdf": 0, "ocr": 0}
+    guard = threading.Lock()
+
+    def counted(kind, f):
+        def g(*a, **k):
+            with guard:
+                busy[kind] += 1
+                most[kind] = max(most[kind], busy[kind])
+            try:
+                time.sleep(0.2 if kind == "ocr" else 0.02)  # Tesseract takes longer than a render
+                return [] if kind == "ocr" else f(*a, **k)
+            finally:
+                with guard:
+                    busy[kind] -= 1
+        return g
+    monkeypatch.setattr(pymupdf.Page, "get_pixmap", counted("pdf", pymupdf.Page.get_pixmap))
+    monkeypatch.setattr(picturetext, "_read", counted("ocr", None))
+    monkeypatch.setattr(textocr, "find_tesseract", lambda: "tesseract")
+    monkeypatch.setattr(textocr, "installed_languages", lambda exe: {"eng"})
+    picturetext.find(doc, [], source="en")
+    assert most["pdf"] == 1
+    assert most["ocr"] > 1
