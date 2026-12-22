@@ -120,6 +120,25 @@ def test_downloaded_files_can_be_removed_from_the_window(qtbot, ready, monkeypat
     assert removed and w.setup_box.isVisibleTo(w)
 
 
+def test_setup_can_be_run_again_after_its_downloads_are_removed(qtbot, monkeypatch):
+    """Set up, then delete the downloads: the setup panel came back with its button greyed out for good."""
+    settings = [None]
+    monkeypatch.setattr(gui, "load_settings", lambda: settings[0])
+    monkeypatch.setattr(Settings, "is_current", lambda self: True)
+    monkeypatch.setattr(gui, "prepare", lambda **k: READY)
+    monkeypatch.setattr(gui, "downloads_size", lambda: 5_400_000_000)
+    monkeypatch.setattr(gui, "remove_downloads", lambda: None)
+    monkeypatch.setattr(gui.QMessageBox, "question", lambda *a, **k: gui.QMessageBox.StandardButton.Yes)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    with qtbot.waitSignal(w.job_done, timeout=10000):
+        w.setup_button.click()
+    assert not w.setup_box.isVisibleTo(w)
+    w.remove_downloads()
+    assert w.setup_box.isVisibleTo(w)
+    assert w.setup_button.isEnabled()
+
+
 def _chess_pdf(path):
     import pymupdf
     doc = pymupdf.open()
