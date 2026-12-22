@@ -1315,8 +1315,13 @@ def _join_drop_caps(blocks: list[Block], words: Counter | None = None):
 def _merge(blocks: list[Block], words: Counter | None = None, scans=frozenset()) -> list[Block]:
     out = []
     for b in blocks:
-        if out and _continues(out[-1], b, scans):
-            prev = out[-1]
+        # The running head of the next page sits between the halves of a paragraph the page cut, but only in the
+        # page's layout: it does not end the paragraph.
+        last = len(out)
+        while last and out[last - 1].kind == "header":
+            last -= 1
+        if last and _continues(out[last - 1], b, scans):
+            prev = out[last - 1]
             prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
             prev.keep += b.keep
             prev.parts += b.parts
