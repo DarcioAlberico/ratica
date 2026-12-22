@@ -121,20 +121,31 @@ def prepare(on_progress=None, should_stop=None, log=print) -> Settings:
     raise RuntimeError(f"no engine could start on this computer: {last_error}")
 
 
-def _download_dirs() -> list[Path]:
-    return [paths.engines_dir(), paths.models_dir(), paths.data_dir() / "downloads"]
+def _downloads() -> list[Path]:
+    """What setup downloads: the engines and the models (GGUF files, finished or not, this one or an earlier one).
+    The other files of the models folder (the classifiers copied there from ChessVisionOFF) are not downloaded
+    again, and stay."""
+    models = paths.models_dir()
+    return [paths.engines_dir(), paths.data_dir() / "downloads", *(models.glob("*.gguf*") if models.is_dir() else [])]
+
+
+def _files(path: Path) -> list[Path]:
+    return [f for f in path.rglob("*") if f.is_file()] if path.is_dir() else [path] if path.is_file() else []
 
 
 def downloads_size() -> int:
     """Bytes taken by the downloaded engine and model."""
-    return sum(f.stat().st_size for d in _download_dirs() if d.exists() for f in d.rglob("*") if f.is_file())
+    return sum(f.stat().st_size for p in _downloads() for f in _files(p))
 
 
 def remove_downloads():
     """Delete the engine and model (setup downloads them again when needed). Logs are kept for bug reports;
     translated books and their saved progress live next to the PDFs and are not touched."""
-    for d in _download_dirs():
-        shutil.rmtree(d, ignore_errors=True)
+    for p in _downloads():
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
     paths.config_path().unlink(missing_ok=True)
 
 
