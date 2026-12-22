@@ -230,20 +230,21 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     if board is not None:
         diagram_ocr.read_book(book)
     store = JobStore(work / "job.sqlite")
-    done_before = set(store.translations())
-    new_words = sum(len(b.text.split()) for b in book.blocks
-                    if b.translatable and b.id not in done_before and not store.done_for_hash(b.hash))
-    t0 = time.monotonic()
-
     model = Path(settings.model).name if settings and settings.model else ""  # not known for a server of its own
+    made = made_with(source, lang, model)
+    store.load(book, keep_terms, made)  # here: what is left to ask tells whether the engine is needed at all
+    to_ask = [src for _, h, src in store.pending() if not store.done_for_hash(h)]
+    new_words = sum(len(src.split()) for src in to_ask)
+    t0 = time.monotonic()
 
     def run(url, slots):
         return translate_book(book, store, make_translator(url, source, lang), slots=slots, keep_terms=keep_terms,
-                              on_progress=on_progress, should_stop=should_stop,
-                              made_with=made_with(source, lang, model))
+                              on_progress=on_progress, should_stop=should_stop, made_with=made)
 
     if server_url:
         finished = run(server_url, settings.slots if settings else 1)
+    elif not to_ask:  # all of it translated before (written again in another notation, say): no engine to start
+        finished = run("", settings.slots)
     else:
         with Engine(settings.engine_config(), log_path=work / "llama-server.log") as engine:
             finished = run(engine.url, settings.slots)
