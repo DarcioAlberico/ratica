@@ -98,15 +98,30 @@ def write_report(book: Book, translations: dict[str, str], statuses: dict[str, s
     unplaced = unplaced or {}
     blocks = [b for b in book.blocks if pages is None or b.page in pages]
     states = {b.id: _state(b, translations, statuses, unplaced) for b in blocks}
-    count = Counter(states.values())
     doc = pymupdf.open(book.source)
 
-    out = [f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
-           f"<title>Revisão: {html.escape(book.title)}</title><style>{CSS}</style></head><body>",
-           f"<h1>Revisão da tradução</h1><p class='sub'>{html.escape(book.title)} → {html.escape(lang)}"
-           f" · {html.escape(Path(book.source).name)}</p>"]
+    def where(state):
+        return [b for b in blocks if states[b.id] == state]
 
-    out.append("<h2>Resumo</h2><table class='sum'>")
+    kept, off_page, suspect = where("kept_source"), where("unplaced"), where("suspect")
+    out = [*_heading(book, lang), *_summary(book, blocks, states), *_warnings(book), *_fonts(doc),
+           *_kept(kept, reasons), *_off_page(off_page, unplaced), *_suspect(suspect),
+           *_pages(doc, blocks, states, translations, sorted({b.page for b in kept + off_page + suspect})),
+           "</body></html>"]
+    path.write_text("\n".join(out), encoding="utf-8")
+    return path
+
+
+def _heading(book: Book, lang: str) -> list[str]:
+    return [f"<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
+            f"<title>Revisão: {html.escape(book.title)}</title><style>{CSS}</style></head><body>",
+            f"<h1>Revisão da tradução</h1><p class='sub'>{html.escape(book.title)} → {html.escape(lang)}"
+            f" · {html.escape(Path(book.source).name)}</p>"]
+
+
+def _summary(book: Book, blocks, states) -> list[str]:
+    count = Counter(states.values())
+    out = ["<h2>Resumo</h2><table class='sum'>"]
     for state in ("translated", "notation", "kept_source", "unplaced", "suspect", "other"):
         out.append(f"<tr><td><span class='dot' style='background:{COLOURS[state]}'></span>{LABELS[state]}</td>"
                    f"<td class='n'>{count.get(state, 0)}</td></tr>")
@@ -117,53 +132,61 @@ def write_report(book: Book, translations: dict[str, str], statuses: dict[str, s
                    + ", ".join(f"{k} {n}" for k, n in other.most_common()) + ".</p>")
     if book.scanned:
         out.append("<p class='note'>Livro escaneado: a tradução sai só em EPUB e em PDF refeito.</p>")
+    return out
 
-    if book.warnings:
-        out.append("<h2>Avisos</h2><ul>" + "".join(f"<li>{html.escape(w)}</li>" for w in book.warnings) + "</ul>")
 
-    fonts = font_table(doc)
-    out.append("<h2>Fontes</h2><table><tr><th>fonte</th><th>caracteres</th><th>lida como</th></tr>")
-    for f in fonts:
+def _warnings(book: Book) -> list[str]:
+    if not book.warnings:
+        return []
+    return ["<h2>Avisos</h2><ul>" + "".join(f"<li>{html.escape(w)}</li>" for w in book.warnings) + "</ul>"]
+
+
+def _fonts(doc) -> list[str]:
+    out = ["<h2>Fontes</h2><table><tr><th>fonte</th><th>caracteres</th><th>lida como</th></tr>"]
+    for f in font_table(doc):
         flag = " <b class='warn'>desconhecida: caracteres sem mapeamento</b>" if f["unknown"] else ""
         out.append(f"<tr><td>{html.escape(f['font'])}</td><td class='n'>{f['chars']}</td>"
                    f"<td>{f['kind']}{flag}</td></tr>")
     out.append("</table>")
+    return out
 
-    kept = [b for b in blocks if states[b.id] == "kept_source"]
-    out.append(f"<h2>No idioma original ({len(kept)})</h2>")
-    if kept:
-        out.append("<table><tr><th>pág.</th><th>motivo</th><th>texto</th></tr>")
-        for b in kept:
-            out.append(f"<tr><td>{b.page}</td><td>{html.escape(reasons.get(b.id) or '—')}</td>"
-                       f"<td>{html.escape(b.text[:400])}</td></tr>")
-        out.append("</table>")
-    else:
-        out.append("<p class='note'>Nenhum.</p>")
 
-    off_page = [b for b in blocks if states[b.id] == "unplaced"]
-    if off_page:  # only the PDF in the original layout has them
-        out.append(f"<h2>Traduzidos, mas no original na página ({len(off_page)})</h2>"
-                   "<p class='note'>O PDF com o leiaute original deixa estes blocos como estão; o EPUB e o PDF "
-                   "refeito (--reflow) trazem a tradução.</p>"
-                   "<table><tr><th>pág.</th><th>motivo</th><th>texto</th></tr>")
-        for b in off_page:
-            out.append(f"<tr><td>{b.page}</td><td>{html.escape(unplaced[b.id])}</td>"
-                       f"<td>{html.escape(b.text[:400])}</td></tr>")
-        out.append("</table>")
+def _rows(header: str, cells: list[tuple]) -> list[str]:
+    """A table: its header row (three columns), one row of each three cells."""
+    return [f"<table><tr>{header}</tr>",
+            *(f"<tr><td>{a}</td><td>{b}</td><td>{c}</td></tr>" for a, b, c in cells),
+            "</table>"]
 
-    suspect = [b for b in blocks if states[b.id] == "suspect"]
-    out.append(f"<h2>Não traduzidos que parecem prosa ({len(suspect)})</h2>")
-    if suspect:
-        out.append("<table><tr><th>pág.</th><th>tipo</th><th>texto</th></tr>")
-        for b in suspect:
-            out.append(f"<tr><td>{b.page}</td><td>{KINDS.get(b.kind, b.kind)}</td>"
-                       f"<td>{html.escape(b.text[:400])}</td></tr>")
-        out.append("</table>")
-    else:
-        out.append("<p class='note'>Nenhum.</p>")
 
-    to_see = sorted({b.page for b in kept + off_page + suspect})
-    out.append(f"<h2>Páginas para olhar ({len(to_see)})</h2>")
+def _kept(kept, reasons) -> list[str]:
+    out = [f"<h2>No idioma original ({len(kept)})</h2>"]
+    if not kept:
+        return [*out, "<p class='note'>Nenhum.</p>"]
+    return [*out, *_rows("<th>pág.</th><th>motivo</th><th>texto</th>",
+                         [(b.page, html.escape(reasons.get(b.id) or '—'), html.escape(b.text[:400])) for b in kept])]
+
+
+def _off_page(off_page, unplaced) -> list[str]:
+    """Only the PDF in the original layout has them."""
+    if not off_page:
+        return []
+    rows = _rows("<th>pág.</th><th>motivo</th><th>texto</th>",
+                 [(b.page, html.escape(unplaced[b.id]), html.escape(b.text[:400])) for b in off_page])
+    return [f"<h2>Traduzidos, mas no original na página ({len(off_page)})</h2>"
+            "<p class='note'>O PDF com o leiaute original deixa estes blocos como estão; o EPUB e o PDF "
+            "refeito (--reflow) trazem a tradução.</p>" + rows[0], *rows[1:]]
+
+
+def _suspect(suspect) -> list[str]:
+    out = [f"<h2>Não traduzidos que parecem prosa ({len(suspect)})</h2>"]
+    if not suspect:
+        return [*out, "<p class='note'>Nenhum.</p>"]
+    return [*out, *_rows("<th>pág.</th><th>tipo</th><th>texto</th>",
+                         [(b.page, KINDS.get(b.kind, b.kind), html.escape(b.text[:400])) for b in suspect])]
+
+
+def _pages(doc, blocks, states, translations, to_see: list[int]) -> list[str]:
+    out = [f"<h2>Páginas para olhar ({len(to_see)})</h2>"]
     if len(to_see) > PAGES_SHOWN:
         out.append(f"<p class='note'>Mostradas as {PAGES_SHOWN} primeiras.</p>")
     legend = "".join(f"<span><span class='dot' style='background:{COLOURS[s]}'></span>{LABELS[s]}</span>"
@@ -173,10 +196,7 @@ def write_report(book: Book, translations: dict[str, str], statuses: dict[str, s
                    "original e a tradução.</p>")
     for pno in to_see[:PAGES_SHOWN]:
         out.append(_page_figure(doc, pno, [b for b in blocks if b.page == pno], states, translations))
-
-    out.append("</body></html>")
-    path.write_text("\n".join(out), encoding="utf-8")
-    return path
+    return out
 
 
 def _page_figure(doc, pno: int, blocks, states, translations) -> str:
