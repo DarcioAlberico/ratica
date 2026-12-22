@@ -59,6 +59,16 @@ def test_pause_keeps_work_and_offers_resume(qtbot, ready, book_pdf, fake_llama):
     assert not (book_pdf.parent / "book.tr.pdf").exists()
 
 
+def test_going_through_the_languages_leaves_no_folders_beside_the_book(qtbot, ready, book_pdf):
+    """Each language picked from the list made an empty "book.<lang>.ratica" folder next to the PDF."""
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.open_pdf(book_pdf)
+    for lang in ("tr", "de", "fr", "pt"):
+        w.set_target(lang)
+    assert not list(book_pdf.parent.glob("*.ratica"))
+
+
 def test_a_one_page_book_says_page(qtbot, ready, tmp_path):
     from conftest import write_pages
     pdf = write_pages(tmp_path / "one.pdf", [[("A single page of text.", "helv", 11, 90)]])
