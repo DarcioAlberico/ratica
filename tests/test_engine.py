@@ -385,3 +385,13 @@ def test_an_engine_that_is_not_running_stops_the_book(tmp_path):
     with pytest.raises(requests.ConnectionError):
         translate_book(_one_book("A short sentence."), store, make_translator(f"http://127.0.0.1:{port}", "en", "pt"))
     assert store.statuses() == {"b0": "pending"}
+
+
+def test_a_proxy_set_for_the_internet_does_not_come_between_ratica_and_its_engine(llama, monkeypatch):
+    """With HTTP_PROXY set (a company network), the requests to the engine on this computer went to the proxy."""
+    url, answers = llama
+    answers["answer"] = lambda text: _reply(text.upper())
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")  # nothing listens there
+    assert make_translator(url, "en", "pt")("The end.") == "THE END."
