@@ -47,9 +47,14 @@ def parse_text(text: str) -> list[str]:
     return unique(names)
 
 
-def _column(rows: list[list[str]]) -> list[str]:
+def _filled_rows(rows: list[list[str]]) -> list[list[str]]:
+    """The rows with their cells trimmed, without the empty ones."""
     rows = [[c.strip() for c in row] for row in rows]
-    rows = [row for row in rows if any(row)]
+    return [row for row in rows if any(row)]
+
+
+def _column(rows: list[list[str]]) -> list[str]:
+    rows = _filled_rows(rows)
     if len(rows) == 1:
         return unique(rows[0])
     names = [row[0] for row in rows if row and row[0]]
@@ -86,38 +91,58 @@ def _xlsx_rows(path: Path) -> list[list[str]]:
     """The rows of the first sheet of an .xlsx file, read with the standard library."""
     with zipfile.ZipFile(path) as z:
         names = set(z.namelist())
-        shared = []
-        if "xl/sharedStrings.xml" in names:
-            for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")).iter(f"{_XLSX}si"):
-                shared.append("".join(t.text or "" for t in si.iter(f"{_XLSX}t")))
-        sheet = "xl/worksheets/sheet1.xml"
-        if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
-            first = ElementTree.fromstring(z.read("xl/workbook.xml")).find(f"{_XLSX}sheets/{_XLSX}sheet")
-            rels = ElementTree.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-            if first is not None:
-                rid = first.get(f"{_REL}id")
-                for rel in rels:
-                    if rel.get("Id") == rid:
-                        target = rel.get("Target", "").lstrip("/")
-                        sheet = target if target.startswith("xl/") else f"xl/{target}"
+        shared = _xlsx_shared_strings(z, names)
+        sheet = _xlsx_first_sheet(z, names)
         rows = []
         for row in ElementTree.fromstring(z.read(sheet)).iter(f"{_XLSX}row"):
             cells = {}
             for c in row.iter(f"{_XLSX}c"):
-                column = re.match(r"[A-Z]+", c.get("r", "A")).group()
-                index = 0
-                for ch in column:
-                    index = index * 26 + ord(ch) - 64
-                kind, value = c.get("t"), c.find(f"{_XLSX}v")
-                if kind == "s" and value is not None:
-                    text = shared[int(value.text)]
-                elif kind == "inlineStr":
-                    text = "".join(t.text or "" for t in c.iter(f"{_XLSX}t"))
-                else:
-                    text = value.text if value is not None and value.text else ""
-                cells[index - 1] = text
+                index = _xlsx_column(c)
+                cells[index - 1] = _xlsx_cell_text(c, shared)
             rows.append([cells.get(i, "") for i in range(max(cells, default=-1) + 1)])
         return rows
+
+
+def _xlsx_shared_strings(z: zipfile.ZipFile, names: set[str]) -> list[str]:
+    """The texts the cells of type "s" point to by number."""
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        for si in ElementTree.fromstring(z.read("xl/sharedStrings.xml")).iter(f"{_XLSX}si"):
+            shared.append("".join(t.text or "" for t in si.iter(f"{_XLSX}t")))
+    return shared
+
+
+def _xlsx_first_sheet(z: zipfile.ZipFile, names: set[str]) -> str:
+    """The file of the workbook's first sheet: the one its relationships name, else ``sheet1.xml``."""
+    sheet = "xl/worksheets/sheet1.xml"
+    if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
+        first = ElementTree.fromstring(z.read("xl/workbook.xml")).find(f"{_XLSX}sheets/{_XLSX}sheet")
+        rels = ElementTree.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+        if first is not None:
+            rid = first.get(f"{_REL}id")
+            for rel in rels:
+                if rel.get("Id") == rid:
+                    target = rel.get("Target", "").lstrip("/")
+                    sheet = target if target.startswith("xl/") else f"xl/{target}"
+    return sheet
+
+
+def _xlsx_column(c) -> int:
+    """The column of cell ``c``, counted from 1 (A), from its reference ("C7")."""
+    column = re.match(r"[A-Z]+", c.get("r", "A")).group()
+    index = 0
+    for ch in column:
+        index = index * 26 + ord(ch) - 64
+    return index
+
+
+def _xlsx_cell_text(c, shared: list[str]) -> str:
+    kind, value = c.get("t"), c.find(f"{_XLSX}v")
+    if kind == "s" and value is not None:
+        return shared[int(value.text)]
+    if kind == "inlineStr":
+        return "".join(t.text or "" for t in c.iter(f"{_XLSX}t"))
+    return value.text if value is not None and value.text else ""
 
 
 _ODS_TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
@@ -149,18 +174,39 @@ def _json_names(value) -> list[str]:
                 return _json_names(value[key])
         return unique(value.keys())
     if isinstance(value, list):
-        names = []
-        for item in value:
-            if isinstance(item, str):
-                names.append(item)
-            elif isinstance(item, list) and item:
-                names.append(item[0])
-            elif isinstance(item, dict):
-                names += [item[k] for k in ("term", "name", "termo", "nome") if isinstance(item.get(k), str)][:1]
-        return unique(names)
+        return _json_list_names(value)
     if isinstance(value, str):
         return parse_text(value)
     raise KeepListError("this JSON is not a list of names")
+
+
+def _json_list_names(value: list) -> list[str]:
+    """The names of a JSON list: names, rows (their first item) or objects (their "term", "name"…)."""
+    names = []
+    for item in value:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, list) and item:
+            names.append(item[0])
+        elif isinstance(item, dict):
+            names += [item[k] for k in ("term", "name", "termo", "nome") if isinstance(item.get(k), str)][:1]
+    return unique(names)
+
+
+def _file_names(path: Path, suffix: str) -> list[str]:
+    """The names in the list file ``path``, read by its ``suffix``."""
+    if suffix == ".xlsx":
+        return _column(_xlsx_rows(path))
+    if suffix == ".ods":
+        return _column(_ods_rows(path))
+    if suffix == ".xls":
+        raise KeepListError("old .xls spreadsheets cannot be read: save it as .xlsx or .csv")
+    text = _decode(path.read_bytes())
+    if suffix == ".json":
+        return _json_names(json.loads(text))
+    if suffix in (".csv", ".tsv"):
+        return _column(_csv_rows(text, suffix))
+    return parse_text(text)
 
 
 def read_file(path) -> list[str]:
@@ -168,18 +214,7 @@ def read_file(path) -> list[str]:
     path = Path(path)
     suffix = path.suffix.lower()
     try:
-        if suffix == ".xlsx":
-            return _column(_xlsx_rows(path))
-        if suffix == ".ods":
-            return _column(_ods_rows(path))
-        if suffix == ".xls":
-            raise KeepListError("old .xls spreadsheets cannot be read: save it as .xlsx or .csv")
-        text = _decode(path.read_bytes())
-        if suffix == ".json":
-            return _json_names(json.loads(text))
-        if suffix in (".csv", ".tsv"):
-            return _column(_csv_rows(text, suffix))
-        return parse_text(text)
+        return _file_names(path, suffix)
     except KeepListError:
         raise
     except FileNotFoundError:

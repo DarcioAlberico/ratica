@@ -192,3 +192,11 @@ def test_every_supported_platform_has_pinned_assets():
                             ("Linux", "cpu"), ("Darwin", "metal")]:
         assets = engine_assets(system, backend)
         assert assets and all(len(a.sha256) == 64 for a in assets)
+
+
+def test_a_download_stopped_midway_keeps_what_it_has_for_later(file_server, tmp_path):
+    url, _ = file_server
+    with pytest.raises(InterruptedError):
+        download(url, tmp_path / "f.bin", SHA, should_stop=lambda: True)
+    assert not (tmp_path / "f.bin").exists()
+    assert (tmp_path / "f.bin.part").exists()  # resumed by the next download
