@@ -826,3 +826,18 @@ def test_a_symbol_before_an_equation_in_a_list_is_no_bullet():
     lines = [{"text": words["text"], "spans": [words]}, {"text": sign["text"], "spans": [sign]}]
     _read_bullets(lines)
     assert lines[1]["text"] == "\uf0b7 = x + 1" and "bullet" not in lines[1]["spans"][0]
+
+
+def test_a_word_the_pdf_splits_in_two_is_made_whole():
+    """Sokolov: "ap proach", "ope ning"; Ilford: "Cam eron"; the model read the halves as two words."""
+    from collections import Counter
+    from ratica.extract import rejoin_split_words
+    words = Counter({"london": 3, "don": 1, "approach": 4, "toward": 3, "ward": 1, "maybe": 5, "may": 9, "be": 40,
+                     "cameron": 2, "piezas": 6, "pie": 1, "zas": 1, "website": 1})
+    assert rejoin_split_words("He went to Lon don for the ap proach of Cam eron.", words) == (
+        "He went to London for the approach of Cameron.")
+    assert rejoin_split_words("las pie zas blancas", words) == "las piezas blancas"
+    assert rejoin_split_words("to ward off, it may be", words) == "to ward off, it may be"  # common words
+    assert rejoin_split_words("Lon Don", words) == "Lon Don"  # a capital after a small letter starts a word
+    assert rejoin_split_words("a web site", words) == "a web site"  # written together only once
+    assert rejoin_split_words("Nf3 Nc6 and a b c d", words) == "Nf3 Nc6 and a b c d"
