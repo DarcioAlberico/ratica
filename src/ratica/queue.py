@@ -187,6 +187,34 @@ def _lost_question(src: str, out: str, target: str | None) -> bool:
     return bool(marks and QUESTION.search(src.strip())) and not any(c in out for c in marks)
 
 
+# The model left much of the text out ("White to move Hint: Teamwork…" → "As brancas jogam"; "8.Be3 is the main
+# move…" → the moves alone). In the review of 191 books, a translation with less than half the words of a text of 8
+# words or more, notation left aside, was wrong 9 times in 10. Not counted for scripts written without spaces.
+LEFT_OUT_WORDS, LEFT_OUT_SHARE = 8, 0.5
+NO_SPACES = {"ja", "zh", "ko", "th", "lo", "km", "my"}
+_KEPT = re.compile(r"<keep>.*?</keep>", re.S)
+# The model said it would not or could not translate ("Nenhuma tradução.", "Não há tradução para este texto.").
+REFUSAL = re.compile(r"^\W*(?:nenhuma tradução|não (?:há|existe) (?:tradução|texto)|não traduz|sem tradução"
+                     r"|no translation|nothing to translate|sin traducción|no hay (?:traducción|texto))", re.I)
+
+
+def _prose_words(text: str) -> int:
+    return len(_WORD.findall(_KEPT.sub(" ", text)))
+
+
+def _left_out(sent: str, out: str, target: str | None) -> bool:
+    """``out`` has less than half the words of ``sent``, kept spans left aside."""
+    if (target or "").split("-")[0] in NO_SPACES:
+        return False
+    words = _prose_words(sent)
+    return words >= LEFT_OUT_WORDS and _prose_words(out) < LEFT_OUT_SHARE * words
+
+
+def _refused(src: str, out: str) -> bool:
+    """The model said it would not translate, and the book did not say so itself."""
+    return bool(REFUSAL.match(out)) and not REFUSAL.match(src)
+
+
 def _unquote(src: str, out: str) -> str:
     out = out.strip()
     if out[:1] in OPENING_QUOTES and out[-1:] in CLOSING_QUOTES and src[:1] not in OPENING_QUOTES:
@@ -284,6 +312,8 @@ def page_contexts(book: Book) -> dict[int, str]:
 # Why a text stayed in its source language, for the review report.
 LOST_KEPT = "the model changed or dropped what must stay as it is (moves, names, code)"
 TOO_LONG = "the model answered or explained the text instead of translating it"
+LEFT_OUT = "the model left out much of the text, on both tries"
+DECLINED = "the model said it would not translate the text, on both tries"
 LOST_PLACEHOLDERS = "the model dropped the placeholders of the moves on the second try"
 CUT_OFF = "the translation reached the engine's length limit and was cut off"
 REFUSED = "the engine refused the text"
@@ -433,7 +463,7 @@ def _ask(src: str, translate, keep_terms, context: str | None) -> tuple[str, str
             out = fill_placeholders(out, spans)
         if out is not None:
             out = _unglue(tagged, out)
-        why = _fault(out, tagged, spans)
+        why = _fault(out, tagged, spans, target)
         if not why:
             return postedit(unprotect(out), target), "done", ""
     return src, "kept_source", why
@@ -452,19 +482,25 @@ def _reply(call, src: str, sent: str, target: str | None) -> str:
     reply = call(sent)
     # It translated the page given as context ("Example"), or took the text for something put to it: in
     # quotation marks it reads as a text to translate.
-    if not looks_like_translation(sent, reply) or _lost_question(src, reply, target):
+    if (not looks_like_translation(sent, reply) or _lost_question(src, reply, target)
+            or _left_out(sent, reply, target) or _refused(src, reply)):
         reply = _unquote(src, call(f"“{sent}”"))
     return reply
 
 
-def _fault(out: str | None, tagged: str, spans) -> str:
-    """Why ``out`` is no translation to keep; "" when it is one."""
+def _fault(out: str | None, tagged: str, spans, target: str | None) -> str:
+    """Why ``out``, the answer to ``tagged`` (the text with its kept spans marked), is no translation to keep; ""
+    when it is one."""
     if out is None:
         return LOST_PLACEHOLDERS
     if not is_intact(out, spans):
         return LOST_KEPT
     if not looks_like_translation(tagged, out):
         return TOO_LONG
+    if _refused(tagged, out):
+        return DECLINED
+    if _left_out(tagged, out, target):
+        return LEFT_OUT
     return ""
 
 
