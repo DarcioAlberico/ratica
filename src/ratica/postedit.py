@@ -67,12 +67,18 @@ def _matches(text: str, wrong: str) -> list[tuple[int, int]]:
     out, pos, pattern = [], 0, _pattern(wrong)
     while (m := pattern.search(text, pos)) is not None:
         a, b = m.span()
-        if (_word(wrong[0]) and a > 0 and _word(text[a - 1])) or (_word(wrong[-1]) and b < len(text) and _word(text[b])):
+        if _inside_word(text, wrong, a, b):
             pos = a + 1  # inside a word: look again just after its start
             continue
         out.append((a, b))
         pos = b if b > a else a + 1
     return out
+
+
+def _inside_word(text: str, wrong: str, a: int, b: int) -> bool:
+    """The match ``a:b`` of ``wrong`` in ``text`` goes on into a word there, before it or after it."""
+    return ((_word(wrong[0]) and a > 0 and _word(text[a - 1]))
+            or (_word(wrong[-1]) and b < len(text) and _word(text[b])))
 
 
 def _cased(found: str, right: str) -> str:
@@ -89,20 +95,25 @@ def _apply(text: str, table) -> str:
     for wrong, right in table:
         updated = []
         for piece, done in segments:
-            found = [] if done or not piece else _matches(piece, wrong)
-            if not found:
-                updated.append((piece, done))
-                continue
-            last = 0
-            for a, b in found:
-                if a > last:
-                    updated.append((piece[last:a], False))
-                updated.append((_cased(piece[a:b], right), True))
-                last = b
-            if last < len(piece):
-                updated.append((piece[last:], False))
+            updated += _rewritten(piece, done, wrong, right)
         segments = updated
     return "".join(piece for piece, _ in segments)
+
+
+def _rewritten(piece: str, done: bool, wrong: str, right: str) -> list[tuple[str, bool]]:
+    """``piece`` (``done``: written by a rule) cut where ``wrong`` stands in it, each ``wrong`` made ``right``."""
+    found = [] if done or not piece else _matches(piece, wrong)
+    if not found:
+        return [(piece, done)]
+    out, last = [], 0
+    for a, b in found:
+        if a > last:
+            out.append((piece[last:a], False))
+        out.append((_cased(piece[a:b], right), True))
+        last = b
+    if last < len(piece):
+        out.append((piece[last:], False))
+    return out
 
 
 def _moves(text: str) -> list[str]:

@@ -1,4 +1,5 @@
 import re
+import struct
 import zipfile
 
 import pymupdf
@@ -128,6 +129,35 @@ def test_an_installed_symbol_font_answers_for_plain_letters():
     raw = pymupdf.Font(fontbuffer=merida.read_bytes())
     fixed = pymupdf.Font(fontbuffer=boardfonts.unicode_font(merida.read_bytes()))
     assert not raw.has_glyph(ord("p")) and fixed.has_glyph(ord("p")) and fixed.has_glyph(0xC8)
+
+
+def _symbol_font(segments):
+    """The table directory and a symbol cmap (3, 0) of format 4, all a font needs for ``unicode_font``:
+    ``segments`` are (first code, last code, delta, range offset)."""
+    n = len(segments)
+    sub = struct.pack(">7H", 4, 16 + 8 * n, 0, 2 * n, 0, 0, 0) + struct.pack(f">{n}H", *(s[1] for s in segments))
+    sub += struct.pack(">H", 0) + b"".join(struct.pack(f">{n}H", *(s[k] for s in segments)) for k in (0, 2, 3))
+    cmap = struct.pack(">HHHHI", 0, 1, 3, 0, 12) + sub
+    return struct.pack(">IHHHH", 0x10000, 1, 16, 0, 0) + b"cmap" + struct.pack(">III", 0, 28, len(cmap)) + cmap
+
+
+def _cmap(data):
+    """(encoding, [(first, last, delta)]) of the font of ``_symbol_font``."""
+    start, n = 40, struct.unpack(">H", data[46:48])[0] // 2
+    ends = struct.unpack(f">{n}H", data[start + 14:start + 14 + 2 * n])
+    starts, deltas = (struct.unpack(f">{n}H", data[start + 16 + 2 * n * k:start + 16 + 2 * n * (k + 1)]) for k in (1, 2))
+    return struct.unpack(">H", data[34:36])[0], list(zip(starts, ends, deltas))
+
+
+def test_a_symbol_font_answers_for_plain_codes_with_the_same_glyphs():
+    data = _symbol_font([(0xF020, 0xF07F, (1 - 0xF020) & 0xFFFF, 0), (0xFFFF, 0xFFFF, 1, 0)])
+    encoding, segments = _cmap(boardfonts.unicode_font(data))
+    assert encoding == 1 and segments == [(0x20, 0x7F, (1 - 0x20) & 0xFFFF), (0xFFFF, 0xFFFF, 1)]
+
+
+def test_a_symbol_font_with_plain_codes_too_stays_as_it_is():
+    data = _symbol_font([(0x20, 0x7F, 1, 0), (0xF020, 0xF07F, 1, 0), (0xFFFF, 0xFFFF, 1, 0)])
+    assert boardfonts.unicode_font(data) == data
 
 
 def test_a_style_the_font_does_not_draw_falls_back(tmp_path):

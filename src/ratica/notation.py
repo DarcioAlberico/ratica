@@ -106,7 +106,17 @@ def tokens(text: str) -> list[tuple[str, int, int]]:
 
 def spans(text: str) -> list[tuple[int, int]]:
     """Character ranges of ``text`` that are chess notation, neighbours joined into one range."""
-    runs: list[list] = []  # [start, end, has_move]
+    out = []
+    for start, end, solid in _runs(text):
+        kept = _kept_run(text, start, end, solid)
+        if kept:
+            out.append(kept)
+    return _with_variation_label(text, out)
+
+
+def _runs(text: str) -> list[list]:
+    """[start, end, has_move] of the pieces of notation of ``text``, neighbours joined."""
+    runs: list[list] = []
     for kind, start, end in tokens(text):
         solid = kind not in ("number", "sign", "clock")
         if runs and _GAP.fullmatch(text, runs[-1][1], start):
@@ -114,19 +124,30 @@ def spans(text: str) -> list[tuple[int, int]]:
             runs[-1][2] = runs[-1][2] or solid
         else:
             runs.append([start, end, solid])
-    out = []
-    for start, end, solid in runs:
-        if solid:  # "19 ♘xd4": the number without a dot belongs to the move
-            bare = _BARE_NUMBER_BEFORE.search(text, max(0, start - 6), start)
-            if bare:
-                start = bare.start()
-        piece = text[start:end]
-        if not solid and (piece not in _SIGN_ONLY_OK or piece in _PROSE_SIGNS):
-            continue  # a bare "12." or a lone "!" in prose is not worth protecting
-        # A variation that is notation from "(" to ")" keeps its parentheses.
-        if start > 0 and text[start - 1] in "([" and end < len(text) and text[end] in ")]":
-            start, end = start - 1, end + 1
-        out.append((start, end))
+    return runs
+
+
+def _kept_run(text: str, start: int, end: int, solid: bool) -> tuple[int, int] | None:
+    """The range of the run ``start:end`` that is kept; None for one not worth protecting."""
+    if solid:
+        start = _bare_number_start(text, start)
+    piece = text[start:end]
+    if not solid and (piece not in _SIGN_ONLY_OK or piece in _PROSE_SIGNS):
+        return None  # a bare "12." or a lone "!" in prose is not worth protecting
+    # A variation that is notation from "(" to ")" keeps its parentheses.
+    if start > 0 and text[start - 1] in "([" and end < len(text) and text[end] in ")]":
+        start, end = start - 1, end + 1
+    return start, end
+
+
+def _bare_number_start(text: str, start: int) -> int:
+    """"19 ♘xd4": the number without a dot belongs to the move that starts at ``start``."""
+    bare = _BARE_NUMBER_BEFORE.search(text, max(0, start - 6), start)
+    return bare.start() if bare else start
+
+
+def _with_variation_label(text: str, out: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The ranges ``out`` with the label of a variation that opens ``text``."""
     label = VARIATION_LABEL.match(text)
     if label:  # kept, and with the moves that follow it
         out = [s for s in out if s[0] >= label.end(1)]  # "b2)" is no pawn on b2
@@ -194,18 +215,23 @@ def localise(text: str, style: str, source: str = "en", target: str = "en") -> s
              **dict(zip(WHITE_FIGURINES, dst)), **dict(zip(BLACK_FIGURINES, dst))}
     out = list(text)
     for kind, start, end in tokens(text):
-        if kind not in ("move", "broken"):
-            continue
-        first = next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
-        if first is None:
-            continue
-        if text[first] in table:
-            out[first] = table[text[first]]
-        elif "a" <= text[first] <= "h":  # a pawn: its promotion piece
-            promoted = _PROMOTED.search(text, first, end)
-            if promoted and promoted.group(1) in table:
-                out[promoted.start(1)] = table[promoted.group(1)]
+        if kind in ("move", "broken"):
+            _localise_move(text, start, end, table, out)
     return "".join(out)
+
+
+def _localise_move(text: str, start: int, end: int, table: dict[str, str], out: list[str]) -> None:
+    """The piece that opens the move ``start:end`` of ``text``, or a pawn's promotion, written from ``table``
+    into ``out`` (the characters of ``text``)."""
+    first = next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
+    if first is None:
+        return
+    if text[first] in table:
+        out[first] = table[text[first]]
+    elif "a" <= text[first] <= "h":  # a pawn: its promotion piece
+        promoted = _PROMOTED.search(text, first, end)
+        if promoted and promoted.group(1) in table:
+            out[promoted.start(1)] = table[promoted.group(1)]
 
 
 def localise_all(translations: dict[str, str], style: str, source: str, target: str) -> dict[str, str]:
