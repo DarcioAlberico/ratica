@@ -47,6 +47,15 @@ def kept(text):
     ("18.Rxe4+- and wins", ["18.Rxe4+-"]),
     ("35.Qe1+-+", ["35.Qe1+-+"]),
     ("12.Nf3N Nbd7", ["12.Nf3N Nbd7"]),
+    # the novelty after a sign, glued or after a space, never the knight of the next descriptive move
+    ("9...Ba6!N was new, and so was c4! N here; 12.Nf3!?N and 14...Qb6 N", ["9...Ba6!N", "c4! N", "12.Nf3!?N",
+                                                                         "14...Qb6 N"]),
+    ("0-0N is new", ["0-0N"]),
+    # the long descriptive form of old English books: "to", "takes", a dash with spaces, dotted men, "sq"
+    ("53 K to Kt 6 and R to Q sq, ch wins", ["53 K to Kt 6", "R to Q sq, ch"]),
+    ("Kt — Q 4 or Kt—B 5, then Q—Q 3", ["Kt — Q 4", "Kt—B 5", "Q—Q 3"]),
+    ("read B. to K. B. square, then P to K B fourth", ["B. to K. B. square", "P to K B fourth"]),
+    ("Kt to K B 3 12 B to Q Kt 5 and B takes B, P takes B", ["Kt to K B 3 12 B to Q Kt 5", "B takes B", "P takes B"]),
     ("12.Qh5† Ke7", ["12.Qh5† Ke7"]),
     # piece letters of other languages, piece placement, the diagram mark
     ("1.Cf3 Cf6 2.Tb1 Dxd4", ["1.Cf3 Cf6 2.Tb1 Dxd4"]),
@@ -66,6 +75,8 @@ def test_notation_spans(text, expected):
     "He won 2 games and drew 3 in 1985.",
     "Pawn takes Kt in the end. Check (ch.) is rare, and so is a chance.",
     "as casas e o peão: 1",  # the article or "e" before a colon is no pawn
+    "Then N to the center; it goes to Q 3 and wins; P to Q",  # "to" needs a man before it and a square after it
+    "Kasparov—Karpov 1985, Nimzowitsch—Alekhine, A — B",
 ])
 def test_prose_is_left_alone(text):
     assert kept(text) == []
@@ -122,6 +133,7 @@ def test_leading_notation(text, rest):
     ("as brancas jogam Nf3 e o cavalo em f3. 1-0", "letters", "as brancas jogam Cf3 e o cavalo em f3. 1-0"),
     ("2.Nf3 Nc6", "original", "2.Nf3 Nc6"),
     ("12.0-0 Nf3", "letters", "12.0-0 Cf3"),  # castling written with zeros has no piece
+    ("0-0N 12...0-0 Nf3 9...Nf6!N", "letters", "0-0N 12...0-0 Cf3 9...Cf6!N"),  # the novelty after castling stays
 ])
 def test_localise(text, style, expected):
     assert notation.localise(text, style, "en", "pt") == expected
