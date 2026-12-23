@@ -9,6 +9,7 @@ Work is saved as it goes, so running the same translate command again continues 
 """
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -138,7 +139,7 @@ def translate_command(a) -> int:
                            keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
                            notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
                            diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates,
-                           book=book)
+                           book=book, review=a.review, redo_where=a.redo_where or "")
     _err("")
     _say_written(result)
     return 0
@@ -148,6 +149,13 @@ def _problem(a, pdf: Path) -> str | None:
     """What stops the translation before it starts: no such PDF, no such diagram font."""
     if not pdf.exists():
         return f"{pdf} not found"
+    if getattr(a, "review", None) and not Path(a.review).exists():
+        return f"{a.review} not found"
+    if getattr(a, "redo_where", None):
+        try:
+            re.compile(a.redo_where)
+        except re.error as e:
+            return f"--redo-where: not a regular expression ({e})"
     if a.diagram_font and boardfonts.find(a.diagram_font) is None:
         names = ", ".join(boardfonts.installed()) or "none installed"
         return f"no chess diagram font '{a.diagram_font}' (found: {names})"
@@ -257,6 +265,13 @@ def main(argv=None) -> int:
     t.add_argument("--no-diagram-coordinates", action="store_true",
                    help="with --diagram-font: no coordinates (a-h, 1-8) along the board. They are drawn by default "
                         "when the font has them; with no frame there are none")
+    t.add_argument("--review", metavar="CSV",
+                   help="the book's pairs CSV (<book>.<lang>.csv) corrected by a reviewer: its translations take the "
+                        "place of the model's in the PDF and the EPUB, and stay when the book is translated again. "
+                        "Give the options of the first translation; with nothing else left, no engine is started")
+    t.add_argument("--redo-where", metavar="REGEX",
+                   help="translate again the paragraphs whose text or translation matches this regular expression "
+                        "(a wrong word the model used, say); the rest of a book translated before is kept")
     t.add_argument("--no-ocr", action="store_true",
                    help="scanned books: do not read the pages that have no text layer with Tesseract")
     adv = t.add_argument_group("advanced: use your own engine")

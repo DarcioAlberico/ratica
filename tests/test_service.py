@@ -305,3 +305,92 @@ def test_a_diagram_font_that_is_not_there_stops_before_anything_is_done(book_pdf
         translate_pdf(book_pdf, "pt", server_url="http://127.0.0.1:9", out_dir=tmp_path / "out",
                       diagram_font="no-such-font")
     assert not (tmp_path / "out").exists()
+
+
+def test_a_review_goes_back_into_the_book_and_stays_when_it_is_translated_again(tmp_path, monkeypatch):
+    """The reviewers' corrections reached only the CSV: the PDF and the EPUB kept the model's text."""
+    import csv
+    import pymupdf
+    from ratica import engine, service
+    asked = []
+
+    def translator(url, source, target):
+        def translate(text):
+            asked.append(text)
+            return "O par de bispos é forte, Nf3."
+        return translate
+
+    monkeypatch.setattr(service, "make_translator", translator)
+    pdf = _book(tmp_path / "book.pdf", "The bishop pair is strong, Nf3.")
+    first = service.translate_pdf(pdf, "pt", server_url="http://x", source="en", ocr=False)
+    rows = list(csv.DictReader(open(first["pairs"], encoding="utf-8-sig", newline="")))
+    assert rows[0]["translated_comment"] == "O par de bispos é forte, Cf3." and rows[0]["verified"] == "0"
+    reviewed = tmp_path / "book.pt.corrigido.csv"
+    with open(reviewed, "w", encoding="utf-8-sig", newline="") as h:
+        w = csv.DictWriter(h, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerow({**rows[0], "translated_comment": "O par de bispos é muito forte, Cf3."})
+
+    def no_engine(*a, **k):
+        raise AssertionError("the engine was started")
+
+    monkeypatch.setattr(service, "Engine", no_engine)
+    settings = Settings(backend="cuda", server="s", model="m.gguf", slots=1, words_per_second=10.0, llama_build="b")
+    asked.clear()
+    result = service.translate_pdf(pdf, "pt", settings, source="en", ocr=False, review=reviewed)
+    assert asked == [] and result["finished"]
+    text = "".join(page.get_text() for page in pymupdf.open(result["pdf"]))
+    assert "muito forte" in " ".join(text.split())
+    rows = list(csv.DictReader(open(result["pairs"], encoding="utf-8-sig", newline="")))
+    assert rows[0]["translated_comment"] == "O par de bispos é muito forte, Cf3." and rows[0]["verified"] == "1"
+    # another glossary makes the book anew, but not what the reviewer wrote
+    glossary = tmp_path / "glossary"
+    glossary.mkdir()
+    (glossary / "en-pt.csv").write_text("source,target\nbishop,bispo\n", encoding="utf-8")
+    monkeypatch.setattr(engine, "GLOSSARY_DIR", glossary)
+    result = service.translate_pdf(pdf, "pt", server_url="http://x", source="en", ocr=False)
+    assert asked == []
+    text = "".join(page.get_text() for page in pymupdf.open(result["pdf"]))
+    assert "muito forte" in " ".join(text.split())
+
+
+def test_a_file_that_is_no_pairs_csv_is_refused(tmp_path):
+    from ratica.pairs import read_reviewed
+    path = tmp_path / "x.csv"
+    path.write_text("a,b\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not a pairs CSV"):
+        read_reviewed(path)
+
+
+def test_only_the_paragraphs_that_match_are_translated_again(tmp_path, monkeypatch):
+    """A book translated before never changed: its translations are kept by hash, so a corrected glossary or
+    notation reached only new books."""
+    from ratica import service
+    asked = []
+
+    def translator(url, source, target):
+        def translate(text):
+            asked.append(text)
+            return text.upper()
+        return translate
+
+    monkeypatch.setattr(service, "make_translator", translator)
+    pdf = _book(tmp_path / "book.pdf", "The bishop pair is strong.")
+    service.translate_pdf(pdf, "pt", server_url="http://x", source="en", ocr=False)
+    asked.clear()
+    service.translate_pdf(pdf, "pt", server_url="http://x", source="en", ocr=False, redo_where="queen")
+    assert asked == []
+    service.translate_pdf(pdf, "pt", server_url="http://x", source="en", ocr=False, redo_where="BISHOP")
+    assert asked == ["The bishop pair is strong."]  # found in the translation
+
+
+def test_a_reviewed_paragraph_is_not_translated_again(tmp_path):
+    from ratica.docmodel import Block, Book
+    from ratica.queue import JobStore
+    book = Book(source="x.pdf", title="t", blocks=[Block(id="p1-0", page=1, kind="paragraph", text="The bishop pair.")])
+    store = JobStore(tmp_path / "job.sqlite")
+    store.load(book)
+    store.save(["p1-0"], "O par de bispos.", "done")
+    assert store.apply_review({"The bishop pair.": "O par dos bispos."}, "en", "pt") == 1
+    assert store.redo_where("bispos") == 0
+    assert store.translations() == {"p1-0": "O par dos bispos."}

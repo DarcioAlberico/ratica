@@ -198,7 +198,7 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
                   server_url: str | None = None, keep_terms=(), on_progress=None, should_stop=None,
                   reflow_pdf: bool = False, notation_style: str = "original", diagram_font: str = "",
                   ocr: bool = True, diagram_frame: str = "double", diagram_coordinates: bool = True,
-                  book: Book | None = None) -> dict:
+                  book: Book | None = None, review=None, redo_where: str = "") -> dict:
     """Translate one PDF. Returns {"finished", "pdf", "epub", "seconds"}; paused jobs resume on the next call.
 
     The PDF keeps the original page layout unless ``reflow_pdf`` asks for a newly typeset book;
@@ -212,6 +212,10 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     A scanned book with no text layer is read with Tesseract first, unless ``ocr`` is False; see ``textocr``.
     ``book`` is the book as ``extract`` read it, when the caller has it already (the window, which shows it): it
     is used if it was read from the same file, and not read again.
+    ``review`` is the book's pairs CSV corrected by a reviewer: its translations take the place of the model's
+    (see ``JobStore.apply_review``), and the outputs are written again without the engine if nothing else is left.
+    ``redo_where``, a regular expression, translates again the blocks whose text or translation matches it (see
+    ``JobStore.redo_where``): a book already translated otherwise never changes, its translations kept by hash.
     """
     board = _board(diagram_font, diagram_frame, diagram_coordinates)
     pdf = Path(pdf)
@@ -226,6 +230,10 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     store = JobStore(work / "job.sqlite")
     made = made_with(source, lang, _model_name(settings))
     store.load(book, keep_terms, made)  # here: what is left to ask tells whether the engine is needed at all
+    if redo_where:
+        store.redo_where(redo_where)
+    if review:
+        store.apply_review(translation_pairs.read_reviewed(review), source, lang)
     to_ask = [src for _, h, src in store.pending() if not store.done_for_hash(h)]
     t0 = time.monotonic()
 
@@ -307,8 +315,11 @@ def _write_outputs(book: Book, store: JobStore, result: dict, stem: Path, source
         write("pdf", ".pdf", lambda p: write_layout_pdf(book, translations, p, unplaced))
     write("epub", ".epub", lambda p: write_epub(book, translations, p, lang=lang, board=board))
     # The pairs for the PGN Tradutor Pro, its moves in each language's letters (see ``pairs``).
+    reviewed = store.reviewed()
+    verified = {translation_pairs.original_key(b.text, source) for b in book.blocks if b.id in reviewed}
     write("pairs", ".csv", lambda p: translation_pairs.write_csv(
-        translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang), p, source, lang))
+        translation_pairs.collect(book, contract_all(store.translations(), lang), source, lang), p, source, lang,
+        verified))
     write("report", ".review.html", lambda p: write_report(
         book, translations, store.statuses(), store.reasons(), p, lang, unplaced=unplaced))
     if failed:
