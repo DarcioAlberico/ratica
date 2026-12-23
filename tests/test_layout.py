@@ -740,3 +740,144 @@ def test_the_throwaway_page_does_not_grow_without_end():
         layout._fit("<p>Die Bibliothek eröffnete einen Lesesaal.</p>", "* {font-size: 10pt;}",
                     pymupdf.Rect(50, 50, 300, 200))
     assert layout._scratch.xref_length() <= layout.SCRATCH_OBJECTS + 50
+
+
+def _moves_after_comment(tmp_path):
+    """A justified comment whose last line ends early, and the moves in bold that go on from it on that line and
+    the next: two blocks of one text. The wide spaces of the last line part it into pieces, as in the book."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    tw = pymupdf.TextWriter(page.rect)
+    reg, bold = pymupdf.Font("tiro"), pymupdf.Font("tibo")
+
+    def justified(y, words, fonts=None):
+        fonts = fonts or [reg] * len(words)
+        width = sum(f.text_length(w, 12) for f, w in zip(fonts, words))
+        gap, x = (200 - width) / (len(words) - 1), 72
+        for f, w in zip(fonts, words):
+            tw.append((x, y), w, font=f, fontsize=12)
+            x += f.text_length(w, 12) + gap
+
+    justified(100, "un poco más que clara.] 25.Cxc5".split())
+    justified(114, "Dxc5 26.g5 La después de que las".split())
+    justified(128, "blancas ganan una pieza, es comple-".split())
+    justified(142, ["tamente", "ganadora.", "26...Txe1"], [reg, reg, bold])
+    tw.append((72, 156), "27.Txe1 Df5", font=bold, fontsize=12)
+    tw.write_text(page)
+    doc.save(tmp_path / "moves.pdf")
+    return extract(tmp_path / "moves.pdf")
+
+
+def _overlapping_lines(page):
+    lines = [(pymupdf.Rect(l["bbox"]), "".join(s["text"] for s in l["spans"]).strip())
+             for b in page.get_text("dict")["blocks"] for l in b.get("lines", [])]
+    return [(ta, tb) for i, (a, ta) in enumerate(lines) for b, tb in lines[i + 1:]
+            if ta.strip() and tb.strip() and not (a & b).is_empty and (a & b).height > 0.5 * min(a.height, b.height)
+            and (a & b).width > 5]
+
+
+def test_moves_that_go_on_from_a_comment_are_written_with_it_not_over_it(tmp_path):
+    """Written apart, the comment's translation took its whole box and the moves were set over its last line
+    ("é completamente ganhadora" under "26...Txe1")."""
+    book = _moves_after_comment(tmp_path)
+    comment, moves = book.blocks
+    assert moves.text == "26...Txe1 27.Txe1 Df5" and moves.parts[0].bold
+    tr = {comment.id: "e um pouco mais que clara.] 25.Cxc5 Dxc5 26.g5 Depois que as brancas ganham uma peça, "
+                      "a posição é completamente ganhadora.",
+          moves.id: "26...Rxe1 27.Rxe1 Qf5"}
+    unplaced = {}
+    page = pymupdf.open(write_layout_pdf(book, tr, tmp_path / "out.pdf", unplaced))[0]
+    assert unplaced == {}
+    assert _overlapping_lines(page) == []
+    words = [w[4] for w in page.get_text("words")]
+    assert words[-3:] == ["26...Rxe1", "27.Rxe1", "Qf5"]  # after the comment, in reading order
+    fonts = {s["font"] for b in page.get_text("dict")["blocks"] for l in b.get("lines", []) for s in l["spans"]
+             if "Qf5" in s["text"] or "Rxe1" in s["text"]}
+    assert fonts and all("Bold" in f for f in fonts)  # the moves keep their bold inside the comment's text
+
+
+def _part(rect, lines=1, size=10.0, bold=False, boxes=None):
+    from ratica.docmodel import Part
+    return Part(page=1, rect=rect, size=size, bold=bold, lines=lines, boxes=boxes or [rect])
+
+
+def test_texts_that_flow_on_are_told_from_texts_side_by_side():
+    from ratica.layout import _flows_on
+    para = _part((72, 88, 300, 126), lines=3, boxes=[(72, 88, 300, 101), (72, 101, 300, 114), (72, 114, 180, 126)])
+    assert _flows_on(para, _part((190, 114, 300, 140), lines=2, bold=True), "… winning.") == "line"
+    title = _part((72, 88, 300, 100))
+    assert _flows_on(title, _part((72, 101, 110, 113)), "The positional sacrifice of the", label=True) == "next"
+    # Text that stays as it is between them parts them: "… largo.] 9.0-0" / "[Generalmente …", or the moves
+    # that start the next line before the text goes on ("13.Axf6" / "[Interesante …").
+    assert _flows_on(para, _part((190, 114, 300, 140), lines=2, bold=True), "… winning") == "line"
+    assert _flows_on(para, _part((200, 114, 300, 140), lines=2, bold=True), "… winning",
+                     stays=[pymupdf.Rect(182, 114, 198, 126)]) == ""
+    full = _part((72, 88, 300, 126), lines=3, boxes=[(72, 88, 300, 101), (72, 101, 300, 114), (72, 114, 300, 126)])
+    below = _part((72, 127, 300, 152), lines=2, boxes=[(110, 127, 300, 139), (72, 139, 300, 152)])
+    assert _flows_on(full, below, "… 12.Ah4 De7") == "next"
+    assert _flows_on(full, below, "… 12.Ah4 De7", stays=[pymupdf.Rect(72, 127, 105, 139)]) == ""
+    # Joined, the text is written from the left of the two: what stays before the first line of the one that
+    # follows would be written over ("Responder" / "¿Cuántas" / "piezas puedo incorporar al ataque?").
+    word = _part((163, 371, 220, 384), bold=True)
+    rest = _part((85, 371, 280, 398), lines=2, bold=True, boxes=[(241, 371, 280, 384), (85, 384, 280, 398)])
+    assert _flows_on(word, rest, "¿Cuántas") == "line"
+    assert _flows_on(word, rest, "¿Cuántas", stays=[pymupdf.Rect(85, 371, 142, 384)]) == ""
+    # Text in the column beside them, on the same lines, is no text between them.
+    beside = [pymupdf.Rect(320, 114, 500, 126), pymupdf.Rect(320, 127, 500, 139)]
+    assert _flows_on(full, below, "… 12.Ah4 De7", stays=beside) == "next"
+    assert _flows_on(para, _part((190, 114, 300, 140), lines=2, bold=True), "… winning", stays=beside) == "line"
+    inside = [pymupdf.Rect(250, 101, 290, 113)]
+    assert _flows_on(para, _part((72, 127, 300, 152), lines=2), "… winning", stays=inside) == ""
+    # A narrow text reaches its own right edge on every line: the line under it is no line it wraps onto.
+    date = _part((28, 93, 143, 121), lines=2, bold=True, boxes=[(28, 93, 89, 106), (28, 108, 143, 121)])
+    assert _flows_on(date, _part((28, 122, 273, 143), bold=True), "Clase: 18 Fecha: 12/1/2001") == ""
+    # The line under a label goes on under its words, and a tall font's box reaches into it.
+    tall = _part((28, 122, 273, 143), bold=True)
+    assert _flows_on(tall, _part((72, 136, 105, 149), bold=True), "Título: Ataque al enroque. El sacrificio",
+                     label=True) == "next"
+    # Nor is a title continued by the paragraph under it.
+    assert _flows_on(tall, _part((72, 136, 105, 149)), "Título: Ataque al enroque. El sacrificio", label=True) == ""
+    # Two cells of a table, one over the other, are not one text.
+    assert _flows_on(_part((72, 88, 120, 100)), _part((72, 101, 115, 113)), "Name", label=True) == ""
+    # A text that ends its sentence is not continued by the line below it.
+    assert _flows_on(title, _part((72, 101, 110, 113)), "The positional sacrifice.", label=True) == ""
+    # A label and the text beside it are the business of _inline_labels.
+    assert _flows_on(_part((72, 88, 100, 100)), _part((104, 88, 300, 112), lines=2), "Mon", label=True) == ""
+
+
+def test_text_a_form_field_draws_is_left_as_it_is_not_written_over(tmp_path):
+    """A field at the foot of the page ("Registrado a: …", the buyer's name) draws its text over the page: its
+    translation was written over it, as nothing can erase it."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(72, 120, 400, 200), LONG_EN, fontname="tiro", fontsize=11)
+    field = pymupdf.Widget()
+    field.field_type, field.field_name = pymupdf.PDF_WIDGET_TYPE_TEXT, "UserData"
+    field.rect, field.field_value = pymupdf.Rect(72, 780, 400, 800), "Registered to: Jane Roe"
+    field.text_font, field.text_fontsize = "Helv", 10
+    page.add_widget(field)
+    note = page.add_freetext_annot(pymupdf.Rect(72, 700, 400, 730), "Copying this book is not allowed.",
+                                   fontsize=10)
+    note.update()
+    doc.save(tmp_path / "src.pdf")
+    book = extract(tmp_path / "src.pdf")
+    assert [b.text for b in book.blocks] == [LONG_EN]
+    out = pymupdf.open(write_layout_pdf(book, translate_all(book, {LONG_EN: LONG_TR}), tmp_path / "out.pdf"))[0]
+    assert _overlapping_lines(out) == []
+    assert "Registered to: Jane Roe" in out.get_text() and "Hash tabloları" in out.get_text()
+
+
+def test_pieces_with_another_text_between_them_are_not_joined():
+    """The second part of a paragraph runs under a remark that starts at the end of its first line: joined, the
+    paragraph's place was cut short at the remark, and the whole paragraph stayed in the source language."""
+    from ratica.docmodel import Block
+    from ratica.layout import _join_flowing
+    first = _part((322, 390, 568, 470), lines=6, boxes=[(322, 390, 568, 403), (322, 457, 568, 470)])
+    second = _part((322, 470, 568, 778), lines=21, boxes=[(322, 470, 556, 484), (322, 764, 568, 778)])
+    remark = _part((322, 470, 568, 510), lines=3, boxes=[(562, 470, 568, 484), (322, 497, 568, 510)])
+    para = Block(id="b1", kind="paragraph", text="x", page=1)
+    note = Block(id="b2", kind="paragraph", text="y", page=1)
+    para.parts = [first, second]
+    out, joined, _ = _join_flowing([(first, "As pretas", para), (second, "vão complicando", para),
+                                    (remark, "[42...Tc4]", note)])
+    assert [len(j) for j in joined] == [1, 1, 1]

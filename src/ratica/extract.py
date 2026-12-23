@@ -226,6 +226,36 @@ WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 BROKEN = re.compile(r"(\S*)-$")
 
 
+def _drawn_by_annotations(page) -> list[tuple[pymupdf.Rect, str]]:
+    """The text the page's annotations and form fields draw over it ("Registrado a: …" in a field at the foot of
+    each page), with their boxes."""
+    if not page.first_annot and not page.first_widget:
+        return []
+    drawn = [(a.rect, a.get_text()) for a in page.annots()]
+    drawn += [(w.rect, str(w.field_value or "")) for w in page.widgets()]
+    return [(pymupdf.Rect(r), " ".join(t.split())) for r, t in drawn if t.strip()]
+
+
+def drop_annotation_text(page, content: dict) -> None:
+    """Take out of ``content`` (a ``page.get_text("dict")``) the lines an annotation or a form field draws: they
+    are not in the page's text, so nothing can erase them, and their translation would be written over them. They
+    stay as they are, as text the translation keeps clear of."""
+    drawn = _drawn_by_annotations(page)
+    if not drawn:
+        return
+
+    def by_annotation(line):
+        text = " ".join("".join(s["text"] for s in line["spans"]).split())
+        x0, y0, x1, y1 = line["bbox"]
+        middle = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
+        return bool(text) and any(middle in r + (-2, -2, 2, 2) and text in t for r, t in drawn)
+
+    for b in content["blocks"]:
+        if b["type"] == 0:
+            b["lines"] = [line for line in b["lines"] if not by_annotation(line)]
+    content["blocks"] = [b for b in content["blocks"] if b["type"] != 0 or b["lines"]]
+
+
 def book_words(page_dicts) -> Counter:
     """How often the book writes each word (in lower case): compounds with their hyphen ("pawn-up"), and each
     of their pieces as a word too ("self" of "self-confidence"). A word broken at the end of a line counts in
@@ -1674,6 +1704,8 @@ def extract(path, picture_text: bool = True) -> Book:
 
 def _page_dicts(doc) -> list[dict]:
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
+    for page, content in zip(doc, page_dicts, strict=True):
+        drop_annotation_text(page, content)
     known = {}  # figurines and signs drawn as pictures inside the text become characters again
     for content in page_dicts:
         glyph_images.put_in_lines(content, glyph_images.glyphs_in(content, known))
