@@ -383,6 +383,43 @@ def _join_lines(lines: list[str], words: Counter | None = None) -> str:
     return text
 
 
+# A word the PDF's text layer splits in two ("Lon don", "ap proach", "Cam eron", "pie zas"): the model read the
+# halves as two words. Two neighbours are one word when the book writes them together at least twice, one half is
+# rare on its own and neither is a common word of its own ("to ward", "a long", "may be", "of ten"). Only words in
+# the Latin script: Persian writes some words in two pieces on purpose.
+SPLIT_PAIR = re.compile(r"(?=(?<![\w'’-])([A-Za-zÀ-ÖØ-öø-ÿ]+) ([A-Za-zÀ-ÖØ-öø-ÿ]+)(?![\w'’-]))")
+SPLIT_WHOLE, SPLIT_RARE = 2, 2
+SPLIT_COMMON = frozenset("""a an the to of in on at by as is it its be may so no not or and but if for with from out up
+over under back ten long way one time more less how ever where what when every my your our him her them there here
+after before can any some all into onto off own per via am are was were has had do did does go his she he we you they
+this that these those then than too very well also just only even still yet once al de el la lo los las en con por
+para sin se si sí un una del que y o e u le les du des et au ne il est ce ces mon ton son ma ta sa sur pas plus der
+die das und ist im zu den dem ein eine mit von auf nicht sich auch es""".split())
+
+
+def _one_word(a: str, b: str, words: Counter) -> bool:
+    low_a, low_b = a.lower(), b.lower()
+    if low_a in SPLIT_COMMON or low_b in SPLIT_COMMON or (b[:1].isupper() and not a.isupper()):
+        return False  # a capital after a small letter starts a word of its own
+    whole = words[low_a + low_b]
+    return (whole >= SPLIT_WHOLE and min(words[low_a], words[low_b]) <= SPLIT_RARE
+            and whole > words[low_a] + words[low_b] - SPLIT_RARE)
+
+
+def rejoin_split_words(text: str, words: Counter) -> str:
+    """``text`` with the words its PDF split in two made whole again."""
+    cuts = [m.start(2) - 1 for m in SPLIT_PAIR.finditer(text) if _one_word(m.group(1), m.group(2), words)]
+    for cut in reversed(cuts):
+        text = text[:cut] + text[cut + 1:]
+    return text
+
+
+def _rejoin_split_words(blocks: list[Block], words: Counter) -> None:
+    for b in blocks:
+        if b.translatable and b.kind in ("paragraph", "heading", "item"):
+            b.text = rejoin_split_words(b.text, words)
+
+
 BULLETS = "•◦▪‣∙*–■□●○◆►-"
 DASHES = "–-"
 ITEM = re.compile(r"^\s*([•◦▪‣∙*–■□●○◆►-]|[a-z]\.|\d{1,2}\s?\.)\s+")
@@ -2025,6 +2062,7 @@ def extract(path, picture_text: bool = True) -> Book:
     raw = list(_raw_blocks(doc, page_dicts, symbolic, shapes, figurines, scans, words, chessbase, listed))
     blocks = _blocks(_with_headers(raw, len(doc)))
     blocks = _arranged(doc, blocks, page_dicts, scans, listed, words, picture_text)
+    _rejoin_split_words(blocks, words)
     book = Book(source=str(path), title=_title(doc, blocks, path), blocks=blocks, scanned_pages=scans,
                 contents_pages=listed)
     meta = doc.metadata or {}
