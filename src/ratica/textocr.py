@@ -117,27 +117,36 @@ def _coordinate_margin(strip: np.ndarray, square: float) -> int:
     line = 0
     while line < len(strip) and strip[line].mean() > 0.5:
         line += 1
-    strip = strip[line:]
+    strip = _first_band(strip[line:])
+    if not _coordinates(strip, square):
+        return line
+    return line + int(np.flatnonzero(strip.any(axis=1))[-1]) + 2
+
+
+def _first_band(strip: np.ndarray) -> np.ndarray:
     marked = strip.any(axis=1)
     if marked.any():  # the band of marks only, not what is printed after a blank row (a caption)
         first = int(np.argmax(marked))
         blank = np.flatnonzero(~marked[first:])
         if len(blank):
             strip = strip[:first + int(blank[0])]
+    return strip
+
+
+def _coordinates(strip: np.ndarray, square: float) -> bool:
+    """Whether the marks in ``strip`` are coordinates: one to a file on enough of them, few specks besides."""
     files, astray = set(), 0
     for start, end in _runs(strip.any(axis=0)):
         if end - start > COORDINATE_REACH * square:
-            return line  # a word, a line: text, not coordinates
+            return False  # a word, a line: text, not coordinates
         k = (start + end) / 2 / square - 0.5
         if abs(k - round(k)) > 0.3:
             astray += 1
         elif round(k) in files:
-            return line  # two marks on one file: the letters of a caption
+            return False  # two marks on one file: the letters of a caption
         else:
             files.add(round(k))
-    if len(files) < COORDINATE_FILES or astray > COORDINATE_ASTRAY:
-        return line
-    return line + int(np.flatnonzero(strip.any(axis=1))[-1]) + 2
+    return len(files) >= COORDINATE_FILES and astray <= COORDINATE_ASTRAY
 
 
 def framed_boards(page) -> list[pymupdf.Rect]:
@@ -146,37 +155,59 @@ def framed_boards(page) -> list[pymupdf.Rect]:
     gray = _gray(page, FRAME_DPI)
     # Anything darker than the paper is ink here, on tinted paper too.
     ink, paper = gray < FRAME_INK, gray < min(PAPER_INK, float(np.median(gray)) - PAPER_TINT)
+    boards = _outermost(_frames(ink, paper))
+    to_page = ~(page.rotation_matrix * pymupdf.Matrix(FRAME_DPI / 72, FRAME_DPI / 72))
+    return [_with_coordinates(gray, board) * to_page for board in boards]
+
+
+def _frames(ink: np.ndarray, paper: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Every square frame, its pixels (x0, y0, x1, y1), from each pair of long lines of ink that may be its top
+    and bottom."""
     h, w = ink.shape
     lines = [(y, a, b) for y in range(h) for a, b in _runs(ink[y], int(scanned.BOARD_MIN_WIDTH * w))]
     found = []
     for i, (top, a0, a1) in enumerate(lines):
         for bottom, b0, b1 in lines[i + 1:]:
-            side = a1 - a0
-            if not (abs(a0 - b0) <= 3 and abs(a1 - b1) <= 3 and abs(bottom - top - side) <= FRAME_SQUARE * side):
-                continue
-            left = ink[top:bottom, max(0, a0 - 1):a0 + 3].any(axis=1).mean()
-            right = ink[top:bottom, max(0, a1 - 3):a1 + 1].any(axis=1).mean()
-            m = 2 + int(0.04 * side)  # past the frame, however thick
-            inside = paper[top + m:bottom - m, a0 + m:a1 - m]
-            if left >= FRAME_SIDE and right >= FRAME_SIDE and inside.size and (
-                    inside.sum(axis=1) < 0.02 * inside.shape[1]).mean() <= FRAME_BLANK:
+            if _is_frame(ink, paper, (top, a0, a1), (bottom, b0, b1)):
                 found.append((a0, top, a1, bottom + 1))
+    return found
+
+
+def _is_frame(ink: np.ndarray, paper: np.ndarray, upper: tuple[int, int, int], lower: tuple[int, int, int]) -> bool:
+    """Whether two lines (row, first and last column) are the top and bottom of a board's frame: as far apart as
+    they are long, joined by two sides, with hardly a blank row inside."""
+    (top, a0, a1), (bottom, b0, b1) = upper, lower
+    side = a1 - a0
+    if not (abs(a0 - b0) <= 3 and abs(a1 - b1) <= 3 and abs(bottom - top - side) <= FRAME_SQUARE * side):
+        return False
+    left = ink[top:bottom, max(0, a0 - 1):a0 + 3].any(axis=1).mean()
+    right = ink[top:bottom, max(0, a1 - 3):a1 + 1].any(axis=1).mean()
+    m = 2 + int(0.04 * side)  # past the frame, however thick
+    inside = paper[top + m:bottom - m, a0 + m:a1 - m]
+    return bool(left >= FRAME_SIDE and right >= FRAME_SIDE and inside.size and (
+        inside.sum(axis=1) < 0.02 * inside.shape[1]).mean() <= FRAME_BLANK)
+
+
+def _outermost(found: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+    """The frames that are inside no other one."""
     boards = []
     for x0, y0, x1, y1 in sorted(found, key=lambda r: r[0] - r[2]):  # the outer frame of a doubled one
         if any(x0 < b[2] and b[0] < x1 and y0 < b[3] and b[1] < y1 for b in boards):
             continue
         boards.append((x0, y0, x1, y1))
-    to_page = ~(page.rotation_matrix * pymupdf.Matrix(FRAME_DPI / 72, FRAME_DPI / 72))
-    out = []
-    for x0, y0, x1, y1 in boards:
-        square, reach = (x1 - x0) / 8, int(COORDINATE_REACH * (x1 - x0) / 8)
-        sides = [gray[max(0, y0 - reach):y0, x0:x1][::-1], gray[y1:y1 + reach, x0:x1],
-                 gray[y0:y1, max(0, x0 - reach):x0][:, ::-1].T, gray[y0:y1, x1:x1 + reach].T]
-        # Ink is darker than the paper right around the board, which may be tinted (the page, or a box).
-        level = min(PAPER_INK, float(np.median(np.concatenate([s.ravel() for s in sides]))) - PAPER_TINT)
-        top, bottom, left, right = (_coordinate_margin(s < level, square) for s in sides)
-        out.append(pymupdf.Rect(x0 - left, y0 - top, x1 + right, y1 + bottom) * to_page)
-    return out
+    return boards
+
+
+def _with_coordinates(gray: np.ndarray, board: tuple[int, int, int, int]) -> pymupdf.Rect:
+    """The board's frame, in pixels, with the coordinates printed along its sides."""
+    x0, y0, x1, y1 = board
+    square, reach = (x1 - x0) / 8, int(COORDINATE_REACH * (x1 - x0) / 8)
+    sides = [gray[max(0, y0 - reach):y0, x0:x1][::-1], gray[y1:y1 + reach, x0:x1],
+             gray[y0:y1, max(0, x0 - reach):x0][:, ::-1].T, gray[y0:y1, x1:x1 + reach].T]
+    # Ink is darker than the paper right around the board, which may be tinted (the page, or a box).
+    level = min(PAPER_INK, float(np.median(np.concatenate([s.ravel() for s in sides]))) - PAPER_TINT)
+    top, bottom, left, right = (_coordinate_margin(s < level, square) for s in sides)
+    return pymupdf.Rect(x0 - left, y0 - top, x1 + right, y1 + bottom)
 
 
 def board_regions(page) -> list[pymupdf.Rect]:
@@ -278,17 +309,36 @@ def searchable(pdf, source: str | None = None, on_progress=None, should_stop=Non
     if not pages:
         return None
     lang = choose_language(exe, doc, pages, installed, source)
+    read = _read_pages(exe, doc, pages, lang, on_progress, should_stop)
+    if read is None:
+        return None
+    layers, boards, glyphs, figurines = read
+    _lay_over(doc, pages, layers)
+    info = {"unidade": "pt", "ocr": "tesseract", "lingua": lang, "lidas": pages, "figurinhas": figurines,
+            "glifos": glyphs, "paginas": _boxes(pages, boards)}
+    return _saved_copy(doc, pdf, info)
+
+
+def _lay_over(doc, pages: list[int], layers: dict[int, bytes]) -> None:
+    """Tesseract's text laid over each page it read."""
+    for i in pages:
+        page = doc[i]
+        with pymupdf.open("pdf", layers[i]) as layer:
+            page.show_pdf_page(page.rect, layer, 0, overlay=True)
+
+
+def _boxes(pages: list[int], boards: dict[int, list[pymupdf.Rect]]) -> dict[str, list[dict]]:
+    return {str(i): [{"bbox": [round(v, 2) for v in r]} for r in boards[i]] for i in pages}
+
+
+def _read_pages(exe, doc, pages: list[int], lang: str, on_progress, should_stop) -> tuple | None:
+    """Tesseract's text-only page of each page (index -> PDF bytes), the diagrams hidden from it on each, whether
+    the glyph model put the figurines right and how many words it changed; None when ``should_stop`` said so."""
     glyphs, figurines = glyph_ocr.load(), 0
     boards = {}
     layers = {}
     workers = max(1, min(len(pages), (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(workers) as pool:
-        def read(i: int) -> tuple[bytes, str]:
-            base = Path(tmp) / f"p{i}"
-            _run([exe, base.with_suffix(".png"), base, "-l", lang, "--dpi", DPI, "-c", "textonly_pdf=1", "pdf",
-                  "hocr"])
-            return base.with_suffix(".pdf").read_bytes(), base.with_suffix(".hocr").read_text(encoding="utf-8")
-
         futures = {}
         for i in pages:  # pymupdf draws the pages here, one at a time; Tesseract reads them side by side
             if should_stop and should_stop():
@@ -296,7 +346,7 @@ def searchable(pdf, source: str | None = None, on_progress=None, should_stop=Non
                 return None
             boards[i] = board_regions(doc[i])
             _page_image(doc[i], boards[i], Path(tmp) / f"p{i}.png")
-            futures[i] = pool.submit(read, i)
+            futures[i] = pool.submit(_tesseract_page, exe, tmp, lang, i)
         for n, i in enumerate(pages, start=1):
             layers[i], hocr = futures[i].result()
             if glyphs is not None:  # the figurines Tesseract cannot read, from ChessVisionOFF's glyph model
@@ -305,13 +355,19 @@ def searchable(pdf, source: str | None = None, on_progress=None, should_stop=Non
                 figurines += changed
             if on_progress:
                 on_progress(n, len(pages))
-    for i in pages:
-        page = doc[i]
-        with pymupdf.open("pdf", layers[i]) as layer:
-            page.show_pdf_page(page.rect, layer, 0, overlay=True)
-    info = {"unidade": "pt", "ocr": "tesseract", "lingua": lang, "lidas": pages, "figurinhas": figurines,
-            "glifos": glyphs is not None,
-            "paginas": {str(i): [{"bbox": [round(v, 2) for v in r]} for r in boards[i]] for i in pages}}
+    return layers, boards, glyphs is not None, figurines
+
+
+def _tesseract_page(exe, tmp: str, lang: str, i: int) -> tuple[bytes, str]:
+    """Tesseract's text-only PDF and hOCR of page ``i``, drawn in the folder ``tmp``."""
+    base = Path(tmp) / f"p{i}"
+    _run([exe, base.with_suffix(".png"), base, "-l", lang, "--dpi", DPI, "-c", "textonly_pdf=1", "pdf",
+          "hocr"])
+    return base.with_suffix(".pdf").read_bytes(), base.with_suffix(".hocr").read_text(encoding="utf-8")
+
+
+def _saved_copy(doc, pdf: Path, info: dict) -> Path:
+    """``doc`` saved as the copy of ``pdf`` (``cache_path``), with what Ratica read in it (``info``)."""
     if scanned.RATICA_DIAGRAMS in doc.embfile_names():
         doc.embfile_del(scanned.RATICA_DIAGRAMS)
     doc.embfile_add(scanned.RATICA_DIAGRAMS, json.dumps(info).encode("utf-8"))

@@ -12,6 +12,7 @@ boxes into the PDF it makes (``annotated_diagrams``). Ratica uses those, and loo
 """
 import json
 from collections import deque
+from typing import NamedTuple
 
 import pymupdf
 
@@ -68,27 +69,51 @@ def annotated_diagrams(doc) -> dict[int, list[pymupdf.Rect]]:
     ``{"unidade": "pt", "paginas": {"<0-based page>": [{"bbox": [x0, y0, x1, y1], ...}]}}``. A page it read
     and found no diagram on is there with no box; a page it did not read is not there."""
     try:
-        name = next((n for n in (CHESSVISIONOFF_DIAGRAMS, RATICA_DIAGRAMS) if n in doc.embfile_names()), None)
-        if name is None:
+        data = _embedded_diagrams(doc)
+        if data is None or data.get("unidade", "pt") != "pt":
             return {}
-        data = json.loads(doc.embfile_get(name))
-        if data.get("unidade", "pt") != "pt":
-            return {}
-        out = {}
-        for key, boxes in data.get("paginas", {}).items():
-            pno = int(key) + 1
-            if 1 <= pno <= doc.page_count:
-                page = doc[pno - 1].rect
-                out[pno] = [r for r in (pymupdf.Rect(b["bbox"]) & page for b in boxes) if not r.is_empty]
-        return out
+        return _boxes_by_page(doc, data)
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError):
         return {}  # a damaged or foreign file: look for the diagrams as without it
+
+
+def _embedded_diagrams(doc):
+    """What the PDF's file of diagram boxes holds (ChessVisionOFF's, or Ratica's), or None when it has none."""
+    name = next((n for n in (CHESSVISIONOFF_DIAGRAMS, RATICA_DIAGRAMS) if n in doc.embfile_names()), None)
+    return None if name is None else json.loads(doc.embfile_get(name))
+
+
+def _boxes_by_page(doc, data: dict) -> dict[int, list[pymupdf.Rect]]:
+    out = {}
+    for key, boxes in data.get("paginas", {}).items():
+        pno = int(key) + 1
+        if 1 <= pno <= doc.page_count:
+            page = doc[pno - 1].rect
+            out[pno] = [r for r in (pymupdf.Rect(b["bbox"]) & page for b in boxes) if not r.is_empty]
+    return out
+
+
+class _Ink(NamedTuple):
+    ink: bytearray  # 1 for each pixel of ink, row by row
+    w: int
+    h: int
+    sx: float  # pixels a point, across and down
+    sy: float
 
 
 def diagram_regions(page, text_rects=(), ink_level: int = INK, dpi: int = FIND_DPI) -> list[pymupdf.Rect]:
     """Boxes of the diagrams printed on a scanned page: patches of ink that are dense, nearly square and
     large, once the lines of the text layer (``text_rects``) are wiped out. Pixels darker than ``ink_level``
     are ink; the page is looked at drawn at ``dpi``."""
+    ink = _page_ink(page, text_rects, ink_level, dpi)
+    found = _patches(ink)
+    # A board whose frame is too thin to show at this resolution falls apart in patches: join the close ones.
+    while _merge_two(found):
+        pass
+    return _boards(ink, found)
+
+
+def _page_ink(page, text_rects, ink_level: int, dpi: int) -> _Ink:
     pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
     w, h = pix.width, pix.height
     sx, sy = w / page.rect.width, h / page.rect.height
@@ -99,43 +124,58 @@ def diagram_regions(page, text_rects=(), ink_level: int = INK, dpi: int = FIND_D
         x1, y1 = min(w, int(r.x1 * sx) + 2), min(h, int(r.y1 * sy) + 2)
         for y in range(y0, y1):
             ink[y * w + x0:y * w + x1] = bytes(x1 - x0)
+    return _Ink(ink, w, h, sx, sy)
+
+
+def _patches(page_ink: _Ink) -> list[list[int]]:
+    """Each patch of ink, pixels ``REACH`` apart at most: [x0, y0, x1, y1, how many pixels]."""
+    ink, w, h = page_ink.ink, page_ink.w, page_ink.h
     seen = bytearray(w * h)
     found = []
     for start in range(w * h):
         if not ink[start] or seen[start]:
             continue
-        seen[start] = 1
-        queue = deque([start])
-        x0 = x1 = start % w
-        y0 = y1 = start // w
-        count = 0
-        while queue:
-            i = queue.popleft()
-            count += 1
-            x, y = i % w, i // w
-            x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), max(y1, y)
-            for ny in range(max(0, y - REACH), min(h, y + REACH + 1)):
-                row = ny * w
-                for nx in range(max(0, x - REACH), min(w, x + REACH + 1)):
-                    j = row + nx
-                    if ink[j] and not seen[j]:
-                        seen[j] = 1
-                        queue.append(j)
-        found.append([x0, y0, x1, y1, count])
-    # A board whose frame is too thin to show at this resolution falls apart in patches: join the close ones.
-    merged = True
-    while merged:
-        merged = False
-        for a in range(len(found)):
-            for b in range(a + 1, len(found)):
-                p, q = found[a], found[b]
-                if (p[0] - GAP <= q[2] and q[0] - GAP <= p[2] and p[1] - GAP <= q[3] and q[1] - GAP <= p[3]):
-                    found[a] = [min(p[0], q[0]), min(p[1], q[1]), max(p[2], q[2]), max(p[3], q[3]), p[4] + q[4]]
-                    del found[b]
-                    merged = True
-                    break
-            if merged:
-                break
+        found.append(_patch_at(start, ink, seen, w, h))
+    return found
+
+
+def _patch_at(start: int, ink: bytearray, seen: bytearray, w: int, h: int) -> list[int]:
+    """The patch of ink pixel ``start`` is in, its pixels marked in ``seen``."""
+    seen[start] = 1
+    queue = deque([start])
+    x0 = x1 = start % w
+    y0 = y1 = start // w
+    count = 0
+    while queue:
+        i = queue.popleft()
+        count += 1
+        x, y = i % w, i // w
+        x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), max(y1, y)
+        for ny in range(max(0, y - REACH), min(h, y + REACH + 1)):
+            row = ny * w
+            for nx in range(max(0, x - REACH), min(w, x + REACH + 1)):
+                j = row + nx
+                if ink[j] and not seen[j]:
+                    seen[j] = 1
+                    queue.append(j)
+    return [x0, y0, x1, y1, count]
+
+
+def _merge_two(found: list[list[int]]) -> bool:
+    """Join the first two patches of ``found`` that lie ``GAP`` apart at most; False when no two do."""
+    for a in range(len(found)):
+        for b in range(a + 1, len(found)):
+            p, q = found[a], found[b]
+            if (p[0] - GAP <= q[2] and q[0] - GAP <= p[2] and p[1] - GAP <= q[3] and q[1] - GAP <= p[3]):
+                found[a] = [min(p[0], q[0]), min(p[1], q[1]), max(p[2], q[2]), max(p[3], q[3]), p[4] + q[4]]
+                del found[b]
+                return True
+    return False
+
+
+def _boards(page_ink: _Ink, found: list[list[int]]) -> list[pymupdf.Rect]:
+    """The patches large, nearly square and dense enough to be boards, in points."""
+    ink, w = page_ink.ink, page_ink.w
     boards = []
     for x0, y0, x1, y1, count in found:
         bw, bh = x1 - x0 + 1, y1 - y0 + 1
@@ -144,7 +184,8 @@ def diagram_regions(page, text_rects=(), ink_level: int = INK, dpi: int = FIND_D
         rows = [sum(ink[y * w + x0:y * w + x1 + 1]) for y in range(y0, y1 + 1)]
         blank = sum(r < 0.05 * bw for r in rows) / bh
         if sum(rows) >= BOARD_FILL * bw * bh and blank <= BLANK_ROWS:
-            boards.append(pymupdf.Rect(x0 / sx, y0 / sy, (x1 + 1) / sx, (y1 + 1) / sy))
+            boards.append(pymupdf.Rect(x0 / page_ink.sx, y0 / page_ink.sy, (x1 + 1) / page_ink.sx,
+                                       (y1 + 1) / page_ink.sy))
     return boards
 
 

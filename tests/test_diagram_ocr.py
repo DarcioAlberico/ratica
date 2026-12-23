@@ -316,3 +316,25 @@ def test_a_thick_frame_line_smudged_on_one_side_is_not_taken_for_a_double_frame(
     plain = diagram_ocr._frame(picture.copy())
     picture[a:b:2, b - 4] = 1  # a JPEG has lightened one column of the right-hand line
     assert diagram_ocr._frame(picture) == plain  # the box still takes in the whole line
+
+
+def _double_frame(margin=30, side=320, band_below=False):
+    """A board in a double frame: a thick line, three rows of paper, a thin grey line. ``band_below``: a JPEG has
+    run the two lines under the board together into one band."""
+    picture = _board_picture(hatched=True, frame=False, margin=margin)
+    a, b = margin - 10, margin + side + 10
+    for edge in (slice(a, a + 3), slice(b - 3, b)):
+        picture[edge, a:b] = 0
+        picture[a:b, edge] = 0
+    c, d = margin - 4, margin + side + 4
+    for edge in (slice(c, c + 2), slice(d - 2, d)):
+        picture[edge, c:d] = 0.6
+        picture[c:d, edge] = 0.6
+    if band_below:
+        picture[d - 2:b, a:b] = 0
+    return picture
+
+
+def test_a_double_frame_run_into_one_band_on_a_side_is_cut_there_as_deep_as_across():
+    assert diagram_ocr._frame(_double_frame()) == (26, 26, 354, 354)  # inside the thin line, all round
+    assert diagram_ocr._frame(_double_frame(band_below=True)) == (26, 26, 354, 354)
