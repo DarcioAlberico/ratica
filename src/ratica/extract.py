@@ -116,12 +116,7 @@ def _stem_shape(pix):
     darkest, paper = min(pix.samples), max(pix.samples)
     if paper - darkest < 64:
         return None
-    cut = (darkest + paper) // 2
-    widths = []
-    for y in range(pix.height):
-        row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
-        ink = [x for x, v in enumerate(row) if v < cut]
-        widths.append(ink[-1] - ink[0] + 1 if ink else 0)
+    widths = _ink_widths(pix, (darkest + paper) // 2)
     rows = [y for y, w in enumerate(widths) if w]
     if len(rows) < 20:
         return None
@@ -132,6 +127,16 @@ def _stem_shape(pix):
     return widths[bottom - 2] >= SERIF_FOOT * middle, middle / (bottom - top) >= BOLD_STEM
 
 
+def _ink_widths(pix, cut: int) -> list[int]:
+    """For each row of ``pix``, the width from its first pixel darker than ``cut`` to its last (0 for none)."""
+    widths = []
+    for y in range(pix.height):
+        row = pix.samples[y * pix.stride: y * pix.stride + pix.width]
+        ink = [x for x, v in enumerate(row) if v < cut]
+        widths.append(ink[-1] - ink[0] + 1 if ink else 0)
+    return widths
+
+
 TYPE3_DPI = 900  # an "l" of a text size is then some 100 pixels high
 TYPE3_TRIES = 3  # pages to look at for a font's "l"
 
@@ -140,36 +145,55 @@ def type3_shapes(doc, page_dicts) -> dict[str, tuple[bool, bool]]:
     """(serif, bold) for the Type3 fonts of ``doc``, which have no font file to draw an "l" with: the "l" is
     cut out of a page where the font sets one (LeMoir sets its main line in a bold Type3 font, its text in a
     regular one, and names neither)."""
-    pages: dict[str, list[int]] = {}
-    for pno, d in enumerate(page_dicts):
-        for b in d["blocks"]:
-            for l in b.get("lines", []):
-                for sp in l["spans"]:
-                    font = sp["font"]
-                    if font.startswith("Type3") and ("l" in sp["text"] or "I" in sp["text"]):
-                        on = pages.setdefault(font, [])
-                        if len(on) < TYPE3_TRIES and pno not in on:
-                            on.append(pno)
+    pages = _type3_pages(page_dicts)
     shapes = {}
     for pno in sorted({p for on in pages.values() for p in on}):
         wanted = {f for f, on in pages.items() if pno in on and f not in shapes}
-        if not wanted:
-            continue
-        page = doc[pno]
-        for b in page.get_text("rawdict")["blocks"]:
-            for l in b.get("lines", []):
-                for sp in l["spans"]:
-                    if sp["font"] not in wanted or sp["font"] in shapes:
-                        continue
-                    for c in sp["chars"]:
-                        if c["c"] in "lI":
-                            pix = page.get_pixmap(clip=pymupdf.Rect(c["bbox"]), dpi=TYPE3_DPI,
-                                                  colorspace=pymupdf.csGRAY)
-                            shape = _stem_shape(pix)
-                            if shape:
-                                shapes[sp["font"]] = shape
-                                break
+        if wanted:
+            _cut_type3_shapes(doc[pno], wanted, shapes)
     return _shapes_beside(page_dicts, shapes)
+
+
+def _page_lines(content):
+    """The lines of a ``page.get_text("dict")`` (or "rawdict"), block by block."""
+    return (l for b in content["blocks"] for l in b.get("lines", []))
+
+
+def _page_spans(content):
+    return (sp for l in _page_lines(content) for sp in l["spans"])
+
+
+def _type3_pages(page_dicts) -> dict[str, list[int]]:
+    """The first pages (0-based, at most ``TYPE3_TRIES``) on which each Type3 font sets an "l" or an "I"."""
+    pages: dict[str, list[int]] = {}
+    for pno, d in enumerate(page_dicts):
+        for sp in _page_spans(d):
+            font = sp["font"]
+            if font.startswith("Type3") and ("l" in sp["text"] or "I" in sp["text"]):
+                on = pages.setdefault(font, [])
+                if len(on) < TYPE3_TRIES and pno not in on:
+                    on.append(pno)
+    return pages
+
+
+def _cut_type3_shapes(page, wanted: set[str], shapes: dict) -> None:
+    """Add to ``shapes`` the shape of each ``wanted`` font that ``page`` draws an "l" or an "I" of."""
+    for sp in _page_spans(page.get_text("rawdict")):
+        if sp["font"] in wanted and sp["font"] not in shapes:
+            shape = _type3_letter_shape(page, sp)
+            if shape:
+                shapes[sp["font"]] = shape
+
+
+def _type3_letter_shape(page, sp):
+    """The shape of the first "l" or "I" of the span that has one, cut out of the page."""
+    for c in sp["chars"]:
+        if c["c"] in "lI":
+            pix = page.get_pixmap(clip=pymupdf.Rect(c["bbox"]), dpi=TYPE3_DPI, colorspace=pymupdf.csGRAY)
+            shape = _stem_shape(pix)
+            if shape:
+                return shape
+    return None
 
 
 def _shapes_beside(page_dicts, shapes: dict) -> dict:
@@ -179,18 +203,21 @@ def _shapes_beside(page_dicts, shapes: dict) -> dict:
     shapes = dict(shapes)
     beside: dict[str, Counter] = {}
     for d in page_dicts:
-        for b in d["blocks"]:
-            for l in b.get("lines", []):
-                spans = l["spans"]
-                for i, sp in enumerate(spans):
-                    if not sp["font"].startswith("Type3") or sp["font"] in shapes:
-                        continue
-                    for j in (i - 1, i + 1):
-                        if 0 <= j < len(spans) and spans[j]["font"] in shapes:
-                            beside.setdefault(sp["font"], Counter())[spans[j]["font"]] += len(spans[j]["text"])
+        for l in _page_lines(d):
+            _count_neighbours(l["spans"], shapes, beside)
     for font, near in beside.items():
         shapes[font] = shapes[near.most_common(1)[0][0]]
     return shapes
+
+
+def _count_neighbours(spans, shapes: dict, beside: dict[str, Counter]) -> None:
+    """Count in ``beside`` the characters of the fonts with a shape next to each Type3 font without one."""
+    for i, sp in enumerate(spans):
+        if not sp["font"].startswith("Type3") or sp["font"] in shapes:
+            continue
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(spans) and spans[j]["font"] in shapes:
+                beside.setdefault(sp["font"], Counter())[spans[j]["font"]] += len(spans[j]["text"])
 
 
 def font_shapes(doc) -> dict[str, tuple[bool, bool]]:
@@ -243,17 +270,18 @@ def drop_annotation_text(page, content: dict) -> None:
     drawn = _drawn_by_annotations(page)
     if not drawn:
         return
-
-    def by_annotation(line):
-        text = " ".join("".join(s["text"] for s in line["spans"]).split())
-        x0, y0, x1, y1 = line["bbox"]
-        middle = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
-        return bool(text) and any(middle in r + (-2, -2, 2, 2) and text in t for r, t in drawn)
-
     for b in content["blocks"]:
         if b["type"] == 0:
-            b["lines"] = [line for line in b["lines"] if not by_annotation(line)]
+            b["lines"] = [line for line in b["lines"] if not _by_annotation(line, drawn)]
     content["blocks"] = [b for b in content["blocks"] if b["type"] != 0 or b["lines"]]
+
+
+def _by_annotation(line: dict, drawn: list[tuple[pymupdf.Rect, str]]) -> bool:
+    """The line is text that one of the ``drawn`` annotations draws over the page."""
+    text = " ".join("".join(s["text"] for s in line["spans"]).split())
+    x0, y0, x1, y1 = line["bbox"]
+    middle = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
+    return bool(text) and any(middle in r + (-2, -2, 2, 2) and text in t for r, t in drawn)
 
 
 def book_words(page_dicts) -> Counter:
@@ -263,18 +291,27 @@ def book_words(page_dicts) -> Counter:
     words = Counter()
     for content in page_dicts:
         for b in content["blocks"]:
-            broken = False
-            for line in b.get("lines", []):
-                text = "".join(s["text"] for s in line["spans"]).strip()
-                found = WORD.findall(text)
-                if broken and found and text.startswith(found[0]):
-                    found = found[1:]
-                broken = text.endswith("-") and bool(found) and text[:-1].endswith(found[-1])
-                if broken:
-                    found = found[:-1]
-                words.update(w.lower() for w in found)
-                words.update(p.lower() for w in found if "-" in w for p in w.split("-"))
+            _count_words(b, words)
     return words
+
+
+def _count_words(block: dict, words: Counter) -> None:
+    """Count in ``words`` the words of the block's lines."""
+    broken = False
+    for line in block.get("lines", []):
+        found, broken = _whole_words("".join(s["text"] for s in line["spans"]).strip(), broken)
+        words.update(w.lower() for w in found)
+        words.update(p.lower() for w in found if "-" in w for p in w.split("-"))
+
+
+def _whole_words(text: str, broken: bool) -> tuple[list[str], bool]:
+    """The words of a line but the rest of the one the line above broke (``broken``) and the one it breaks
+    itself, and whether it breaks one."""
+    found = WORD.findall(text)
+    if broken and found and text.startswith(found[0]):
+        found = found[1:]
+    broken = text.endswith("-") and bool(found) and text[:-1].endswith(found[-1])
+    return (found[:-1] if broken else found), broken
 
 
 def _keeps_hyphen(left: str, right: str, words: Counter | None) -> bool:
@@ -289,7 +326,11 @@ def _keeps_hyphen(left: str, right: str, words: Counter | None) -> bool:
         return bool(a)
     if words is None:
         return False
-    a, b = a.lower(), b.lower()
+    return _book_keeps_hyphen(a.lower(), b.lower(), words)
+
+
+def _book_keeps_hyphen(a: str, b: str, words: Counter) -> bool:
+    """The book's own words decide whether the hyphen between the words ``a`` and ``b`` stays."""
     if words[f"{a}-{b}"] > words[a + b]:
         return True
     if words[a + b]:
@@ -373,28 +414,45 @@ def _split_items(lines: list[dict], dots=()):
     starts at its text and the original marker stays on the page untouched."""
     segments = [["", []]]
     for i, line in enumerate(lines):
-        if dots and not ITEM.match(line["text"]) and _dot_before(line, dots):
-            segments.append(["•", [{**line, "own_marker": True}]])
-            continue
-        m = ITEM.match(line["text"])
-        # "36. place" right after a line that did not end its sentence is a wrapped line, not item 36; so is a dash
-        # ("… for a bad bishop / – this is, psychologically, …"), unless the block already lists with that dash.
-        open_sentence = i and not re.search(r"[.:!?)]\s*$", lines[i - 1]["text"])
-        listed = {e.group(1) for l in lines[:i] if (e := ITEM.match(l["text"]))}
-        if m and open_sentence and (m.group(1)[0].isdigit() or (m.group(1) in DASHES and m.group(1) not in listed)):
-            m = None
-        if m:
-            marker = m.group(1).replace(" ", "")
-            spans = line["spans"]
-            own = len(spans) > 1 and spans[0]["text"].strip() == marker
-            # Without its marker the line starts at its text: the first line's indent is measured from there, or
-            # the translation is written over the marker ("24. ♘f3 d4!" in Kalinichenko's Fischer).
-            bbox = (spans[1]["bbox"][0], *line["bbox"][1:]) if own else line["bbox"]
-            segments.append([marker, [{**line, "text": line["text"][m.end():], "spans": spans[1:] if own else spans,
-                                       "bbox": bbox, "own_marker": own}]])
+        item = _item_start(lines, i, dots)
+        if item is not None:
+            segments.append(item)
         else:
             segments[-1][1].append(line)
     return [(marker, seg) for marker, seg in segments if any(l["text"].strip() for l in seg)]
+
+
+def _item_start(lines: list[dict], i: int, dots) -> list | None:
+    """[marker, [line]] when line ``i`` starts a list item, else None."""
+    line = lines[i]
+    if dots and not ITEM.match(line["text"]) and _dot_before(line, dots):
+        return ["•", [{**line, "own_marker": True}]]
+    m = _item_marker(lines, i)
+    return _marked_item(line, m) if m else None
+
+
+def _item_marker(lines: list[dict], i: int):
+    """The match of the marker that starts line ``i`` as a list item, or None."""
+    m = ITEM.match(lines[i]["text"])
+    # "36. place" right after a line that did not end its sentence is a wrapped line, not item 36; so is a dash
+    # ("… for a bad bishop / – this is, psychologically, …"), unless the block already lists with that dash.
+    open_sentence = i and not re.search(r"[.:!?)]\s*$", lines[i - 1]["text"])
+    listed = {e.group(1) for l in lines[:i] if (e := ITEM.match(l["text"]))}
+    if m and open_sentence and (m.group(1)[0].isdigit() or (m.group(1) in DASHES and m.group(1) not in listed)):
+        return None
+    return m
+
+
+def _marked_item(line: dict, m) -> list:
+    """[marker, [line]]: the line of an item without its marker."""
+    marker = m.group(1).replace(" ", "")
+    spans = line["spans"]
+    own = len(spans) > 1 and spans[0]["text"].strip() == marker
+    # Without its marker the line starts at its text: the first line's indent is measured from there, or
+    # the translation is written over the marker ("24. ♘f3 d4!" in Kalinichenko's Fischer).
+    bbox = (spans[1]["bbox"][0], *line["bbox"][1:]) if own else line["bbox"]
+    return [marker, [{**line, "text": line["text"][m.end():], "spans": spans[1:] if own else spans,
+                      "bbox": bbox, "own_marker": own}]]
 
 
 def _split_disjoint(lines: list[dict]) -> list[list[dict]]:
@@ -417,14 +475,18 @@ def _split_indents(lines: list[dict]) -> list[list[dict]]:
     size = lines[0]["spans"][0]["size"]
     pieces = [[lines[0]]]
     for i in range(1, len(lines)):
-        line, prev = lines[i], lines[i - 1]
-        nxt = lines[i + 1] if i + 1 < len(lines) else None
-        starts = (line["bbox"][0] > left + INDENT * size and nxt is not None and nxt["bbox"][0] < left + 0.3 * size
-                  and prev["bbox"][2] < right - size)
-        if starts:
+        if _indent_starts(lines, i, left, right, size):
             pieces.append([])
-        pieces[-1].append(line)
+        pieces[-1].append(lines[i])
     return pieces
+
+
+def _indent_starts(lines: list[dict], i: int, left: float, right: float, size: float) -> bool:
+    """Line ``i`` is indented, the one after it is not and the one before it ends short: a paragraph starts."""
+    line, prev = lines[i], lines[i - 1]
+    nxt = lines[i + 1] if i + 1 < len(lines) else None
+    return (line["bbox"][0] > left + INDENT * size and nxt is not None and nxt["bbox"][0] < left + 0.3 * size
+            and prev["bbox"][2] < right - size)
 
 
 def _runs(lines: list[dict], key) -> list[list[dict]]:
@@ -509,30 +571,43 @@ def _split_styles(lines: list[dict], shapes=None, measure: float = 0) -> list[li
     "London vs Belgrade, Telex match 1976")."""
     if len(lines) < 2:
         return [lines]
-
-    def style(line):
-        spans = _styled_spans(line)
-        return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans),
-                bool(spans) and all(looks_italic(s["font"], s["flags"]) for s in spans))
-
     left = min(l["bbox"][0] for l in lines)
     right = max(l["bbox"][2] for l in lines)
     spacing = min(b["bbox"][1] - a["bbox"][3] for a, b in pairwise(lines))  # between the block's lines
     pieces = [[lines[0]]]
     for prev, line in pairwise(lines):
-        size = line["spans"][0]["size"]
-        apart = prev["bbox"][2] < right - size or line["bbox"][0] > left + size or _centred_heading(prev, line,
-                                                                                                    measure, size)
-        # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win."). A colon
-        # does not hold on to a line in capitals set further down: "… da igual tu nivel de juego:" (bold) over
-        # "*El Gambito Schilling-Kostić.*" is a title and its subtitle.
-        goes_on = bool(_GOES_ON.search(prev["text"])) or line["text"].lstrip()[:1].islower()
-        if goes_on and prev["text"].rstrip().endswith(":") and line["text"].lstrip()[:1].isupper():
-            goes_on = line["bbox"][1] - prev["bbox"][3] < spacing + SET_APART * size
-        if (style(prev) != style(line) and apart and not goes_on) or _size_step(prev, line):
+        if _starts_styled_text(prev, line, shapes, measure, (left, right, spacing)):
             pieces.append([])
         pieces[-1].append(line)
     return pieces
+
+
+def _line_style(line, shapes=None) -> tuple[bool, bool]:
+    """(bold, italic): whether all the spans that show the line's style have it."""
+    spans = _styled_spans(line)
+    return (bool(spans) and all(looks_bold(s["font"], s["flags"], shapes) for s in spans),
+            bool(spans) and all(looks_italic(s["font"], s["flags"]) for s in spans))
+
+
+def _starts_styled_text(prev: dict, line: dict, shapes, measure: float, frame: tuple) -> bool:
+    """Whether ``line`` starts a text of its own after ``prev``; ``frame`` is (left, right, spacing) of the
+    block's lines."""
+    left, right, spacing = frame
+    size = line["spans"][0]["size"]
+    apart = prev["bbox"][2] < right - size or line["bbox"][0] > left + size or _centred_heading(prev, line,
+                                                                                                measure, size)
+    goes_on = _goes_on(prev, line, spacing, size)
+    return (_line_style(prev, shapes) != _line_style(line, shapes) and apart and not goes_on) or _size_step(prev, line)
+
+
+def _goes_on(prev: dict, line: dict, spacing: float, size: float) -> bool:
+    # A line that ends in a move number ("… 8.") or mid-phrase goes on in the next one ("Rg7+ and Win."). A colon
+    # does not hold on to a line in capitals set further down: "… da igual tu nivel de juego:" (bold) over
+    # "*El Gambito Schilling-Kostić.*" is a title and its subtitle.
+    goes_on = bool(_GOES_ON.search(prev["text"])) or line["text"].lstrip()[:1].islower()
+    if goes_on and prev["text"].rstrip().endswith(":") and line["text"].lstrip()[:1].isupper():
+        goes_on = line["bbox"][1] - prev["bbox"][3] < spacing + SET_APART * size
+    return goes_on
 
 
 SET_APART = 0.25  # font sizes of extra space between two lines: a new text starts
@@ -565,17 +640,25 @@ def _mark_centred(blocks: list[Block], page_dicts, listed=frozenset()) -> None:
     starts away from its column's left edge, ends away from its right one and has its middle on the
     column's; the column is that of the page's lines of prose around it, or of the book's on pages of the
     same side when the page has few (a page of studies: "№ 28" / "Niva, July 1911" / "White to move")."""
-    prose = {pno: [(l["bbox"][0], l["bbox"][2]) for b in d["blocks"] if b["type"] == 0 for l in b["lines"]
-                   if len("".join(s["text"] for s in l["spans"]).split()) >= PROSE_LINE_WORDS]
-             for pno, d in enumerate(page_dicts, start=1)}
+    prose = {pno: _prose_lines(d) for pno, d in enumerate(page_dicts, start=1)}
     side: dict[int, list] = {0: [], 1: []}
     for pno, lines in prose.items():
         side[pno % 2] += lines
     for b in blocks:
         for p in b.parts:
-            if p.boxes and (_centred(p, prose.get(p.page, []), side[p.page % 2])
-                            or (p.page in listed and _centred_over_entries(p, page_dicts[p.page - 1]))):
+            if _is_centred(p, prose, side, page_dicts, listed):
                 p.centred, p.indent = True, 0.0
+
+
+def _prose_lines(content) -> list[tuple]:
+    """(x0, x1) of the page's lines of prose."""
+    return [(l["bbox"][0], l["bbox"][2]) for b in content["blocks"] if b["type"] == 0 for l in b["lines"]
+            if len("".join(s["text"] for s in l["spans"]).split()) >= PROSE_LINE_WORDS]
+
+
+def _is_centred(p: Part, prose: dict, side: dict, page_dicts, listed) -> bool:
+    return bool(p.boxes and (_centred(p, prose.get(p.page, []), side[p.page % 2])
+                             or (p.page in listed and _centred_over_entries(p, page_dicts[p.page - 1]))))
 
 
 def _centred(part: Part, page_lines, book_lines) -> bool:
@@ -587,12 +670,22 @@ def _centred(part: Part, page_lines, book_lines) -> bool:
     if len(boxes) >= 2 and max(widths) - min(widths) > 2 * size and not (len(boxes) >= 3 and part.justified):
         return True  # ragged at both ends around one middle
     middle = sum(middles) / len(middles)
+    around = _prose_around(middle, page_lines, book_lines)
+    return around is not None and _centred_in_column(boxes, size, middle, around)
+
+
+def _prose_around(middle: float, page_lines, book_lines) -> list[tuple] | None:
+    """The lines of prose that ``middle`` falls in, those of the page or else those of the book, or None when
+    neither has enough of them."""
     for lines in (page_lines, book_lines):
         around = [(a, z) for a, z in lines if a < middle < z]
         if len(around) >= SAME_MIDDLE_LINES:
-            break
-    else:
-        return False
+            return around
+    return None
+
+
+def _centred_in_column(boxes: list, size: float, middle: float, around: list[tuple]) -> bool:
+    """The boxes start and end away from the edges of the column of ``around``, their middle on its middle."""
     left, right = median(a for a, _ in around), median(z for _, z in around)
     x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
     if sum(abs(a - x0) < 1 for a, _ in around) >= 2:  # it starts where the column's paragraphs are indented
@@ -605,12 +698,27 @@ def _centred_over_entries(part: Part, content) -> bool:
     page or of its lines together, and that starts well inside them, where no other line does."""
     if part.leader or part.limit is not None:
         return False
-    x0, x1, size = min(b[0] for b in part.boxes), max(b[2] for b in part.boxes), part.size
-    lines = [(l["bbox"][0], l["bbox"][2]) for b in content["blocks"] for l in b.get("lines", [])
-             if any(s["text"].strip() for s in l["spans"]) and not (l["bbox"][0] < x1 and l["bbox"][2] > x0
-             and any(abs(l["bbox"][1] - box[1]) < 2 for box in part.boxes))]
+    x0, x1 = min(b[0] for b in part.boxes), max(b[2] for b in part.boxes)
+    lines = _other_lines(content, part, x0, x1)
     if len(lines) < SAME_MIDDLE_LINES or sum(abs(a - x0) < 2 for a, _ in lines) >= 2:
         return False
+    return _well_inside(lines, x0, x1, part.size, content)
+
+
+def _other_lines(content, part: Part, x0: float, x1: float) -> list[tuple]:
+    """(x0, x1) of the page's lines with text, but the part's own."""
+    return [(l["bbox"][0], l["bbox"][2]) for l in _page_lines(content)
+            if any(s["text"].strip() for s in l["spans"]) and not _on_line_of(l, part, x0, x1)]
+
+
+def _on_line_of(line: dict, part: Part, x0: float, x1: float) -> bool:
+    """The line is the part's own: it overlaps the part side to side, at the top of one of its lines."""
+    return (line["bbox"][0] < x1 and line["bbox"][2] > x0
+            and any(abs(line["bbox"][1] - box[1]) < 2 for box in part.boxes))
+
+
+def _well_inside(lines: list[tuple], x0: float, x1: float, size: float, content) -> bool:
+    """The text from ``x0`` to ``x1`` starts and ends well inside ``lines``, its middle on theirs or the page's."""
     left, right, middle = min(a for a, _ in lines), max(z for _, z in lines), (x0 + x1) / 2
     middles = ((left + right) / 2, content["width"] / 2)
     return (x0 > left + 2 * size and x1 < right - 2 * size
@@ -678,17 +786,23 @@ def _lead_style(spans, text: str, bold: bool, italic: bool, shapes=None) -> str:
     label = LABEL.match(text)
     if not label:
         return ""
-    want, got, head = len(label.group().strip()), 0, []
+    head = _label_spans(spans, len(label.group().strip()))
+    if head is None:  # the label's span runs on into the text: it has the text's style
+        return ""
+    lead = "b" if not bold and all(looks_bold(s["font"], s["flags"], shapes) for s in head) else ""
+    return lead + ("i" if not italic and all(looks_italic(s["font"], s["flags"]) for s in head) else "")
+
+
+def _label_spans(spans, want: int) -> list[dict] | None:
+    """The spans that set the ``want`` characters of a label, or None when the last of them sets more."""
+    got, head = 0, []
     for s in spans:
         if s["text"].strip():
             head.append(s)
             got += len(s["text"].strip())
             if got >= want:
                 break
-    if got != want:  # the label's span runs on into the text: it has the text's style
-        return ""
-    lead = "b" if not bold and all(looks_bold(s["font"], s["flags"], shapes) for s in head) else ""
-    return lead + ("i" if not italic and all(looks_italic(s["font"], s["flags"]) for s in head) else "")
+    return head if got == want else None
 
 
 BLANK = 0.28  # width of a blank, in font sizes (blanks are much narrower than letters)
@@ -783,27 +897,38 @@ def _span_text(spans) -> str:
 def _rows(lines: list[dict]) -> list[dict]:
     """Group PyMuPDF lines that share a baseline into visual rows (tables and contents pages often
     store every cell as a line of its own)."""
+    return [_row(g) for g in _baseline_groups(lines)]
+
+
+def _baseline_groups(lines: list[dict]) -> list[list[dict]]:
+    """The lines with spans, each in the group of the first of the last three groups it shares a baseline with."""
     groups = []
     for line in lines:
         if not line["spans"]:
             continue
-        y0, y1 = line["bbox"][1], line["bbox"][3]
-        for g in groups[-3:]:
-            gy0, gy1 = g[0]["bbox"][1], g[0]["bbox"][3]
-            if min(y1, gy1) - max(y0, gy0) > 0.5 * min(y1 - y0, gy1 - gy0):
-                g.append(line)
-                break
-        else:
+        group = next((g for g in groups[-3:] if _same_baseline(g[0], line)), None)
+        if group is None:
             groups.append([line])
-    rows = []
-    for g in groups:
-        g.sort(key=lambda l: l["bbox"][0])
-        bbox = pymupdf.Rect(g[0]["bbox"])
-        for l in g[1:]:
-            bbox |= l["bbox"]
-        rows.append({"text": " ".join(l["text"].strip() for l in g), "bbox": tuple(bbox),
-                     "spans": [s for l in g for s in l["spans"]]})
-    return rows
+        else:
+            group.append(line)
+    return groups
+
+
+def _same_baseline(a: dict, b: dict) -> bool:
+    """The two lines overlap over more than half the height of the shorter one."""
+    y0, y1 = b["bbox"][1], b["bbox"][3]
+    gy0, gy1 = a["bbox"][1], a["bbox"][3]
+    return min(y1, gy1) - max(y0, gy0) > 0.5 * min(y1 - y0, gy1 - gy0)
+
+
+def _row(group: list[dict]) -> dict:
+    """The lines of ``group`` as one row, left to right."""
+    group.sort(key=lambda l: l["bbox"][0])
+    bbox = pymupdf.Rect(group[0]["bbox"])
+    for l in group[1:]:
+        bbox |= l["bbox"]
+    return {"text": " ".join(l["text"].strip() for l in group), "bbox": tuple(bbox),
+            "spans": [s for l in group for s in l["spans"]]}
 
 
 def _cells(row: dict, columns=()) -> list[dict]:
@@ -812,32 +937,48 @@ def _cells(row: dict, columns=()) -> list[dict]:
     spans = row["spans"]
     runs = [[spans[0]]]
     for s in spans[1:]:
-        last = runs[-1][-1]
-        gap = _ink_rect(s).x0 - _ink_rect(last).x1
-        bullet = len(runs) == 1 and len(runs[0]) == 1 and last["text"].strip() in BULLETS  # a list item
-        # A bold subject ("OUR SCHOOL, moved up…") is part of the sentence, not a label of its own.
-        sentence_goes_on = last["text"].rstrip()[-1:] in ",;:" or s["text"].lstrip()[:1].islower()
-        # A number set apart from words is a cell of its own ("Units.   1.258   1.397").
-        number_edge = bool(NO_WORDS.match(_span_text(runs[-1]).strip())) != bool(NO_WORDS.match(s["text"].strip()))
-        at_column = gap > STYLE_GAP * last["size"] and any(abs(_ink_rect(s).x0 - x) < 1.5 for x in columns)
-        # A piece belongs to its move ("13. ♕xc3"): in a justified line the space before it is widened, and its
-        # figurine font is no change of style.
-        piece = _piece_only(s) or _piece_only(last)
-        if last.get("leader") or at_column or not bullet and (gap > LABEL_GAP * last["size"]
-                           or (gap > STYLE_GAP * last["size"] and not piece
-                               and (number_edge or _looks(s) != _looks(last)) and not sentence_goes_on)):
+        if _starts_cell(s, runs, columns):
             runs.append([])
         runs[-1].append(s)
     if len(runs) == 1:
         return [row]
-    cells = []
-    for run, after in zip(runs, [*runs[1:], None]):
-        bbox = _ink_rect(run[0])
-        for s in run[1:]:
-            bbox |= _ink_rect(s)
-        cells.append({"text": _span_text(run), "bbox": tuple(bbox), "spans": run,
-                      "limit": _ink_rect(after[0]).x0 if after else None})
-    return cells
+    return [_run_cell(run, after) for run, after in zip(runs, [*runs[1:], None])]
+
+
+def _starts_cell(s: dict, runs: list[list[dict]], columns) -> bool:
+    """Whether span ``s`` starts a cell of its own after the spans of ``runs``."""
+    last = runs[-1][-1]
+    gap = _ink_rect(s).x0 - _ink_rect(last).x1
+    if last.get("leader") or _at_column(s, last, gap, columns):
+        return True
+    bullet = len(runs) == 1 and len(runs[0]) == 1 and last["text"].strip() in BULLETS  # a list item
+    return not bullet and (gap > LABEL_GAP * last["size"] or _new_style_cell(s, last, runs[-1], gap))
+
+
+def _at_column(s: dict, last: dict, gap: float, columns) -> bool:
+    return gap > STYLE_GAP * last["size"] and any(abs(_ink_rect(s).x0 - x) < 1.5 for x in columns)
+
+
+def _new_style_cell(s: dict, last: dict, run: list[dict], gap: float) -> bool:
+    """A narrower gap where the style changes, or between words and a number, parts two cells too."""
+    # A bold subject ("OUR SCHOOL, moved up…") is part of the sentence, not a label of its own.
+    sentence_goes_on = last["text"].rstrip()[-1:] in ",;:" or s["text"].lstrip()[:1].islower()
+    # A number set apart from words is a cell of its own ("Units.   1.258   1.397").
+    number_edge = bool(NO_WORDS.match(_span_text(run).strip())) != bool(NO_WORDS.match(s["text"].strip()))
+    # A piece belongs to its move ("13. ♕xc3"): in a justified line the space before it is widened, and its
+    # figurine font is no change of style.
+    piece = _piece_only(s) or _piece_only(last)
+    return (gap > STYLE_GAP * last["size"] and not piece and (number_edge or _looks(s) != _looks(last))
+            and not sentence_goes_on)
+
+
+def _run_cell(run: list[dict], after: list[dict] | None) -> dict:
+    """The cell of the spans of ``run``; its text may reach up to the cell ``after`` it."""
+    bbox = _ink_rect(run[0])
+    for s in run[1:]:
+        bbox |= _ink_rect(s)
+    return {"text": _span_text(run), "bbox": tuple(bbox), "spans": run,
+            "limit": _ink_rect(after[0]).x0 if after else None}
 
 
 JUSTIFIED_GAP = 4.0  # a justified line spreads its words at most this many font sizes apart
@@ -853,13 +994,22 @@ def _justified_words(cells: list[dict], row: dict, rows: list[dict], all_cells: 
     if (len(cells) < 2 or any(NO_WORDS.match(c["text"].strip()) for c in cells)
             or _diagram_share(row["spans"]) >= DIAGRAM_SHARE):
         return False
+    if _spread_as_cells(cells):
+        return False
+    return _measure_of_a_line(row, rows, all_cells)
+
+
+def _spread_as_cells(cells: list[dict]) -> bool:
+    """The gaps between the cells are too wide, or too unequal, for the spaces of a justified line."""
     first = cells[0]["spans"][0]
     gaps = [b["bbox"][0] - a["bbox"][2] for a, b in pairwise(cells)]
     if any(_looks(c["spans"][0]) != _looks(first) for c in cells):
-        if max(gaps) > LABEL_GAP * first["size"]:
-            return False
-    elif max(gaps) > JUSTIFIED_GAP * first["size"] or max(gaps) - min(gaps) > 0.15 * first["size"]:
-        return False
+        return max(gaps) > LABEL_GAP * first["size"]
+    return max(gaps) > JUSTIFIED_GAP * first["size"] or max(gaps) - min(gaps) > 0.15 * first["size"]
+
+
+def _measure_of_a_line(row: dict, rows: list[dict], all_cells: list[list[dict]]) -> bool:
+    """Another row of the block, of one cell, starts and ends where ``row`` does."""
     x0, x1 = row["bbox"][0], row["bbox"][2]
     return any(other is not row and len(c) == 1 and abs(other["bbox"][0] - x0) < SAME_EDGE
                and abs(other["bbox"][2] - x1) < SAME_EDGE for other, c in zip(rows, all_cells))
@@ -887,23 +1037,34 @@ def _cell_segments(rows: list[list[dict]], page_cells: list[dict] | None = None)
     everything = [c for cells in rows for c in cells] + (page_cells or [])  # column edges span blocks
     segments, columns = [], []
     for cells in rows:
-        first = cells[0]
-        row_x0 = columns[0][0] if columns else None
-        last_seg = columns[-1][1] if columns else None
-        target = next((seg for k, (x0, seg) in enumerate(columns)
-                       if (len(cells) == 1 or k > 0)
-                       and _wraps_into(seg, first, everything, row_x0 if seg is last_seg and k > 0 else None)), None)
+        target = _wrap_target(cells, columns, everything)
         if target is not None:
-            target.append(first)
+            target.append(cells[0])
             if len(cells) == 1:
                 continue
             cells = cells[1:]
-        columns = [(x0, seg) for x0, seg in columns if seg is target]
-        for cell in cells:
-            segments.append([cell])
-            columns.append((cell["bbox"][0], segments[-1]))
-        columns.sort(key=lambda c: c[0])
+        columns = _open_cells(cells, [(x0, seg) for x0, seg in columns if seg is target], segments)
     return segments
+
+
+def _wrap_target(cells: list[dict], columns: list[tuple], everything: list[dict]) -> list[dict] | None:
+    """The segment of the row above that the row's first cell wraps into, or None. ``columns`` is (x0, segment)
+    of the cells open above."""
+    first = cells[0]
+    row_x0 = columns[0][0] if columns else None
+    last_seg = columns[-1][1] if columns else None
+    return next((seg for k, (x0, seg) in enumerate(columns)
+                 if (len(cells) == 1 or k > 0)
+                 and _wraps_into(seg, first, everything, row_x0 if seg is last_seg and k > 0 else None)), None)
+
+
+def _open_cells(cells: list[dict], columns: list[tuple], segments: list[list[dict]]) -> list[tuple]:
+    """Start a segment for each of ``cells``: ``columns`` with them, left to right."""
+    for cell in cells:
+        segments.append([cell])
+        columns.append((cell["bbox"][0], segments[-1]))
+    columns.sort(key=lambda c: c[0])
+    return columns
 
 
 def _entry_segments(rows: list[list[dict]], page_lines: list[tuple], gap: float | None = None) -> list[list[dict]]:
@@ -915,12 +1076,7 @@ def _entry_segments(rows: list[list[dict]], page_lines: list[tuple], gap: float 
         row = []
         for i, cell in enumerate(cells):
             seg = above[-1] if above else None
-            x0 = cell["bbox"][0]
-            if (seg is not None and not NO_WORDS.match(cell["text"].strip())
-                    and not NO_WORDS.match(seg[-1]["text"].strip())
-                    and (abs(seg[0]["bbox"][0] - x0) < 3 or (i == 0 and len(above) == 1))
-                    and contents.goes_on(seg[-1], cell, contents.column_edge(page_lines, seg[0]["bbox"][0]), gap)
-                    and (i > 0 or not contents.has_label(cell, page_lines))):
+            if seg is not None and _title_goes_on(seg, cell, i, above, page_lines, gap):
                 seg.append(cell)
                 row.append(seg)
                 above = []
@@ -929,6 +1085,16 @@ def _entry_segments(rows: list[list[dict]], page_lines: list[tuple], gap: float 
             row.append(segments[-1])
         above = row
     return segments
+
+
+def _title_goes_on(seg: list[dict], cell: dict, i: int, above: list, page_lines: list[tuple],
+                   gap: float | None) -> bool:
+    """``cell``, the ``i``-th of its row, is the rest of the title ``seg``, the last cell of the row ``above``."""
+    x0 = cell["bbox"][0]
+    return bool(not NO_WORDS.match(cell["text"].strip()) and not NO_WORDS.match(seg[-1]["text"].strip())
+                and (abs(seg[0]["bbox"][0] - x0) < 3 or (i == 0 and len(above) == 1))
+                and contents.goes_on(seg[-1], cell, contents.column_edge(page_lines, seg[0]["bbox"][0]), gap)
+                and (i > 0 or not contents.has_label(cell, page_lines)))
 
 
 GLYPH_GRID = 24
@@ -943,6 +1109,11 @@ def _ink_grid(pix):
     pts = [(x, y) for y in range(h) for x in range(w) if data[y * stride + x] < 128]
     if not pts:
         return None
+    return _square_grid(pts)
+
+
+def _square_grid(pts: list[tuple[int, int]]):
+    """``pts`` cropped and scaled into the square grid, and their aspect ratio."""
     x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
     y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
     bw, bh = x1 - x0 + 1, y1 - y0 + 1
@@ -996,18 +1167,20 @@ def identify_glyph(page, span) -> str | None:
 def drop_accents(spans: list[dict]) -> list[dict]:
     """Remove accents that a PDF draws as glyphs of their own over a letter ("Jos" + "´" + "e"):
     they are not characters of the text, and in symbol fonts they look like mathematics."""
-    kept = []
-    for i, s in enumerate(spans):
-        mark = s["text"].strip()
-        if len(mark) == 1 and not mark.isalnum() and not s.get("glyph"):
-            x0, x1 = s["bbox"][0], s["bbox"][2]
-            width = max(x1 - x0, 0.1)
-            over = [min(x1, n["bbox"][2]) - max(x0, n["bbox"][0]) for n in (spans[i - 1:i] + spans[i + 1:i + 2])
-                    if any(c.isalpha() for c in n["text"])]
-            if over and max(over) >= 0.5 * width:
-                continue
-        kept.append(s)
-    return kept
+    return [s for i, s in enumerate(spans) if not _accent_over_letter(spans, i)]
+
+
+def _accent_over_letter(spans: list[dict], i: int) -> bool:
+    """Span ``i`` is a single mark drawn over at least half of a letter's span beside it."""
+    s = spans[i]
+    mark = s["text"].strip()
+    if not (len(mark) == 1 and not mark.isalnum() and not s.get("glyph")):
+        return False
+    x0, x1 = s["bbox"][0], s["bbox"][2]
+    width = max(x1 - x0, 0.1)
+    over = [min(x1, n["bbox"][2]) - max(x0, n["bbox"][0]) for n in (spans[i - 1:i] + spans[i + 1:i + 2])
+            if any(c.isalpha() for c in n["text"])]
+    return bool(over) and max(over) >= 0.5 * width
 
 
 def _recognise(page, span, symbolic):
@@ -1031,19 +1204,26 @@ def _read_bullets(lines: list[dict]) -> None:
     if not any(PROSE_WORD.search(l["text"]) for l in lines):
         return
     for line in lines:
-        first = line["spans"][0] if line["spans"] else None
-        if first is None or not (m := LONE_GLYPH.match(first["text"])):
-            continue
-        rest = first["text"][m.end():] + "".join(s["text"] for s in line["spans"][1:])
-        if rest.strip() and not PROSE_WORD.search(rest):  # "\uf0b7 = x": a symbol in an equation, not a bullet
-            continue
-        # A bullet set as a span of its own ("\uf0b7", then "Utilización…") is spaced from its text, as a typed
-        # "• " is: the line then starts a list item.
-        mark = "• " if not first["text"][m.end(1):] and rest[:1].strip() else "•"
-        bullet = {**first, "text": first["text"][:m.start(1)] + mark + first["text"][m.end(1):], "bullet": True}
-        bullet.pop("recognised", None)
-        line["spans"][0] = bullet
-        line["text"] = bullet["text"] + "".join(s["text"] for s in line["spans"][1:])
+        bullet = _bullet_span(line)
+        if bullet is not None:
+            line["spans"][0] = bullet
+            line["text"] = bullet["text"] + "".join(s["text"] for s in line["spans"][1:])
+
+
+def _bullet_span(line: dict) -> dict | None:
+    """The line's first span with its unmapped glyph read as "•", or None when it starts with no bullet."""
+    first = line["spans"][0] if line["spans"] else None
+    if first is None or not (m := LONE_GLYPH.match(first["text"])):
+        return None
+    rest = first["text"][m.end():] + "".join(s["text"] for s in line["spans"][1:])
+    if rest.strip() and not PROSE_WORD.search(rest):  # "\uf0b7 = x": a symbol in an equation, not a bullet
+        return None
+    # A bullet set as a span of its own ("\uf0b7", then "Utilización…") is spaced from its text, as a typed
+    # "• " is: the line then starts a list item.
+    mark = "• " if not first["text"][m.end(1):] and rest[:1].strip() else "•"
+    bullet = {**first, "text": first["text"][:m.start(1)] + mark + first["text"][m.end(1):], "bullet": True}
+    bullet.pop("recognised", None)
+    return bullet
 
 
 FRACTION_BAR = re.compile(r"^[-–—_─]{4,}$")  # some PDFs draw a fraction bar as a row of dashes
@@ -1364,15 +1544,25 @@ HEAD_PLACE = 1.5  # points: a margin line this close to where running heads sit,
 def _same_place_as_heads(raw):
     """A running head that shows once (the chapter of two pages) is not repeated, but it sits where the
     others do, in their size: mark it a header too."""
+    places = _head_places(raw)
+    for r in raw:
+        if r["in_margin"] and not r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
+            y, size = _head_place(r)
+            r["header"] = any((y + d, size) in places for d in (-1, 0, 1))
+
+
+def _head_place(r: dict) -> tuple[int, float]:
+    """(top in steps of ``HEAD_PLACE``, size) of a text."""
+    return round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1)
+
+
+def _head_places(raw) -> set[tuple[int, float]]:
+    """The places where the running heads with words sit, on ``CHAPTER_HEAD_PAGES`` pages or more."""
     places = Counter()
     for r in raw:
         if r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
-            places[(round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1))] += 1
-    places = {k for k, n in places.items() if n >= CHAPTER_HEAD_PAGES}
-    for r in raw:
-        if r["in_margin"] and not r["header"] and r.get("part") and HEAD_WORD.search(r["text"]):
-            y, size = round(r["part"].rect[1] / HEAD_PLACE), round(r["size"], 1)
-            r["header"] = any((y + d, size) in places for d in (-1, 0, 1))
+            places[_head_place(r)] += 1
+    return {k for k, n in places.items() if n >= CHAPTER_HEAD_PAGES}
 
 
 PAGE_LABEL = re.compile(r"^(\d+)\s|\s(\d+)$|^(\d+)$")  # a page number at the start or end of a short margin line
@@ -1412,29 +1602,46 @@ def _continues(prev: Block, cur: Block, scans=frozenset()) -> bool:
     if not (prev.kind in ("paragraph", "item") and cur.kind == "paragraph" and prev.parts and cur.parts):
         return False
     a, b = prev.parts[-1], cur.parts[0]
-    same_size = a.size == b.size or (a.page in scans and b.page in scans
-                                     and abs(a.size - b.size) <= OCR_SIZE * max(a.size, b.size))
-    return (not re.search(r"[.!?:;\"”')\]]$", prev.text) and cur.text[:1].islower() and same_size
-            and (a.serif, a.bold, a.italic) == (b.serif, b.bold, b.italic))
+    return bool(not re.search(r"[.!?:;\"”')\]]$", prev.text) and cur.text[:1].islower() and _same_size(a, b, scans)
+                and (a.serif, a.bold, a.italic) == (b.serif, b.bold, b.italic))
+
+
+def _same_size(a: Part, b: Part, scans) -> bool:
+    """Both parts have one size; on scanned pages, sizes that come near."""
+    return a.size == b.size or (a.page in scans and b.page in scans
+                                and abs(a.size - b.size) <= OCR_SIZE * max(a.size, b.size))
 
 
 def _absorb_fragments(blocks: list[Block], listed=frozenset()):
     """Short text pieces within a line's height above or below a formula (numerators, denominators,
     labels of a fraction) are part of that formula and must not be translated on their own."""
     for _ in range(2):  # a second pass catches stacked fractions
-        # A lone glyph (a dingbat beside a game's heading) is no fraction to have numerators.
-        formulas = [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks
-                    if b.kind == "formula" and b.parts and len(b.text.strip()) > 1 and b.page not in listed]
+        formulas = _formula_rects(blocks, listed)
         for b in blocks:
-            if b.kind not in ("paragraph", "heading") or not b.parts or len(b.text) > FRAGMENT_MAX_CHARS:
-                continue
-            r = pymupdf.Rect(b.parts[0].rect)
-            mid = (r.y0 + r.y1) / 2
-            for page, f in formulas:
-                reach = max(f.height, 8)
-                if page == b.page and f.y0 - reach <= mid <= f.y1 + reach:
-                    b.kind, b.level = "formula", 0
-                    break
+            if _may_be_fragment(b) and _beside_formula(b, formulas):
+                b.kind, b.level = "formula", 0
+
+
+def _formula_rects(blocks: list[Block], listed) -> list[tuple[int, pymupdf.Rect]]:
+    """(page, box) of the formulas that can have fragments."""
+    # A lone glyph (a dingbat beside a game's heading) is no fraction to have numerators.
+    return [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks
+            if b.kind == "formula" and b.parts and len(b.text.strip()) > 1 and b.page not in listed]
+
+
+def _may_be_fragment(b: Block) -> bool:
+    return b.kind in ("paragraph", "heading") and bool(b.parts) and len(b.text) <= FRAGMENT_MAX_CHARS
+
+
+def _beside_formula(b: Block, formulas: list[tuple[int, pymupdf.Rect]]) -> bool:
+    """The middle of ``b`` is within a line's height above or below one of ``formulas``."""
+    r = pymupdf.Rect(b.parts[0].rect)
+    mid = (r.y0 + r.y1) / 2
+    for page, f in formulas:
+        reach = max(f.height, 8)
+        if page == b.page and f.y0 - reach <= mid <= f.y1 + reach:
+            return True
+    return False
 
 
 DROP_CAP_SIZE = 2.0  # a drop capital is at least this many times the size of the text it opens
@@ -1448,23 +1655,38 @@ def _join_drop_caps(blocks: list[Block], words: Counter | None = None):
     follows unless that is a word the book writes on its own and the two together are not ("В партиях")."""
     words = words or Counter()
     for cap in blocks:
-        text = cap.text.strip()
-        if not (cap.translatable and cap.parts and len(text) == 1 and text.isalpha() and text.isupper()):
-            continue
-        c = pymupdf.Rect(cap.parts[0].rect)
-        near = [b for b in blocks
-                if b is not cap and b.page == cap.page and b.kind == "paragraph" and b.parts
+        para = _drop_cap_paragraph(cap, blocks) if _could_be_drop_cap(cap) else None
+        if para is not None:
+            _put_in_front(cap, para, words)
+
+
+def _could_be_drop_cap(cap: Block) -> bool:
+    text = cap.text.strip()
+    return bool(cap.translatable and cap.parts and len(text) == 1 and text.isalpha() and text.isupper())
+
+
+def _drop_cap_paragraph(cap: Block, blocks: list[Block]) -> Block | None:
+    """The paragraph whose first line starts beside the letter, or None."""
+    c = pymupdf.Rect(cap.parts[0].rect)
+    near = [b for b in blocks if _beside_drop_cap(b, cap, c)]
+    return min(near, key=lambda b: abs(b.parts[0].rect[1] - c.y0)) if near else None
+
+
+def _beside_drop_cap(b: Block, cap: Block, c: pymupdf.Rect) -> bool:
+    return bool(b is not cap and b.page == cap.page and b.kind == "paragraph" and b.parts
                 and b.text[:1].islower() and b.parts[0].size * DROP_CAP_SIZE <= cap.parts[0].size
                 and abs(b.parts[0].rect[1] - c.y0) <= c.height / 2
-                and c.x0 - 2 <= b.parts[0].rect[0] <= c.x1 + c.width < b.parts[0].rect[2]]
-        if not near:
-            continue
-        para = min(near, key=lambda b: abs(b.parts[0].rect[1] - c.y0))
-        first = WORD.match(para.text)
-        word = first.group().lower() if first else ""
-        joined = not word or words[text.lower() + word] > 0 or words[word] <= 1
-        para.text = text + ("" if joined else " ") + para.text
-        cap.kind, cap.level = "mark", 0
+                and c.x0 - 2 <= b.parts[0].rect[0] <= c.x1 + c.width < b.parts[0].rect[2])
+
+
+def _put_in_front(cap: Block, para: Block, words: Counter) -> None:
+    """The letter goes in front of its paragraph, joined to the word that follows or not; its block is a mark."""
+    text = cap.text.strip()
+    first = WORD.match(para.text)
+    word = first.group().lower() if first else ""
+    joined = not word or words[text.lower() + word] > 0 or words[word] <= 1
+    para.text = text + ("" if joined else " ") + para.text
+    cap.kind, cap.level = "mark", 0
 
 
 def _merge(blocks: list[Block], words: Counter | None = None, scans=frozenset()) -> list[Block]:
@@ -1476,13 +1698,17 @@ def _merge(blocks: list[Block], words: Counter | None = None, scans=frozenset())
         while last and out[last - 1].kind == "header":
             last -= 1
         if last and _continues(out[last - 1], b, scans):
-            prev = out[last - 1]
-            prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
-            prev.keep += b.keep
-            prev.parts += b.parts
+            _join_to(out[last - 1], b, words)
         else:
             out.append(b)
     return out
+
+
+def _join_to(prev: Block, b: Block, words: Counter | None) -> None:
+    """``b``, the rest of ``prev``, joined to it."""
+    prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
+    prev.keep += b.keep
+    prev.parts += b.parts
 
 
 OCR_LINE_GAP = 0.9  # line heights: OCR lines this close under each other are one paragraph …
@@ -1518,13 +1744,38 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
     rect = {id(b): pymupdf.Rect(b.parts[0].rect) for b in blocks if b.parts}
     if not width or len(rect) < 2:
         return blocks
+    gutter = _gutter(list(rect.values()), width)
+    if gutter is None:
+        return blocks
+    return _in_bands(blocks, rect, gutter)
+
+
+def _gutter(rects: list[pymupdf.Rect], width: float) -> float | None:
+    """The middle of the empty strip between the page's two columns, or None when the page has no two columns."""
+    covered = _coverage(rects, width)
+    # A centred heading or a running head may cross the gutter: a few lines over it still leave it a gutter.
+    allowed = max(1, round(GUTTER_CROSSINGS * len(rects)))
+    best = _widest_gap(covered, allowed, width)
+    if best[1] - best[0] < GUTTER_MIN:
+        return None
+    gutter = (best[0] + best[1]) / 2
+    if not _two_columns(rects, gutter, width):
+        return None  # "Monday | The library opened…": labels beside their text, read row by row
+    return gutter
+
+
+def _coverage(rects: list[pymupdf.Rect], width: float) -> list[int]:
+    """How many blocks narrower than a line across the page cover each point of its width."""
     covered = [0] * (int(width) + 1)
-    for r in rect.values():
+    for r in rects:
         if r.width < WIDE_LINE * width:
             for x in range(max(0, int(r.x0)), min(len(covered), int(r.x1) + 1)):
                 covered[x] += 1
-    # A centred heading or a running head may cross the gutter: a few lines over it still leave it a gutter.
-    allowed = max(1, round(GUTTER_CROSSINGS * len(rect)))
+    return covered
+
+
+def _widest_gap(covered: list[int], allowed: int, width: float) -> tuple[int, int]:
+    """(start, end) of the widest strip in the middle of the page that at most ``allowed`` blocks cover."""
     best, run, start = (0, 0), 0, 0
     for x in range(int(0.3 * width), int(0.7 * width)):
         if covered[x] > allowed:
@@ -1535,15 +1786,31 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
         run += 1
         if run > best[1] - best[0]:
             best = (start, start + run)
-    if best[1] - best[0] < GUTTER_MIN:
-        return blocks
-    gutter = (best[0] + best[1]) / 2
-    left = [r for r in rect.values() if r.x1 <= gutter]
-    right = [r for r in rect.values() if r.x0 >= gutter]
-    if (not left or not right or max(r.x1 for r in left) - min(r.x0 for r in left) < COLUMN_MIN * width
-            or max(r.x1 for r in right) - min(r.x0 for r in right) < COLUMN_MIN * width):
-        return blocks  # "Monday | The library opened…": labels beside their text, read row by row
-    # A block with no place on the page (a picture) stays right after the block it followed.
+    return best
+
+
+def _reach(rects: list[pymupdf.Rect]) -> float:
+    return max(r.x1 for r in rects) - min(r.x0 for r in rects)
+
+
+def _two_columns(rects: list[pymupdf.Rect], gutter: float, width: float) -> bool:
+    """Blocks on both sides of ``gutter``, each side wide enough to be a column of the page."""
+    left = [r for r in rects if r.x1 <= gutter]
+    right = [r for r in rects if r.x0 >= gutter]
+    return bool(left and right) and min(_reach(left), _reach(right)) >= COLUMN_MIN * width
+
+
+def _in_bands(blocks: list[Block], rect: dict, gutter: float) -> list[Block]:
+    """The blocks read band by band, each band column by column."""
+    first, follows = _unplaced(blocks)
+    placed = sorted((b for b in blocks if b.parts), key=lambda b: rect[id(b)].y0)
+    out = _by_band(placed, rect, gutter)
+    return first + [x for b in out for x in [b, *follows.get(id(b), [])]]
+
+
+def _unplaced(blocks: list[Block]) -> tuple[list[Block], dict]:
+    """A block with no place on the page (a picture) stays right after the block it followed: the ones before
+    any block with a place, and the ones that follow each block (by its id)."""
     first, follows, lead = [], {}, None
     for b in blocks:
         if b.parts:
@@ -1552,23 +1819,25 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
             first.append(b)
         else:
             follows.setdefault(id(lead), []).append(b)
-    placed = sorted((b for b in blocks if b.parts), key=lambda b: rect[id(b)].y0)
+    return first, follows
+
+
+def _by_band(placed: list[Block], rect: dict, gutter: float) -> list[Block]:
+    """``placed`` (top to bottom) cut into bands by the blocks across the columns, each band column by column."""
     out, band = [], []
-
-    def close():
-        band.sort(key=lambda b: (rect[id(b)].x0 >= gutter, rect[id(b)].y0))
-        out.extend(band)
-        band.clear()
-
     for b in placed:
         r = rect[id(b)]
         if r.x0 < gutter < r.x1:  # across the columns
-            close()
+            out += _column_by_column(band, rect, gutter)
+            band = []
             out.append(b)
         else:
             band.append(b)
-    close()
-    return first + [x for b in out for x in [b, *follows.get(id(b), [])]]
+    return out + _column_by_column(band, rect, gutter)
+
+
+def _column_by_column(band: list[Block], rect: dict, gutter: float) -> list[Block]:
+    return sorted(band, key=lambda b: (rect[id(b)].x0 >= gutter, rect[id(b)].y0))
 
 
 def _ocr_paragraphs(blocks: list[Block], scans: set[int], words: Counter | None = None) -> list[Block]:
@@ -1578,23 +1847,33 @@ def _ocr_paragraphs(blocks: list[Block], scans: set[int], words: Counter | None 
     out = []
     for b in blocks:
         prev = out[-1] if out else None
-        if (prev and b.page in scans and prev.page == b.page and prev.kind == b.kind == "paragraph"
-                and prev.parts and b.parts and not notation.is_notation_only(prev.text)
-                and not notation.is_notation_only(b.text)):
-            # Its last line and this one's first: Tesseract's layer holds a whole paragraph in one block.
-            last, first = prev.parts[-1], b.parts[0]
-            a = pymupdf.Rect(last.boxes[-1] if last.boxes else last.rect)
-            c = pymupdf.Rect(first.boxes[0] if first.boxes else first.rect)
-            left = min(pymupdf.Rect(p.rect).x0 for p in prev.parts)
-            height = max(a.height, 1)
-            if (-0.3 * height <= c.y0 - a.y1 <= OCR_LINE_GAP * height and c.x0 < a.x1 and c.x1 > a.x0
-                    and c.x0 <= left + OCR_INDENT * height):
-                prev.text = join_broken(prev.text, b.text, words) if prev.text.endswith("-") else f"{prev.text} {b.text}"
-                prev.keep += b.keep
-                prev.parts += b.parts
-                continue
+        if prev and _ocr_goes_on(prev, b, scans):
+            _join_to(prev, b, words)
+            continue
         out.append(b)
     return out
+
+
+def _ocr_goes_on(prev: Block, b: Block, scans: set[int]) -> bool:
+    """``b`` holds the next line of the paragraph ``prev``, on the same scanned page, and neither is a line of
+    moves alone."""
+    if not (b.page in scans and prev.page == b.page and prev.kind == b.kind == "paragraph"
+            and prev.parts and b.parts and not notation.is_notation_only(prev.text)
+            and not notation.is_notation_only(b.text)):
+        return False
+    return _next_ocr_line(prev, b)
+
+
+def _next_ocr_line(prev: Block, b: Block) -> bool:
+    """``b`` starts right under ``prev``, side by side with it and not indented."""
+    # Its last line and this one's first: Tesseract's layer holds a whole paragraph in one block.
+    last, first = prev.parts[-1], b.parts[0]
+    a = pymupdf.Rect(last.boxes[-1] if last.boxes else last.rect)
+    c = pymupdf.Rect(first.boxes[0] if first.boxes else first.rect)
+    left = min(pymupdf.Rect(p.rect).x0 for p in prev.parts)
+    height = max(a.height, 1)
+    return (-0.3 * height <= c.y0 - a.y1 <= OCR_LINE_GAP * height and c.x0 < a.x1 and c.x1 > a.x0
+            and c.x0 <= left + OCR_INDENT * height)
 
 
 def _scan_diagrams(doc, blocks: list[Block], scans: set[int]) -> list[Block]:
@@ -1609,27 +1888,48 @@ def _scan_diagrams(doc, blocks: list[Block], scans: set[int]) -> list[Block]:
         by_page.setdefault(b.page, []).append(i)
     inserts: list[tuple[int, Block]] = []
     for pno in sorted(scans):
-        page = doc[pno - 1]
-        lines = [pymupdf.Rect(p.rect) for i in by_page.get(pno, []) for p in blocks[i].parts if p.page == pno]
-        regions = annotated[pno] if pno in annotated else scanned.diagram_regions(page, lines)
-        for k, rect in enumerate(regions):
-            column = [(i, pymupdf.Rect(blocks[i].parts[0].rect)) for i in by_page.get(pno, []) if blocks[i].parts]
-            column = [(i, r) for i, r in column if r.x0 < rect.x1 and r.x1 > rect.x0]
-            above = [i for i, r in column if r.y0 < rect.y0]
-            below = [i for i, r in column if r.y0 >= rect.y0]
-            if above:
-                at = max(above) + 1
-            elif below:
-                at = min(below)
-            else:
-                at = (max(by_page[pno]) + 1 if by_page.get(pno) else
-                      next((i for i, b in enumerate(blocks) if b.page > pno), len(blocks)))
-            inserts.append((at, Block(id=f"s{pno:05d}d{k}", kind="image", text="", page=pno,
-                                      image=scanned.crop(page, rect), image_ext="png", width=round(rect.width))))
+        inserts += _page_scan_diagrams(doc, blocks, by_page, pno, annotated)
     out = list(blocks)
     for at, block in sorted(inserts, key=lambda t: t[0], reverse=True):
         out.insert(at, block)
     return out
+
+
+def _page_scan_diagrams(doc, blocks: list[Block], by_page: dict[int, list[int]], pno: int,
+                        annotated: dict) -> list[tuple[int, Block]]:
+    """(place in ``blocks``, image block) of each diagram of the scanned page ``pno``."""
+    page = doc[pno - 1]
+    lines = [pymupdf.Rect(p.rect) for i in by_page.get(pno, []) for p in blocks[i].parts if p.page == pno]
+    regions = annotated[pno] if pno in annotated else scanned.diagram_regions(page, lines)
+    return [(_diagram_place(blocks, by_page, pno, rect),
+             Block(id=f"s{pno:05d}d{k}", kind="image", text="", page=pno, image=scanned.crop(page, rect),
+                   image_ext="png", width=round(rect.width)))
+            for k, rect in enumerate(regions)]
+
+
+def _diagram_place(blocks: list[Block], by_page: dict[int, list[int]], pno: int, rect) -> int:
+    """Where a diagram of page ``pno`` goes in ``blocks``: right after the last block above it in its column, or
+    before the first one below it; with no block in its column, after the page's blocks."""
+    column = _column_over(blocks, by_page.get(pno, []), rect)
+    above = [i for i, r in column if r.y0 < rect.y0]
+    below = [i for i, r in column if r.y0 >= rect.y0]
+    if above:
+        return max(above) + 1
+    if below:
+        return min(below)
+    return _after_page(blocks, by_page, pno)
+
+
+def _column_over(blocks: list[Block], indices: list[int], rect) -> list[tuple[int, pymupdf.Rect]]:
+    """(index, box) of the placed blocks among ``indices`` that stand over or under ``rect``, side to side."""
+    column = [(i, pymupdf.Rect(blocks[i].parts[0].rect)) for i in indices if blocks[i].parts]
+    return [(i, r) for i, r in column if r.x0 < rect.x1 and r.x1 > rect.x0]
+
+
+def _after_page(blocks: list[Block], by_page: dict[int, list[int]], pno: int) -> int:
+    """The place right after the blocks of page ``pno``, or before those of the next pages when it has none."""
+    return (max(by_page[pno]) + 1 if by_page.get(pno) else
+            next((i for i, b in enumerate(blocks) if b.page > pno), len(blocks)))
 
 
 DIAGRAM_DPI = 200
@@ -1643,38 +1943,69 @@ def _picture_diagrams(doc, blocks: list[Block]) -> list[Block]:
     edges become one picture and one block: the first of its rows in reading order takes the others in."""
     order = {id(b): n for n, b in enumerate(blocks)}
     taken: set[int] = set()
+    for pno, found in _diagrams_by_page(blocks).items():
+        for rect, members in _boards(found):
+            taken |= _picture_board(doc, pno, rect, members, found, taken, order)
+    return [b for b in blocks if id(b) not in taken]
+
+
+def _diagrams_by_page(blocks: list[Block]) -> dict[int, list[Block]]:
+    """The placed diagram and mark blocks of each page."""
     by_page: dict[int, list[Block]] = {}
     for b in blocks:
         if b.kind in ("diagram", "mark") and b.parts:
             by_page.setdefault(b.page, []).append(b)
-    for pno, found in by_page.items():
-        boards = []  # [rect, blocks]
-        for b in (b for b in found if b.kind == "diagram"):
-            rect = pymupdf.Rect(b.parts[0].rect)
-            reach = DIAGRAM_REACH * b.parts[0].size
-            near = [g for g in boards if (g[0] + (-reach, -reach, reach, reach)).intersects(rect)]
-            for g in near:
-                boards.remove(g)
-                rect |= g[0]
-            boards.append([rect, [b] + [x for g in near for x in g[1]]])
-        for rect, members in boards:
-            reach = DIAGRAM_REACH * members[0].parts[0].size
-            marks = [m for m in found if m.kind == "mark" and id(m) not in taken
-                     and (rect + (-reach, -reach, reach, reach)).contains(pymupdf.Rect(m.parts[0].rect))]
-            for m in marks:
-                rect |= pymupdf.Rect(m.parts[0].rect)
-            rect = (rect + (-3, -3, 3, 3)) & doc[pno - 1].rect
-            first = min(members, key=lambda b: order[id(b)])
-            first.image = pictures.png(doc[pno - 1], rect, DIAGRAM_DPI)
-            reading = positions.read(doc[pno - 1], rect)
-            if reading:
-                first.fen, first.board_label = reading
-            first.image_ext, first.width = "png", round(rect.width)
-            whole = sorted(members + marks, key=lambda b: order[id(b)])
-            first.parts = [p for b in whole for p in b.parts]
-            first.text = "\n".join(b.text for b in whole if b.text)
-            taken |= {id(b) for b in whole if b is not first}
-    return [b for b in blocks if id(b) not in taken]
+    return by_page
+
+
+def _boards(found: list[Block]) -> list[list]:
+    """[rect, blocks] of each board: diagram blocks within reach of each other are one board."""
+    boards = []
+    for b in (b for b in found if b.kind == "diagram"):
+        rect = pymupdf.Rect(b.parts[0].rect)
+        reach = DIAGRAM_REACH * b.parts[0].size
+        near = [g for g in boards if (g[0] + (-reach, -reach, reach, reach)).intersects(rect)]
+        for g in near:
+            boards.remove(g)
+            rect |= g[0]
+        boards.append([rect, [b] + [x for g in near for x in g[1]]])
+    return boards
+
+
+def _picture_board(doc, pno: int, rect, members: list[Block], found: list[Block], taken: set[int],
+                   order: dict) -> set[int]:
+    """Give the board's first block the picture of the board and its coordinates, and take the others in: the ids
+    of the blocks it took."""
+    reach = DIAGRAM_REACH * members[0].parts[0].size
+    marks = _marks_around(found, rect, reach, taken)
+    for m in marks:
+        rect |= pymupdf.Rect(m.parts[0].rect)
+    rect = (rect + (-3, -3, 3, 3)) & doc[pno - 1].rect
+    first = min(members, key=lambda b: order[id(b)])
+    _give_picture(first, doc, pno, rect)
+    whole = sorted(members + marks, key=lambda b: order[id(b)])
+    _take_in(first, whole)
+    return {id(b) for b in whole if b is not first}
+
+
+def _marks_around(found: list[Block], rect, reach: float, taken: set[int]) -> list[Block]:
+    """The marks (coordinates along the board's edges) within reach of the board, not yet taken by another."""
+    return [m for m in found if m.kind == "mark" and id(m) not in taken
+            and (rect + (-reach, -reach, reach, reach)).contains(pymupdf.Rect(m.parts[0].rect))]
+
+
+def _give_picture(first: Block, doc, pno: int, rect) -> None:
+    first.image = pictures.png(doc[pno - 1], rect, DIAGRAM_DPI)
+    reading = positions.read(doc[pno - 1], rect)
+    if reading:
+        first.fen, first.board_label = reading
+    first.image_ext, first.width = "png", round(rect.width)
+
+
+def _take_in(first: Block, whole: list[Block]) -> None:
+    """``first`` holds the parts and the text of all the blocks of its board."""
+    first.parts = [p for b in whole for p in b.parts]
+    first.text = "\n".join(b.text for b in whole if b.text)
 
 
 def extract(path, picture_text: bool = True) -> Book:

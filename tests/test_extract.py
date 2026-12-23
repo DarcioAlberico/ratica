@@ -800,3 +800,29 @@ def test_double_spaced_lines_stay_one_paragraph():
     lines = [line(100 + 24 * i) for i in range(4)] + [line(100 + 24 * 3 + 48)]
     leading = _leading({"blocks": [{"lines": lines}]})
     assert [len(p) for p in _split_spaced(lines, leading)] == [4, 1]
+
+
+def test_a_capital_letter_standing_alone_is_no_drop_capital(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 110), "W", fontname="helv", fontsize=32)
+    page.insert_text((72, 300), "every game counts, and the next game too.", fontname="helv", fontsize=11)
+    doc.save(tmp_path / "w.pdf")
+    blocks = extract(tmp_path / "w.pdf").blocks
+    assert [(b.kind, b.text) for b in blocks] == [("heading", "W"),
+                                                  ("paragraph", "every game counts, and the next game too.")]
+
+
+def test_without_the_book_s_words_a_hyphen_between_two_words_breaks_a_word():
+    from ratica.extract import join_broken
+    assert join_broken("the posi-", "tion of the king") == "the position of the king"
+    assert join_broken("the c4-", "pawn") == "the c4-pawn"
+
+
+def test_a_symbol_before_an_equation_in_a_list_is_no_bullet():
+    from ratica.extract import _read_bullets
+    words = {"text": "Las blancas ganan la partida.", "font": "X", "size": 11}
+    sign = {"text": "\uf0b7 = x + 1", "font": "X", "size": 11}
+    lines = [{"text": words["text"], "spans": [words]}, {"text": sign["text"], "spans": [sign]}]
+    _read_bullets(lines)
+    assert lines[1]["text"] == "\uf0b7 = x + 1" and "bullet" not in lines[1]["spans"][0]

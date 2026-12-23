@@ -71,3 +71,24 @@ def test_a_ligature_font_takes_the_shape_of_the_text_around_it():
     assert shapes["Type3 (355 0 R)"] == (True, True)
     assert shapes["Type3 (327 0 R)"] == (True, False)
     assert known == {"Type3 (41 0 R)": (True, True), "Type3 (118 0 R)": (True, False)}  # not changed in place
+
+
+def test_a_letter_too_small_or_cut_through_has_no_shape():
+    small = pymupdf.open().new_page(width=30, height=30)
+    small.insert_text((10, 20), "l", fontname="tiro", fontsize=10)
+    assert _stem_shape(small.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)) is None  # a few rows: nothing to measure
+    page = pymupdf.open().new_page(width=60, height=60)
+    for y0, y1 in ((10, 30), (38, 50)):  # a stem with a gap where its middle is measured
+        page.draw_rect(pymupdf.Rect(25, y0, 30, y1), color=None, fill=(0, 0, 0))
+    assert _stem_shape(page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY)) is None
+
+
+def test_a_type3_font_on_several_pages_is_measured_once_and_other_fonts_are_skipped(tmp_path):
+    doc = pymupdf.open()
+    _type3_page(doc, [SERIF])
+    doc[0].insert_text((20, 180), "Intro", fontname="helv", fontsize=10)
+    doc.copy_page(0)
+    doc.save(tmp_path / "t3.pdf")
+    doc = pymupdf.open(tmp_path / "t3.pdf")
+    shapes = type3_shapes(doc, [page.get_text("dict") for page in doc])
+    assert list(shapes.values()) == [(True, False)]
