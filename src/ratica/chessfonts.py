@@ -157,8 +157,9 @@ CODED_SHARE = 0.95
 MIN_SIGNS = 3
 
 
-def chessbase_fonts(spans) -> set[str]:
-    """Fonts of ``spans`` ((font, text) pairs, in reading order) that set ChessBase's figurines and signs."""
+def _sign_counts(spans) -> tuple[Counter, Counter, Counter, Counter]:
+    """By font: the spans of ``spans`` with text, those made of codes, those of them with a sign, and those of these
+    that come right after a move."""
     total, coded, signs, after_move = Counter(), Counter(), Counter(), Counter()
     before = ""
     for font, text in spans:
@@ -171,8 +172,19 @@ def chessbase_fonts(spans) -> set[str]:
                     signs[font] += 1
                     after_move[font] += bool(_AFTER_MOVE.search(before))
         before = (before + text)[-12:]
-    candidates = {f for f in signs if coded[f] >= CODED_SHARE * total[f] and not figurine_table(f)
-                  and not is_diagram_font(f)}
+    return total, coded, signs, after_move
+
+
+def _sign_candidates(total: Counter, coded: Counter, signs: Counter) -> set[str]:
+    """Fonts that set signs and whose spans are nearly all codes, nor a figurine or diagram font by name."""
+    return {f for f in signs if coded[f] >= CODED_SHARE * total[f] and not figurine_table(f)
+            and not is_diagram_font(f)}
+
+
+def chessbase_fonts(spans) -> set[str]:
+    """Fonts of ``spans`` ((font, text) pairs, in reading order) that set ChessBase's figurines and signs."""
+    total, coded, signs, after_move = _sign_counts(spans)
+    candidates = _sign_candidates(total, coded, signs)
     found = {f for f in candidates if after_move[f] >= MIN_SIGNS}
     # A converted book cuts SemFig into a Type3 font per chapter or page, often with one or two signs each
     # ("Ndf6„"; the key to the symbols, where no move comes before): their signs are counted together.
@@ -182,26 +194,40 @@ def chessbase_fonts(spans) -> set[str]:
     return found
 
 
+def _letter_pieces(font: str, key: str, text: str) -> str:
+    """``text`` with the pieces that New in Chess's and the Habs fonts set in letters as figurines."""
+    if key.startswith("nic") and not is_diagram_font(font):
+        text = _NIC_PIECE.sub(lambda m: NIC_PIECES[m.group()], text)
+    if figurine_table(font) is HABS:
+        text = _HABS_PIECE.sub(lambda m: "".join(HABS_PIECES[c] for c in m.group()), text)
+    return text
+
+
+def _decode_table(font: str, key: str, text: str, figurines, chessbase) -> dict | None:
+    """The table ``text`` in ``font`` is read with (see ``decode``), or None."""
+    return (figurine_table(font) or (CHESSBASE if font in chessbase and _CODED.match(text) else None)
+            or (FIGURINE if font in figurines else None)
+            or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None))
+
+
+def _read_with(table: dict, text: str) -> str:
+    """``text`` read with ``table``; in SkakNew's, a file letter before a rank stays a square."""
+    out = []
+    for i, c in enumerate(text):
+        square = table is SKAKNEW and "a" <= c <= "h" and _SQUARE_AFTER.match(text, i + 1)
+        out.append(c if square else table.get(c, c))
+    return "".join(out)
+
+
 def decode(font: str, text: str, figurines=(), chessbase=()) -> str:
     """The text of a span as it reads on the page: figurines and evaluation signs as Unicode.
 
     ``figurines`` are fonts known to be figurine fonts although their name does not say so; ``chessbase`` are fonts
     known to set ChessBase's codes (``chessbase_fonts``), of which only the spans made of codes are read."""
     key = _key(font)
-    if key.startswith("nic") and not is_diagram_font(font):
-        text = _NIC_PIECE.sub(lambda m: NIC_PIECES[m.group()], text)
-    if figurine_table(font) is HABS:
-        text = _HABS_PIECE.sub(lambda m: "".join(HABS_PIECES[c] for c in m.group()), text)
-    table = (figurine_table(font) or (CHESSBASE if font in chessbase and _CODED.match(text) else None)
-             or (FIGURINE if font in figurines else None)
-             or next((t for part, t in _TEXT_FONT_TABLES if key.startswith(part)), None))
-    if not table:
-        return text
-    out = []
-    for i, c in enumerate(text):
-        square = table is SKAKNEW and "a" <= c <= "h" and _SQUARE_AFTER.match(text, i + 1)
-        out.append(c if square else table.get(c, c))
-    return "".join(out)
+    text = _letter_pieces(font, key, text)
+    table = _decode_table(font, key, text, figurines, chessbase)
+    return _read_with(table, text) if table else text
 
 
 def decode_span(span: dict, figurines=(), chessbase=()) -> dict:
@@ -276,20 +302,23 @@ def decode_line(spans: list[dict], figurines=(), chessbase=()) -> list[dict]:
     in Cyrillic letters in Latin ones."""
     spans = [decode_span(s, figurines, chessbase) for s in spans]
     text_fonts = {s["font"] for s in spans if not is_diagram_font(s["font"]) and s["text"].strip()}
-    out = []
-    for s, after in zip(spans, [*spans[1:], None]):
-        piece = _inline_piece(s, after)
-        if piece:
-            s = {**s, "text": piece}
-        elif (text_fonts and "merida" in _key(s["font"]) and is_diagram_font(s["font"])
-              and _MERIDA_INLINE_SPAN.match(s["text"])):
-            s = {**s, "text": "".join(MERIDA_INLINE[c] for c in s["text"])}
-        elif not is_diagram_font(s["font"]):
-            text = latin_squares(s["text"])
-            if text != s["text"]:
-                s = {**s, "text": text}
-        out.append(s)
-    return out
+    return [_in_line(s, after, text_fonts) for s, after in zip(spans, [*spans[1:], None])]
+
+
+def _in_line(s: dict, after: dict | None, text_fonts: set[str]) -> dict:
+    """A decoded span of a line (``decode_line``) as it reads there: ``after`` is the span that follows it, and
+    ``text_fonts`` the line's fonts that are no diagram fonts."""
+    piece = _inline_piece(s, after)
+    if piece:
+        return {**s, "text": piece}
+    if (text_fonts and "merida" in _key(s["font"]) and is_diagram_font(s["font"])
+            and _MERIDA_INLINE_SPAN.match(s["text"])):
+        return {**s, "text": "".join(MERIDA_INLINE[c] for c in s["text"])}
+    if not is_diagram_font(s["font"]):
+        text = latin_squares(s["text"])
+        if text != s["text"]:
+            return {**s, "text": text}
+    return s
 
 
 # The coordinates printed along a diagram's edge: "a b c d e f g h", "8 7 6 5 4 3 2 1", or a piece of them.

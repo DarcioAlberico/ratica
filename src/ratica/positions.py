@@ -46,45 +46,61 @@ def _grid(chars, table) -> list[list[str | None]] | None:
     width, height = max(xs) - min(xs), max(ys) - min(ys)
     if width <= 0 or height <= 0:
         return None
-    pitch_x, pitch_y = width / 7, height / 7
+    grid = _placed(chars, min(xs), min(ys), width / 7, height / 7)
+    return grid if grid is not None and _true_board(grid, table) else None
+
+
+def _placed(chars, x0: float, y0: float, pitch_x: float, pitch_y: float) -> list[list[str | None]] | None:
+    """``chars`` put on the 8 x 8 grid whose first square's centre is at (``x0``, ``y0``), or None if one stands
+    off the grid or on a square another character takes."""
     grid: list[list[str | None]] = [[None] * 8 for _ in range(8)]
     for x, y, c in chars:
-        fx, fy = (x - min(xs)) / pitch_x, (y - min(ys)) / pitch_y
+        fx, fy = (x - x0) / pitch_x, (y - y0) / pitch_y
         col, row = round(fx), round(fy)
         if abs(fx - col) > ALIGN or abs(fy - row) > ALIGN:
             return None
         if grid[row][col] is not None and grid[row][col] != c:
             return None  # two different characters on one square
         grid[row][col] = c
+    return grid
+
+
+def _true_board(grid, table) -> bool:
+    """Whether every square of ``grid`` is there, with the colour of its place on the board."""
     if any(c is None for line in grid for c in line):
-        return None
+        return False
     for row in range(8):
         for col in range(8):
             _, dark = table[grid[row][col]]
             if dark != ((col + 8 - row) % 2 == 1):  # the rank is 8 - row; a1 is dark
-                return None
-    return grid
+                return False
+    return True
+
+
+def _rank(line: list[str]) -> str:
+    """One rank of a FEN placement from its letters ("" for an empty square): the empty squares counted."""
+    text, run = "", 0
+    for letter in line:
+        if letter:
+            text += (str(run) if run else "") + letter
+            run = 0
+        else:
+            run += 1
+    return text + (str(run) if run else "")
+
+
+def _can_be(placement: str, letters) -> bool:
+    """No side has two kings, and no pawn stands on the first or last rank."""
+    every = "".join(letters[0] + letters[7])
+    return not (placement.count("K") > 1 or placement.count("k") > 1 or "P" in every or "p" in every)
 
 
 def _placement(grid, table, flipped: bool) -> str | None:
     letters = [[table[c][0] for c in line] for line in grid]
     if flipped:
         letters = [line[::-1] for line in letters[::-1]]
-    ranks = []
-    for line in letters:
-        text, run = "", 0
-        for letter in line:
-            if letter:
-                text += (str(run) if run else "") + letter
-                run = 0
-            else:
-                run += 1
-        ranks.append(text + (str(run) if run else ""))
-    placement = "/".join(ranks)
-    every = "".join(letters[0] + letters[7])
-    if placement.count("K") > 1 or placement.count("k") > 1 or "P" in every or "p" in every:
-        return None
-    return placement
+    placement = "/".join(_rank(line) for line in letters)
+    return placement if _can_be(placement, letters) else None
 
 
 def _flipped(spans_chars) -> bool:
@@ -108,8 +124,8 @@ def _label(spans, top: float) -> str:
     return " / ".join(" ".join(t for _, t in sorted(parts)) for _, parts in sorted(lines.items()))
 
 
-def read(page: pymupdf.Page, rect: pymupdf.Rect) -> Reading | None:
-    """The diagram in ``rect``: its board and its label, or None when the board cannot be read for sure."""
+def _spans_and_chars(page: pymupdf.Page, rect: pymupdf.Rect) -> tuple[list, dict[str, list]]:
+    """The spans in ``rect`` [(font, rect, text)], and the characters of each font [(cx, cy, c)]."""
     by_font: dict[str, list] = {}
     spans = []
     for block in page.get_text("rawdict", clip=rect)["blocks"]:
@@ -120,16 +136,39 @@ def read(page: pymupdf.Page, rect: pymupdf.Rect) -> Reading | None:
                     box = pymupdf.Rect(ch["bbox"])
                     by_font.setdefault(span["font"], []).append(((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2,
                                                                  ch["c"]))
+    return spans, by_font
+
+
+def _board(squares, table, others) -> str | None:
+    """The placement of ``squares`` in the layout ``table``; ``others``, the characters of the other fonts."""
+    grid = _grid(squares, table)
+    return grid and _placement(grid, table, _flipped(others))
+
+
+def _labelled(placement: str, squares, spans, font: str) -> Reading:
+    ys = [y for _, y, _ in squares]
+    top = min(ys) - (max(ys) - min(ys)) / 14  # half a square above the centres of rank 8
+    return Reading(placement, _label([sp for sp in spans if sp[0] != font], top))
+
+
+def _font_reading(font: str, chars, by_font: dict[str, list], spans) -> Reading | None:
+    """The board ``font`` sets with ``chars``, in the first layout that reads it."""
+    others = [c for f, cs in by_font.items() if f != font for c in cs]
+    for table in LAYOUTS.values():
+        squares = [c for c in chars if c[2] in table]
+        if len(squares) < 64:
+            continue
+        placement = _board(squares, table, others)
+        if placement:
+            return _labelled(placement, squares, spans, font)
+    return None
+
+
+def read(page: pymupdf.Page, rect: pymupdf.Rect) -> Reading | None:
+    """The diagram in ``rect``: its board and its label, or None when the board cannot be read for sure."""
+    spans, by_font = _spans_and_chars(page, rect)
     for font, chars in by_font.items():
-        others = [c for f, cs in by_font.items() if f != font for c in cs]
-        for table in LAYOUTS.values():
-            squares = [c for c in chars if c[2] in table]
-            if len(squares) < 64:
-                continue
-            grid = _grid(squares, table)
-            placement = grid and _placement(grid, table, _flipped(others))
-            if placement:
-                ys = [y for _, y, _ in squares]
-                top = min(ys) - (max(ys) - min(ys)) / 14  # half a square above the centres of rank 8
-                return Reading(placement, _label([sp for sp in spans if sp[0] != font], top))
+        reading = _font_reading(font, chars, by_font, spans)
+        if reading is not None:
+            return reading
     return None

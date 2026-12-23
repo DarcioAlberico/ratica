@@ -881,3 +881,116 @@ def test_pieces_with_another_text_between_them_are_not_joined():
     out, joined, _ = _join_flowing([(first, "As pretas", para), (second, "vão complicando", para),
                                     (remark, "[42...Tc4]", note)])
     assert [len(j) for j in joined] == [1, 1, 1]
+
+
+def test_text_that_stays_at_the_end_of_a_line_parts_it_from_the_line_below():
+    from ratica.layout import _flows_on
+    title, below = _part((72, 88, 260, 100)), _part((72, 101, 290, 113))
+    assert _flows_on(title, below, "The positional sacrifice of the") == "next"
+    assert _flows_on(title, below, "The positional sacrifice of the", stays=[pymupdf.Rect(262, 88, 285, 100)]) == ""
+
+
+def test_a_part_without_letters_of_its_own_keeps_its_boxes():
+    """Text read in a picture, a part with no line boxes and a line no letter of the page stands in stay as they
+    came."""
+    from ratica.docmodel import Part
+    from ratica.layout import Ink, _true_lines
+    ink = Ink(pymupdf.Rect(40, 36, 200, 98), pymupdf.Rect(40, 49, 200, 63.85), 60)
+    picture = Part(page=1, rect=(40, 36, 200, 98), size=11, boxes=[(40, 36, 200, 98)], fill=0xFFFFFF)
+    assert _true_lines(picture, [ink]) is picture
+    bare = Part(page=1, rect=(40, 36, 200, 98), size=11)
+    assert _true_lines(bare, [ink]) is bare
+    empty = Part(page=1, rect=(40, 36, 200, 124), size=11, lines=2, boxes=[(40, 36, 200, 98), (40, 100, 200, 124)])
+    assert _true_lines(empty, [ink]) is empty
+
+
+def test_a_line_of_blanks_is_no_obstacle():
+    from ratica.layout import obstacles_on
+    page = pymupdf.open().new_page(width=400, height=200)
+    page.insert_text((40, 100), "Text", fontname="helv", fontsize=12)
+    page.insert_text((40, 150), "    ", fontname="helv", fontsize=12)
+    lines = obstacles_on(page).lines
+    assert len(lines) == 1 and lines[0].y1 < 110
+
+
+def test_a_centred_text_grows_as_far_left_as_right_short_of_what_stands_before_it():
+    from ratica.layout import Obstacles, room_for
+    page_rect, title = pymupdf.Rect(0, 0, 400, 300), pymupdf.Rect(150, 100, 250, 112)
+    alone = Obstacles([], [])
+    assert room_for(title, alone, page_rect, 1, grow_down=False, centred=True) == pymupdf.Rect(36, 100, 364, 112)
+    number = Obstacles([pymupdf.Rect(40, 100, 120, 112)], [])
+    assert room_for(title, number, page_rect, 1, grow_down=False, centred=True) == pymupdf.Rect(122, 100, 278, 112)
+
+
+def test_a_line_of_the_paragraph_itself_does_not_cut_its_area():
+    """Moves that stay, set on a line of the paragraph, are text of others inside its box, yet in one of its lines."""
+    from ratica.docmodel import Part
+    from ratica.layout import _own_area
+    boxes = [(28, 144, 192, 155), (28, 167, 192, 179), (28, 180, 192, 191)]
+    part = Part(page=1, rect=(28, 144, 192, 191), size=10, lines=3, boxes=boxes)
+    assert _own_area(part, [pymupdf.Rect(120, 167, 192, 179)], []) == pymupdf.Rect(part.rect)
+
+
+def test_erasing_a_line_keeps_the_letters_of_the_line_above_that_its_box_reaches_into():
+    from ratica.layout import _spare_neighbours
+
+    def page_with_two_lines():
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=200)
+        page.insert_text((40, 100), "Qxd4 b5 Bb7", fontname="helv", fontsize=12)
+        page.insert_text((40, 110), "White has the bishop pair", fontname="helv", fontsize=12)
+        return doc, page
+
+    box = pymupdf.Rect(38, 100, 300, 115)  # the second line, reaching into the boxes of the first
+    doc, page = page_with_two_lines()
+    page.add_redact_annot(box, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    assert page.get_text().split() == []  # what the plain removal did
+
+    doc, page = page_with_two_lines()
+    spared, stuck, again = _spare_neighbours(doc, page, [box], [box])
+    assert not stuck and not again and spared[0].y0 > box.y0
+    for r in spared:
+        page.add_redact_annot(r, fill=False)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+    assert page.get_text().split() == ["Qxd4", "b5", "Bb7"]
+
+
+def test_a_rotated_sign_is_not_written_again():
+    """Only letters on a horizontal line are put back by their codes."""
+    from ratica.layout import _glyph_codes
+    page = pymupdf.open().new_page(width=400, height=300)
+    page.insert_font(fontname="tall", fontbuffer=tall_font())
+    page.insert_text((120, 113.5), "±", fontname="tall", fontsize=11)
+    page.insert_text((200, 200), "∓", fontname="tall", fontsize=11, rotate=90)
+    assert list(_glyph_codes(page)) == ["±"]
+
+
+def test_a_sign_whose_font_cannot_be_told_from_another_of_its_name_is_spared_instead():
+    """Two fonts of one name: which of them set the sign is not known, so it cannot be written again by its code."""
+    from ratica.layout import _spare_neighbours
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((40, 100), "Obviously not correct", fontname="helv", fontsize=11)
+    page.insert_font(fontname="tall", fontbuffer=tall_font())
+    page.insert_font(fontname="taller", fontbuffer=tall_font(3.2, -2.5))
+    page.insert_text((40, 113.5), "19. exf7+ Kh8", fontname="helv", fontsize=11)
+    page.insert_text((120, 113.5), "±", fontname="tall", fontsize=11)
+    page.insert_text((140, 113.5), "±", fontname="taller", fontsize=11)
+    box = pymupdf.Rect(38, 90, 300, 102)
+    spared, stuck, again = _spare_neighbours(doc, page, [box], [box])
+    assert not again and stuck == {0}
+
+
+def test_the_dots_already_on_the_page_are_not_written_again():
+    """A dot the erasing could not take (it has no width in the PDF) stays where it is: no second one over it."""
+    from ratica.contents import Leader
+    from ratica.layout import _characters, _write_dots
+    page = pymupdf.open().new_page(width=400, height=200)
+    page.insert_text((100, 100), ". . .", fontname="helv", fontsize=10)
+    dots = [x for c, x, *_ in _characters(page) if c == "."]
+    row = Leader(x0=dots[0], x1=dots[-1] + 3, pitch=dots[1] - dots[0], baseline=100, size=10, dots=dots)
+    _write_dots(page, row, dots)
+    assert [c for c, *_ in _characters(page)] == ["."] * 3
+    _write_dots(page, row, [*dots, dots[-1] + row.pitch])
+    assert [c for c, *_ in _characters(page)] == ["."] * 4

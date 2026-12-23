@@ -19,7 +19,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
@@ -191,23 +191,41 @@ def _true_lines(part: Part, inks: list[Ink], others: list[pymupdf.Rect] = ()) ->
     rows: list[list] = []  # [baseline, box]
     tall = False
     for b in part.boxes:
-        box = pymupdf.Rect(b) + (-0.5, -0.5, 0.5, 0.5)
-        own = [i for i in inks if i.claimed.y0 >= box.y0 and i.claimed.y1 <= box.y1
-               and i.claimed.x0 < box.x1 and i.claimed.x1 > box.x0
-               and not any(o.height < box.height - 2 and o.y0 - 0.5 <= i.claimed.y0 and i.claimed.y1 <= o.y1 + 0.5
-                           and o.x0 - 0.5 <= i.claimed.x0 < o.x1 for o in others)]
+        own = _inks_in(pymupdf.Rect(b) + (-0.5, -0.5, 0.5, 0.5), inks, others)
         if not own:
             return part
         tall = tall or any(i.box != i.claimed for i in own)
         for i in own:
-            piece = pymupdf.Rect(max(i.box.x0, b[0]), i.box.y0, min(i.box.x1, b[2]), i.box.y1)
-            row = next((r for r in rows if abs(r[0] - i.baseline) < 0.5 * part.size), None)
-            if row is None:
-                rows.append([i.baseline, piece])
-            else:
-                row[1] |= piece
+            _add_to_row(rows, pymupdf.Rect(max(i.box.x0, b[0]), i.box.y0, min(i.box.x1, b[2]), i.box.y1), i.baseline,
+                        part.size)
     if not tall:
         return part
+    return _with_rows(part, rows)
+
+
+def _inks_in(box: pymupdf.Rect, inks: list[Ink], others) -> list[Ink]:
+    """The runs of ``inks`` inside the line box ``box``, but for those inside a whole line of ``others``."""
+    return [i for i in inks if i.claimed.y0 >= box.y0 and i.claimed.y1 <= box.y1
+            and i.claimed.x0 < box.x1 and i.claimed.x1 > box.x0 and not _in_line_of(i, box, others)]
+
+
+def _in_line_of(i: Ink, box: pymupdf.Rect, others) -> bool:
+    """Whether ``i`` lies inside one of the line boxes ``others`` that are shorter than ``box``."""
+    return any(o.height < box.height - 2 and o.y0 - 0.5 <= i.claimed.y0 and i.claimed.y1 <= o.y1 + 0.5
+               and o.x0 - 0.5 <= i.claimed.x0 < o.x1 for o in others)
+
+
+def _add_to_row(rows: list[list], piece: pymupdf.Rect, baseline: float, size: float) -> None:
+    """Put ``piece`` in the row [baseline, box] of ``rows`` its ``baseline`` belongs to, or in a new one."""
+    row = next((r for r in rows if abs(r[0] - baseline) < 0.5 * size), None)
+    if row is None:
+        rows.append([baseline, piece])
+    else:
+        row[1] |= piece
+
+
+def _with_rows(part: Part, rows: list[list]) -> Part:
+    """``part`` with a line for each row [baseline, box] of ``rows``."""
     rows.sort(key=lambda r: r[0])
     y0, y1 = min(r[1].y0 for r in rows), max(r[1].y1 for r in rows)
     return replace(part, rect=(part.rect[0], round(y0, 2), part.rect[2], round(y1, 2)), lines=len(rows),
@@ -227,29 +245,38 @@ def obstacles_on(page) -> Obstacles:
         if b["type"] == 1:
             lines.append(pymupdf.Rect(b["bbox"]))
         else:
-            for line in b["lines"]:
-                written = [s for s in line["spans"] if s["text"].strip()]
-                if not written:
-                    continue
-                box = pymupdf.Rect(line["bbox"])
-                if abs(line["dir"][1]) < 0.01:
-                    inks = [_ink(s).box for s in written]
-                    box.y0, box.y1 = min(i.y0 for i in inks), max(i.y1 for i in inks)
-                lines.append(box)
+            lines += [box for box in map(_text_line_box, b["lines"]) if box is not None]
     shapes = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()]
     return Obstacles(lines, shapes)
+
+
+def _text_line_box(line) -> pymupdf.Rect | None:
+    """The box of a line of text, as tall as its letters need when it is horizontal; None for a line of blanks."""
+    written = [s for s in line["spans"] if s["text"].strip()]
+    if not written:
+        return None
+    box = pymupdf.Rect(line["bbox"])
+    if abs(line["dir"][1]) < 0.01:
+        inks = [_ink(s).box for s in written]
+        box.y0, box.y1 = min(i.y0 for i in inks), max(i.y1 for i in inks)
+    return box
 
 
 def room_to_the_left(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect) -> pymupdf.Rect | None:
     """For a one-line label set tight against something on its right ("Contents ■ xv"): the box it may
     take by growing to the left, up to the nearest content on its row. None when it is not such a label."""
-    row = [o for o in obs.lines + obs.shapes if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1
-           and (o & rect).get_area() < 0.5 * max(o.get_area(), 1)]
+    row = _on_row(rect, obs)
     size = rect.height
     if rect.x0 < page_rect.x0 + page_rect.width / 2 or not any(0 <= o.x0 - rect.x1 < 1.5 * size for o in row):
         return None
     left = max([page_rect.x0 + 36, *(o.x1 + GAP for o in row if o.x1 <= rect.x0 + 1)])
     return pymupdf.Rect(min(left, rect.x0), rect.y0, rect.x1, rect.y1) if left < rect.x0 - 1 else None
+
+
+def _on_row(rect: pymupdf.Rect, obs: Obstacles) -> list[pymupdf.Rect]:
+    """What stands on the row of ``rect``, but for what lies mostly inside it."""
+    return [o for o in obs.lines + obs.shapes if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1
+            and (o & rect).get_area() < 0.5 * max(o.get_area(), 1)]
 
 
 def room_for(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect, lines: int = 2,
@@ -258,36 +285,13 @@ def room_for(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect, lines:
     space, without touching any other content or leaving a box it sits in. A single line may grow right
     into any free space, so it stays one line. A centred text grows as far to the left as to the right, so
     it keeps its middle."""
-    page_area = page_rect.get_area()
-    # Shapes that contain the text are its background (a coloured box): stay inside the smallest one.
-    containers = [s for s in obs.shapes if s.contains(rect) and s.get_area() < 0.9 * page_area]
-    limit = pymupdf.Rect(page_rect.x0 + min(rect.x0, 36), page_rect.y0, page_rect.x1 - min(rect.x0, 36),
-                         page_rect.y1 - 36)
-    if containers:
-        limit &= min(containers, key=lambda s: s.get_area()) + (0, 0, -GAP, -GAP)
-    others = [o for o in obs.lines if (o & rect).get_area() < 0.5 * max(o.get_area(), 1)]
-    others += [s for s in obs.shapes if not s.contains(rect) and not (s & rect).get_area() >= 0.5 * rect.get_area()]
-    # Right: the column edge is the widest line of similar size that starts where this block starts.
+    limit = _room_limit(rect, obs, page_rect)
+    others = _in_the_way(rect, obs)
     line_h = rect.height / max(lines, 1)
-    if lines == 1:
-        right = limit.x1
-    else:
-        right = max([rect.x1, *(o.x1 for o in obs.lines if abs(o.x0 - rect.x0) < 30
-                                and 0.7 * line_h <= o.height <= 1.4 * line_h)])
-    right = min(right, limit.x1)
-    for o in others:  # never run into something beside us
-        if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1 and o.x0 >= rect.x1 - 1:
-            right = min(right, o.x0 - GAP)
-    right = max(right, rect.x1)
+    right = _right_end(rect, obs, others, limit, lines, line_h)
     left = rect.x0
     if centred:
-        left = limit.x0
-        for o in others:  # nor into something before us
-            if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1 and o.x1 <= rect.x0 + 1:
-                left = max(left, o.x1 + GAP)
-        middle = (rect.x0 + rect.x1) / 2
-        half = max(min(middle - left, right - middle), rect.width / 2)
-        left, right = middle - half, middle + half
+        left, right = _about_middle(rect, others, limit, right)
     # Down: until the next thing that shares any horizontal space, or the bottom margin.
     bottom = limit.y1
     for o in others:  # in tightly set text the box of the next line starts well above the foot of this one's
@@ -295,6 +299,52 @@ def room_for(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect, lines:
             bottom = min(bottom, o.y0 - GAP)
     bottom = max(bottom, rect.y1) if grow_down else rect.y1
     return pymupdf.Rect(left, rect.y0, right, bottom)
+
+
+def _room_limit(rect: pymupdf.Rect, obs: Obstacles, page_rect: pymupdf.Rect) -> pymupdf.Rect:
+    """The page within its margins, or the box ``rect`` sits in."""
+    page_area = page_rect.get_area()
+    # Shapes that contain the text are its background (a coloured box): stay inside the smallest one.
+    containers = [s for s in obs.shapes if s.contains(rect) and s.get_area() < 0.9 * page_area]
+    limit = pymupdf.Rect(page_rect.x0 + min(rect.x0, 36), page_rect.y0, page_rect.x1 - min(rect.x0, 36),
+                         page_rect.y1 - 36)
+    if containers:
+        limit &= min(containers, key=lambda s: s.get_area()) + (0, 0, -GAP, -GAP)
+    return limit
+
+
+def _in_the_way(rect: pymupdf.Rect, obs: Obstacles) -> list[pymupdf.Rect]:
+    """The content ``rect`` may not grow into: not its own lines, nor its background."""
+    others = [o for o in obs.lines if (o & rect).get_area() < 0.5 * max(o.get_area(), 1)]
+    others += [s for s in obs.shapes if not s.contains(rect) and not (s & rect).get_area() >= 0.5 * rect.get_area()]
+    return others
+
+
+def _right_end(rect: pymupdf.Rect, obs: Obstacles, others, limit: pymupdf.Rect, lines: int, line_h: float) -> float:
+    """How far right ``rect`` may grow."""
+    # Right: the column edge is the widest line of similar size that starts where this block starts.
+    right = limit.x1 if lines == 1 else _column_edge(rect, obs, line_h)
+    right = min(right, limit.x1)
+    for o in others:  # never run into something beside us
+        if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1 and o.x0 >= rect.x1 - 1:
+            right = min(right, o.x0 - GAP)
+    return max(right, rect.x1)
+
+
+def _column_edge(rect: pymupdf.Rect, obs: Obstacles, line_h: float) -> float:
+    return max([rect.x1, *(o.x1 for o in obs.lines if abs(o.x0 - rect.x0) < 30
+                           and 0.7 * line_h <= o.height <= 1.4 * line_h)])
+
+
+def _about_middle(rect: pymupdf.Rect, others, limit: pymupdf.Rect, right: float) -> tuple[float, float]:
+    """(left, right) of a centred text that may grow up to ``right``: as far to the left, about its middle."""
+    left = limit.x0
+    for o in others:  # nor into something before us
+        if o.y1 > rect.y0 + 1 and o.y0 < rect.y1 - 1 and o.x1 <= rect.x0 + 1:
+            left = max(left, o.x1 + GAP)
+    middle = (rect.x0 + rect.x1) / 2
+    half = max(min(middle - left, right - middle), rect.width / 2)
+    return middle - half, middle + half
 
 
 # --- planning and writing ---------------------------------------------------------------------------------------
@@ -352,24 +402,38 @@ def _inline_labels(items):
     after the translated label, however long it got. Returns {label item index: rect} and new items."""
     labels, items = {}, list(items)
     for i, (lab, lab_text, _) in enumerate(items):
-        if lab.lines != 1:
+        j = _beside(items, i, lab) if lab.lines == 1 else None
+        if j is None:
             continue
-        for j, (par, par_text, par_block) in enumerate(items):
-            first = _boxes(par)[0]
-            if (j == i or par.page != lab.page or abs(first.y0 - lab.rect[1]) > 3
-                    or not (lab.rect[2] <= first.x0 + 2 and first.x0 - lab.rect[2] < 4 * par.size)):
-                continue
-            width = _text_width(lab_text, lab) + 1
-            gap = max(first.x0 - lab.rect[2], 0.3 * par.size)
-            labels[i] = pymupdf.Rect(lab.rect[0], lab.rect[1], lab.rect[0] + width, lab.rect[3] + 2)
-            start = lab.rect[0] + width + gap  # where the text's first line may begin now
-            if par.indent > 0 and par.rect[0] <= lab.rect[0] + 2:  # it wraps back under the label
-                par = replace(par, indent=round(max(par.indent, start - par.rect[0]), 2))
-            elif start > par.rect[0]:  # beside the label only: move the whole box over
-                par = replace(par, rect=(round(start, 2), *par.rect[1:]))
-            items[j] = (par, par_text, par_block)
-            break
+        par, par_text, par_block = items[j]
+        labels[i], par = _moved_over(lab, lab_text, par)
+        items[j] = (par, par_text, par_block)
     return labels, items
+
+
+def _beside(items, i: int, lab: Part) -> int | None:
+    """Which of ``items`` starts on the line of ``lab`` (the ``i``-th), right after it; None if none does."""
+    for j, (par, _, _) in enumerate(items):
+        first = _boxes(par)[0]
+        if (j == i or par.page != lab.page or abs(first.y0 - lab.rect[1]) > 3
+                or not (lab.rect[2] <= first.x0 + 2 and first.x0 - lab.rect[2] < 4 * par.size)):
+            continue
+        return j
+    return None
+
+
+def _moved_over(lab: Part, lab_text: str, par: Part) -> tuple[pymupdf.Rect, Part]:
+    """The box of the label ``lab`` at full size, and ``par``, the text beside it, starting after it."""
+    first = _boxes(par)[0]
+    width = _text_width(lab_text, lab) + 1
+    gap = max(first.x0 - lab.rect[2], 0.3 * par.size)
+    label = pymupdf.Rect(lab.rect[0], lab.rect[1], lab.rect[0] + width, lab.rect[3] + 2)
+    start = lab.rect[0] + width + gap  # where the text's first line may begin now
+    if par.indent > 0 and par.rect[0] <= lab.rect[0] + 2:  # it wraps back under the label
+        par = replace(par, indent=round(max(par.indent, start - par.rect[0]), 2))
+    elif start > par.rect[0]:  # beside the label only: move the whole box over
+        par = replace(par, rect=(round(start, 2), *par.rect[1:]))
+    return label, par
 
 
 ENDS_SENTENCE = re.compile(r"[.:;!?\]\)»”\"]\s*$")
@@ -383,30 +447,64 @@ def _flows_on(a: Part, b: Part, a_text: str, label: bool = False, stays=()) -> s
     whole text of one line, which may be a label with its text beside it (``_inline_labels``). ``stays``: the
     boxes of the text that is not rewritten; one between them or inside one ("… largo.] 9.0-0 [Generalmente …")
     parts them."""
-    if (a.page != b.page or a.fill is not None or b.fill is not None or a.leader or b.leader or a.centred
-            or b.centred or abs(a.size - b.size) > 0.15 * max(a.size, b.size)):
+    if _never_one(a, b):
         return ""
-    if any(_inside(u, a) or _inside(u, b, head=False) for u in stays):
+    if _stays_inside(a, b, stays):
         return ""  # text that stays inside one: the two written as one would have to make room around it
-    last, first, size = _boxes(a)[-1], _boxes(b)[0], a.size
+    last, first = _boxes(a)[-1], _boxes(b)[0]
     # Beside the lines, within the two (the column beside them is another text).
     left, right = min(a.rect[0], b.rect[0]), max(a.rect[2], b.rect[2])
-    after = [u for u in stays if _on_line(u, last) and last.x1 - 1 <= u.x0 < right]
-    if not label and _same_line(last, pymupdf.Rect(first.x0 - 3 * size, first.y0, first.x1, first.y1)) \
-            and last.x1 - 1 <= first.x0 < last.x1 + 3 * size:
-        return "" if any(u.x0 < first.x0 for u in after) else "line"
+    after = _stays_after(stays, last, right)
+    if not label and _right_after(last, first, a.size):
+        return _line_unless_parted(after, first)
+    if after or _stays_before(stays, first, left):
+        return ""
+    return "next" if _wraps_onto(a, b, a_text, label, right) else ""
+
+
+def _never_one(a: Part, b: Part) -> bool:
+    """Whether ``a`` and ``b`` are two texts wherever they stand: on two pages, in pictures, rows of contents,
+    centred, or in sizes far apart."""
+    return bool(a.page != b.page or a.fill is not None or b.fill is not None or a.leader or b.leader or a.centred
+                or b.centred or abs(a.size - b.size) > 0.15 * max(a.size, b.size))
+
+
+def _stays_inside(a: Part, b: Part, stays) -> bool:
+    return any(_inside(u, a) or _inside(u, b, head=False) for u in stays)
+
+
+def _line_unless_parted(after: list[pymupdf.Rect], first: pymupdf.Rect) -> str:
+    """"line", unless a box of ``after`` (text that stays after the last line) stands before ``first``."""
+    return "" if any(u.x0 < first.x0 for u in after) else "line"
+
+
+def _stays_after(stays, last: pymupdf.Rect, right: float) -> list[pymupdf.Rect]:
+    """The boxes of ``stays`` on the line ``last``, after its end and before ``right``."""
+    return [u for u in stays if _on_line(u, last) and last.x1 - 1 <= u.x0 < right]
+
+
+def _stays_before(stays, first: pymupdf.Rect, left: float) -> list[pymupdf.Rect]:
+    """The boxes of ``stays`` on the line ``first``, after ``left`` and before its start."""
+    return [u for u in stays if _on_line(u, first) and left < u.x1 <= first.x0 + 1]
+
+
+def _right_after(last: pymupdf.Rect, first: pymupdf.Rect, size: float) -> bool:
+    """Whether the line ``first`` starts on the line ``last``, a little after its end."""
+    return (_same_line(last, pymupdf.Rect(first.x0 - 3 * size, first.y0, first.x1, first.y1))
+            and last.x1 - 1 <= first.x0 < last.x1 + 3 * size)
+
+
+def _wraps_onto(a: Part, b: Part, a_text: str, label: bool, right: float) -> bool:
+    """Whether ``a`` (with ``a_text``) goes on in ``b``, on the line below (see ``_flows_on``)."""
+    last, first, size = _boxes(a)[-1], _boxes(b)[0], a.size
     # A line of one text over the next (cells of a table, one under the other) is no line that wraps on: that one
     # is wide, and the line it wraps onto starts with what did not fit, in the same style, at the margin or under
     # the words after a label ("Título: El sacrificio" / "Axh6"). The box of a line in a tall font reaches into the
     # next: lines go by their tops.
     wraps = last.width > 3 * first.width if label else last.x1 > right - 4 * size
-    before = [u for u in stays if _on_line(u, first) and left < u.x1 <= first.x0 + 1]
-    if (wraps and not after and not before and (a.bold, a.italic) == (b.bold, b.italic)
-            and not ENDS_SENTENCE.search(a_text)
+    return (wraps and (a.bold, a.italic) == (b.bold, b.italic) and not ENDS_SENTENCE.search(a_text)
             and 0.7 * size <= first.y0 - last.y0 < 1.9 * size
-            and -1.5 * size < first.x0 - a.rect[0] < max(1.5 * size, 0.25 * last.width)):
-        return "next"
-    return ""
+            and -1.5 * size < first.x0 - a.rect[0] < max(1.5 * size, 0.25 * last.width))
 
 
 # The style of a text written inside another (``_styled``): a class outweighs the ``*`` of ``_css``, for the element
@@ -445,27 +543,39 @@ def _join_flowing(items, stays=()) -> tuple[list, list[tuple], dict[int, str]]:
     items, the parts joined into each (as given) and the HTML of each joined text."""
     out, joined, bodies = [], [], {}
     for part, text, block in items:
-        if out:
-            a, a_text, a_block = out[-1]
-            # The other pieces of the page are in the way as the text that stays is: one inside the two would cut
-            # the place of the joined text short.
-            group = {id(p) for p in (*joined[-1], part)}
-            others = [*stays, *(box for p, _, _ in items if id(p) not in group for box in _boxes(p))]
-            how = _flows_on(a, part, a_text, a.lines == 1 and len(a_block.parts) == 1 and len(joined[-1]) == 1,
-                            others)
-            if how:
-                lead = a.lead if a_block.parts and joined[-1][0] is a_block.parts[0] else ""
-                head = bodies.get(len(out) - 1) or text_html(a_text, lead)
-                bodies[len(out) - 1] = f"{head} {_styled(text_html(text), a, part)}"
-                merged = replace(a, rect=tuple(pymupdf.Rect(a.rect) | pymupdf.Rect(part.rect)),
-                                 boxes=[*_boxes(a), *_boxes(part)], chars=a.chars + part.chars,
-                                 lines=a.lines + part.lines - (how == "line"))
-                out[-1] = (merged, f"{a_text} {text}", a_block)
-                joined[-1] = (*joined[-1], part)
-                continue
+        if out and _joined_to_last(out, joined, bodies, items, (part, text), stays):
+            continue
         out.append((part, text, block))
         joined.append((part,))
     return out, joined, bodies
+
+
+def _joined_to_last(out: list, joined: list, bodies: dict, items, piece: tuple, stays) -> bool:
+    """Join ``piece`` (part, text) to the last text of ``out`` when it goes on from it (``_join_flowing``); whether
+    it did."""
+    part, text = piece
+    a, a_text, a_block = out[-1]
+    how = _flows_on(a, part, a_text, a.lines == 1 and len(a_block.parts) == 1 and len(joined[-1]) == 1,
+                    _others_in_the_way(items, (*joined[-1], part), stays))
+    if not how:
+        return False
+    lead = a.lead if a_block.parts and joined[-1][0] is a_block.parts[0] else ""
+    head = bodies.get(len(out) - 1) or text_html(a_text, lead)
+    bodies[len(out) - 1] = f"{head} {_styled(text_html(text), a, part)}"
+    merged = replace(a, rect=tuple(pymupdf.Rect(a.rect) | pymupdf.Rect(part.rect)),
+                     boxes=[*_boxes(a), *_boxes(part)], chars=a.chars + part.chars,
+                     lines=a.lines + part.lines - (how == "line"))
+    out[-1] = (merged, f"{a_text} {text}", a_block)
+    joined[-1] = (*joined[-1], part)
+    return True
+
+
+def _others_in_the_way(items, members: tuple, stays) -> list[pymupdf.Rect]:
+    """The boxes of ``stays`` and of the pieces of ``items`` that are not ``members`` of the joined text."""
+    # The other pieces of the page are in the way as the text that stays is: one inside the two would cut the place
+    # of the joined text short.
+    group = {id(p) for p in members}
+    return [*stays, *(box for p, _, _ in items if id(p) not in group for box in _boxes(p))]
 
 
 def _own_box(part: Part) -> pymupdf.Rect:
@@ -484,20 +594,33 @@ def _own_area(part: Part, others: list[pymupdf.Rect], shapes: list[pymupdf.Rect]
     if part.lines < 2 or len(part.boxes) < 2:
         return area
     own = _boxes(part)
-    size = part.size
     for o in others:
-        middle = (o.y0 + o.y1) / 2
-        if not (area.y0 < middle < area.y1 and min(o.x1, area.x1) - max(o.x0, area.x0) > size):
-            continue
-        if any(b.y0 < middle < b.y1 and b.x0 < o.x1 and o.x0 < b.x1 for b in own):
-            continue
-        if sum(b.x1 <= o.x0 + 1 for b in own) >= 0.6 * len(own) and o.x0 > area.x0 + 0.3 * area.width:
-            rules = [r.x0 for r in shapes if r.width < 3 and r.y0 < o.y1 and r.y1 > o.y0 and
-                     area.x0 < r.x0 < o.x0 and all(b.x1 <= r.x0 + 1 for b in own if b.x1 <= o.x0 + 1)]
-            area.x1 = min(area.x1, min([o.x0, *rules]) - GAP)
-        elif o.y0 > own[0].y0 + 0.5 * size:
-            area.y1 = min(area.y1, max(o.y0 - GAP, own[0].y1))
+        if _stands_in(o, area, own, part.size):
+            _cut_short(area, o, own, shapes, part.size)
     return area
+
+
+def _stands_in(o: pymupdf.Rect, area: pymupdf.Rect, own: list[pymupdf.Rect], size: float) -> bool:
+    """Whether the line ``o`` stands in ``area`` across more than a letter, and not on one of the lines ``own``."""
+    middle = (o.y0 + o.y1) / 2
+    if not (area.y0 < middle < area.y1 and min(o.x1, area.x1) - max(o.x0, area.x0) > size):
+        return False
+    return not any(b.y0 < middle < b.y1 and b.x0 < o.x1 and o.x0 < b.x1 for b in own)
+
+
+def _cut_short(area: pymupdf.Rect, o: pymupdf.Rect, own: list[pymupdf.Rect], shapes: list[pymupdf.Rect],
+               size: float) -> None:
+    """Make ``area`` end before ``o``: at its left when most of the lines ``own`` end before it, else above it."""
+    if sum(b.x1 <= o.x0 + 1 for b in own) >= 0.6 * len(own) and o.x0 > area.x0 + 0.3 * area.width:
+        area.x1 = min(area.x1, min([o.x0, *_rules_before(o, area, own, shapes)]) - GAP)
+    elif o.y0 > own[0].y0 + 0.5 * size:
+        area.y1 = min(area.y1, max(o.y0 - GAP, own[0].y1))
+
+
+def _rules_before(o: pymupdf.Rect, area: pymupdf.Rect, own: list[pymupdf.Rect], shapes: list[pymupdf.Rect]) -> list:
+    """Where the upright rules of ``shapes`` between ``area``'s left and ``o`` stand, past the lines before ``o``."""
+    return [r.x0 for r in shapes if r.width < 3 and r.y0 < o.y1 and r.y1 > o.y0 and
+            area.x0 < r.x0 < o.x0 and all(b.x1 <= r.x0 + 1 for b in own if b.x1 <= o.x0 + 1)]
 
 
 def _min_scale(block: Block) -> float:
@@ -547,13 +670,20 @@ def _underlines(page, parts: list[Part]) -> dict[int, pymupdf.Rect]:
     flat = [(pymupdf.Rect(d["rect"]), d) for d in page.get_drawings() if abs(d["rect"][3] - d["rect"][1]) <= 1.5]
     found = {}
     for part in parts:
-        x0, y0, x1, y1 = part.rect
-        base = y0 + part.ascent if part.ascent else y1
-        for r, d in flat:
-            if abs(r.x0 - x0) < 2 and abs(r.x1 - x1) < 2 and base - 0.5 <= r.y0 <= y1 + 2:
-                found[id(part)] = (r, d.get("fill") or d.get("color") or (0, 0, 0))
-                break
+        line = _underline(part, flat)
+        if line is not None:
+            found[id(part)] = line
     return found
+
+
+def _underline(part: Part, flat: list[tuple]) -> tuple | None:
+    """(box, colour) of the first of the ``flat`` drawings that underlines ``part``, or None."""
+    x0, y0, x1, y1 = part.rect
+    base = y0 + part.ascent if part.ascent else y1
+    for r, d in flat:
+        if abs(r.x0 - x0) < 2 and abs(r.x1 - x1) < 2 and base - 0.5 <= r.y0 <= y1 + 2:
+            return r, d.get("fill") or d.get("color") or (0, 0, 0)
+    return None
 
 
 def _written(body: str, css: str, rect: pymupdf.Rect) -> list[tuple[float, float]]:
@@ -737,14 +867,26 @@ def _put_back(page, before: list[tuple], erased: list[pymupdf.Rect]) -> None:
     for c, x, y, _, _ in _characters(page):
         left[c].append((x, y))
     for c, x, y, middle, s in before:
-        if (any(abs(x - a) < 1 and abs(y - b) < 1 for a, b in left[c])
-                or any(r.x0 - 1 <= middle <= r.x1 + 1 and r.y0 <= y - 0.2 * s["size"] <= r.y1 for r in erased)):
-            continue
-        font = pymupdf.Font(_base_font(bool(s["flags"] & 4), bool(s["flags"] & 16)))
-        if font.has_glyph(ord(c)):
-            writer = pymupdf.TextWriter(page.rect, color=tuple(((s["color"] >> n) & 255) / 255 for n in (16, 8, 0)))
-            writer.append((x, y), c, font=font, fontsize=s["size"])
-            writer.write_text(page)
+        if not _still_there(left[c], x, y) and not _erased(erased, middle, y, s["size"]):
+            _write_letter(page, c, x, y, s)
+
+
+def _still_there(places: list[tuple], x: float, y: float) -> bool:
+    return any(abs(x - a) < 1 and abs(y - b) < 1 for a, b in places)
+
+
+def _erased(erased: list[pymupdf.Rect], middle: float, y: float, size: float) -> bool:
+    """Whether the letter whose middle is at ``middle``, on the baseline ``y``, lies in one of the ``erased`` boxes."""
+    return any(r.x0 - 1 <= middle <= r.x1 + 1 and r.y0 <= y - 0.2 * size <= r.y1 for r in erased)
+
+
+def _write_letter(page, c: str, x: float, y: float, s: dict) -> None:
+    """Write ``c`` at (``x``, ``y``) in the base font nearest to the span ``s``'s, if that has it."""
+    font = pymupdf.Font(_base_font(bool(s["flags"] & 4), bool(s["flags"] & 16)))
+    if font.has_glyph(ord(c)):
+        writer = pymupdf.TextWriter(page.rect, color=tuple(((s["color"] >> n) & 255) / 255 for n in (16, 8, 0)))
+        writer.append((x, y), c, font=font, fontsize=s["size"])
+        writer.write_text(page)
 
 
 def _glyphs(page) -> list[tuple]:
@@ -778,18 +920,35 @@ def _glyph_codes(page) -> dict[str, list[tuple]]:
         fonts[_font_key(name)].append((xref, kind, encoding))
     doc, codes = page.parent, defaultdict(list)
     for span in page.get_texttrace():
-        if span["dir"] != (1.0, 0.0) or span["wmode"]:
+        font = _code_font(doc, span, fonts)
+        if font is None:
             continue
-        found = fonts.get(_font_key(span["font"]), [])
-        wide = [f for f in found if f[1:] == ("Type0", "Identity-H") and _codes_are_glyphs(doc, f[0])]
-        ansi = [f for f in found if f[1:] == ("TrueType", "WinAnsiEncoding")
-                and doc.xref_get_key(f[0], "Encoding") == ("name", "/WinAnsiEncoding")]
-        if len(wide) != 1 or len(wide) + len(ansi) != len(found):
-            continue
+        xref, ansi = font
         for c, gid, origin, _ in span["chars"]:
             if gid >= 0 and chr(c).strip() and (not ansi or not _in_win_ansi(chr(c))):
-                codes[chr(c)].append((*origin, wide[0][0], gid, span["size"], span["color"]))
+                codes[chr(c)].append((*origin, xref, gid, span["size"], span["color"]))
     return codes
+
+
+def _code_font(doc, span: dict, fonts: dict[str, list[tuple]]) -> tuple[int, list] | None:
+    """The xref of the font whose codes are the glyph numbers of the horizontal ``span``, and the WinAnsi fonts of
+    its name (``fonts``: (xref, kind, encoding) by ``_font_key``); None when its letters cannot be written again."""
+    if span["dir"] != (1.0, 0.0) or span["wmode"]:
+        return None
+    found = fonts.get(_font_key(span["font"]), [])
+    wide, ansi = _identity_fonts(doc, found), _win_ansi_fonts(doc, found)
+    if len(wide) != 1 or len(wide) + len(ansi) != len(found):
+        return None
+    return wide[0][0], ansi
+
+
+def _identity_fonts(doc, found: list[tuple]) -> list[tuple]:
+    return [f for f in found if f[1:] == ("Type0", "Identity-H") and _codes_are_glyphs(doc, f[0])]
+
+
+def _win_ansi_fonts(doc, found: list[tuple]) -> list[tuple]:
+    return [f for f in found if f[1:] == ("TrueType", "WinAnsiEncoding")
+            and doc.xref_get_key(f[0], "Encoding") == ("name", "/WinAnsiEncoding")]
 
 
 def _font_key(name: str) -> str:
@@ -836,64 +995,107 @@ def _spare_neighbours(doc, page, redacted: list[pymupdf.Rect],
     A letter that claims several lines (a sign of a mathematics font, "∓", 5 lines high) goes with any erasing
     across its column, however thin: it is written again after the erasing (the letters returned for
     ``_write_again``), where its font allows."""
-    def own(x, y, size, r):
-        return r.x0 - 1 <= x <= r.x1 + 1 and r.y0 <= y - 0.2 * size <= r.y1
+    erasing = _Erasing(doc, page)
+    gone = first = erasing.taken(redacted)
+    if not gone:
+        return redacted, set(), []
+    boxes = [pymupdf.Rect(r) for r in redacted]
+    gone = _cut_until_spared(erasing, boxes, gone, erased)
+    taken = {(c, round(x), round(y)) for c, x, y, _, _ in gone}
+    stuck = _stuck(erased, first, taken)
+    taken_again = [v for k, v in erasing.again.items() if k in taken]
+    return [r for r in boxes if not r.is_empty], stuck, taken_again
 
-    before = []
 
-    def trial(boxes):
+def _stuck(erased: list[pymupdf.Rect], first: list[tuple], taken: set[tuple]) -> set[int]:
+    """Which ``erased`` boxes no longer take all of their own letters: of those the first try took (``first``), the
+    ones not among those still ``taken``."""
+    return {i for i, e in enumerate(erased) for c, x, y, box, size in first
+            if _own_letter((box.x0 + box.x1) / 2, y, size, e) and (c, round(x), round(y)) not in taken}
+
+
+def _own_letter(x: float, y: float, size: float, r: pymupdf.Rect) -> bool:
+    """Whether the letter whose middle is at ``x``, on the baseline ``y``, is one of the line box ``r``."""
+    return r.x0 - 1 <= x <= r.x1 + 1 and r.y0 <= y - 0.2 * size <= r.y1
+
+
+@dataclass
+class _Erasing:
+    """Erasing tried on copies of a page (``_spare_neighbours``). ``before``: the letters of the page, as the first
+    copy read them; ``codes``: those that can be written again (``_glyph_codes``), read when first needed;
+    ``again``: those of them that an erasing took, to be written again."""
+    doc: pymupdf.Document
+    page: pymupdf.Page
+    before: list = field(default_factory=list)
+    codes: dict | None = None
+    again: dict = field(default_factory=dict)
+
+    def taken(self, boxes: list[pymupdf.Rect]) -> list[tuple]:
+        """The letters erasing ``boxes`` takes."""
         with pymupdf.open() as doc_copy:
-            doc_copy.insert_pdf(doc, from_page=page.number, to_page=page.number, annots=False, links=False)
+            doc_copy.insert_pdf(self.doc, from_page=self.page.number, to_page=self.page.number, annots=False,
+                                links=False)
             copy = doc_copy[0]
-            if not before:  # read once, on the copy: where its letters are is what the removal is checked against
-                before.extend(_glyphs(copy))
+            if not self.before:  # read once, on the copy: where its letters are is what the removal is checked against
+                self.before.extend(_glyphs(copy))
             for box in boxes:
                 if not box.is_empty:
                     copy.add_redact_annot(box, fill=False)
             copy.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
             after = {(c, round(x), round(y)) for c, x, y, _, _ in _glyphs(copy)}
-        return [g for g in before if (g[0], round(g[1]), round(g[2])) not in after]
+        return [g for g in self.before if (g[0], round(g[1]), round(g[2])) not in after]
 
-    gone = first = trial(redacted)
-    if not gone:
-        return redacted, set(), []
-    boxes = [pymupdf.Rect(r) for r in redacted]
-    codes, again = None, {}
+    def written_again(self, c: str, x: float, y: float) -> bool:
+        """Whether the letter ``c`` at (``x``, ``y``) can be written again by its code; if so, it will be."""
+        if self.codes is None:
+            self.codes = _glyph_codes(self.page)
+        code = next((k[2:] for k in self.codes[c] if abs(k[0] - x) < 0.5 and abs(k[1] - y) < 0.5), None)
+        if code:
+            self.again[(c, round(x), round(y))] = (*code, x, y)
+            return True
+        return False
+
+
+def _cut_until_spared(erasing: _Erasing, boxes: list[pymupdf.Rect], gone: list[tuple],
+                      erased: list[pymupdf.Rect]) -> list[tuple]:
+    """Cut ``boxes`` back, four times at most, until erasing them takes no letter of another line that cannot be
+    written again; returns the letters they still take."""
     for _ in range(4):
-        lost = []
-        for c, x, y, box, size in gone:
-            if any(own((box.x0 + box.x1) / 2, y, size, e) for e in erased):
-                continue
-            if box.height > SPANS_LINES * size:
-                if codes is None:
-                    codes = _glyph_codes(page)
-                code = next((k[2:] for k in codes[c] if abs(k[0] - x) < 0.5 and abs(k[1] - y) < 0.5), None)
-                if code:
-                    again[(c, round(x), round(y))] = (*code, x, y)
-                    continue
-            lost.append((y, box, size))
+        lost = _lost(erasing, gone, erased)
         if not lost:
             break
-        for y, box, size in lost:
-            for r in boxes:
-                if not r.intersects(box):
-                    continue
-                if y - 0.2 * size > r.y1:  # a letter of the line below
-                    r.y1 = min(r.y1, box.y0 + 1)
-                elif y - 0.2 * size < r.y0:  # of the line above
-                    r.y0 = max(r.y0, box.y1 - 1)
-        gone = trial(boxes)
-    taken = {(c, round(x), round(y)) for c, x, y, _, _ in gone}
-    stuck = {i for i, e in enumerate(erased) for c, x, y, box, size in first
-             if own((box.x0 + box.x1) / 2, y, size, e) and (c, round(x), round(y)) not in taken}
-    taken_again = [v for k, v in again.items() if k in taken]
-    return [r for r in boxes if not r.is_empty], stuck, taken_again
+        _cut_back(boxes, lost)
+        gone = erasing.taken(boxes)
+    return gone
+
+
+def _lost(erasing: _Erasing, gone: list[tuple], erased: list[pymupdf.Rect]) -> list[tuple]:
+    """(baseline, box, size) of the letters of ``gone`` that belong to no ``erased`` line and cannot be written
+    again."""
+    lost = []
+    for c, x, y, box, size in gone:
+        if any(_own_letter((box.x0 + box.x1) / 2, y, size, e) for e in erased):
+            continue
+        if box.height > SPANS_LINES * size and erasing.written_again(c, x, y):
+            continue
+        lost.append((y, box, size))
+    return lost
+
+
+def _cut_back(boxes: list[pymupdf.Rect], lost: list[tuple]) -> None:
+    """Cut ``boxes`` back off the ``lost`` letters (baseline, box, size) of the lines below and above."""
+    for y, box, size in lost:
+        for r in boxes:
+            if not r.intersects(box):
+                continue
+            if y - 0.2 * size > r.y1:  # a letter of the line below
+                r.y1 = min(r.y1, box.y0 + 1)
+            elif y - 0.2 * size < r.y0:  # of the line above
+                r.y0 = max(r.y0, box.y1 - 1)
 
 
 def _write_dots(page, row, starts: list[float]) -> None:
-    # A dot without a width in the PDF cannot be erased: it is one of the row.
-    kept = [x for c, x, y, _, _ in _characters(page) if c == row.char and abs(y - row.baseline) < 1]
-    starts = [x for x in starts if not any(abs(x - k) < 0.4 * row.pitch for k in kept)]
+    starts = _not_there(page, row, starts)
     if not starts:
         return
     writer = pymupdf.TextWriter(page.rect, color=tuple(((row.color >> s) & 255) / 255 for s in (16, 8, 0)))
@@ -901,6 +1103,13 @@ def _write_dots(page, row, starts: list[float]) -> None:
     for x in starts:
         writer.append((x, row.baseline), row.char, font=font, fontsize=row.size)
     writer.write_text(page)
+
+
+def _not_there(page, row, starts: list[float]) -> list[float]:
+    """The ``starts`` of the dots of ``row`` that the page does not have already."""
+    # A dot without a width in the PDF cannot be erased: it is one of the row.
+    kept = [x for c, x, y, _, _ in _characters(page) if c == row.char and abs(y - row.baseline) < 1]
+    return [x for x in starts if not any(abs(x - k) < 0.4 * row.pitch for k in kept)]
 
 
 def _sign_pictures(page, erased: list[pymupdf.Rect], known: dict) -> list[tuple[bool, pymupdf.Rect]]:
@@ -949,31 +1158,36 @@ SPACING = re.compile(rb"\bBI\b.*?\bEI\b|(?P<text>\((?:\\.|[^\\()])*\)|<[0-9A-Fa-
 
 def _without_line_spacing(content: bytes) -> bytes:
     """Go to each next line by a plain move (Td), which MuPDF follows well, with no use of the line spacing."""
-    spacing, saved = 0.0, []
+    return SPACING.sub(_LineSpacing().plain, content)
 
-    def down():
+
+@dataclass
+class _LineSpacing:
+    """The line spacing as a page's content sets it (``_without_line_spacing``), and as each q saved it."""
+    spacing: float = 0.0
+    saved: list = field(default_factory=list)
+
+    def down(self) -> bytes:
         # With no spacing it only goes back to where the line began: MuPDF drops such a move when it is exactly 0.
-        return b"0 %.5f Td" % (-spacing or 0.001)
+        return b"0 %.5f Td" % (-self.spacing or 0.001)
 
-    def plain(m):
-        nonlocal spacing
+    def plain(self, m) -> bytes:
+        """What the match ``m`` of ``SPACING`` becomes."""
         if m["text"] is not None:
-            return b" %b %b Tj" % (down(), m["text"]) if m["next"] else m[0]
+            return b" %b %b Tj" % (self.down(), m["text"]) if m["next"] else m[0]
         if m["star"]:
-            return down()
+            return self.down()
         if m["state"] == b"q":
-            saved.append(spacing)
+            self.saved.append(self.spacing)
         elif m["state"] == b"Q":
-            spacing = saved.pop() if saved else spacing
+            self.spacing = self.saved.pop() if self.saved else self.spacing
         elif m[3] is not None:  # … TL
-            spacing = float(m[3])
+            self.spacing = float(m[3])
             return b""
         elif m[4] is not None:  # … … TD
-            spacing = -float(m[5])
+            self.spacing = -float(m[5])
             return b"%b %b Td" % (m[4], m[5])
         return m[0]
-
-    return SPACING.sub(plain, content)
 
 
 def _link_key(link: dict) -> tuple:
