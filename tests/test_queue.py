@@ -467,3 +467,40 @@ def test_an_aside_that_opens_the_text_cut_from_its_move_is_sent_again_with_the_m
     assert store.translations()["b0"] == ("2.♖e8! (em vez de 2.♔xf5?) 2...♖xa7 "
                                           "(a última esperança das pretas é o afogamento) 3.♔f6!")
     assert calls[0].startswith("(instead of") and calls[-1].startswith("<keep>2.♖e8!</keep>")
+
+def _model(seen, answer=lambda t: f"<{t}>", source="en", target="pt"):
+    """A model that records what it was sent, from ``source`` into ``target``."""
+    def translate(text):
+        seen.append(text)
+        return answer(text)
+    translate.source, translate.target = source, target
+    return translate
+
+
+@pytest.mark.parametrize("src, expected, sent", [
+    ("White to move **", "As brancas jogam **", []),
+    ("** Hint: Teamwork wins", "** Dica: <Teamwork wins>", ["Teamwork wins"]),
+    ("White to move Hint: Teamwork wins", "As brancas jogam Dica: <Teamwork wins>", ["Teamwork wins"]),
+    ("Black to play and win. Find the key move", "As pretas jogam e ganham. <Find the key move>", ["Find the key move"]),
+    ("Game #12 Kasparov wins", "Partida nº 12 <Kasparov wins>", ["Kasparov wins"]),
+    ("(diagram)", "(diagrama)", []),
+    ("White to move would be in zugzwang", "<White to move would be in zugzwang>",
+     ["White to move would be in zugzwang"]),
+])
+def test_puzzle_captions_and_their_stars_are_written_without_the_model(src, expected, sent):
+    """The model dropped the stars and the hint after "White to move", and left "Hint:" in English."""
+    from ratica.queue import _translate_one
+    seen = []
+    assert _translate_one(src, _model(seen), ()) == (expected, "done")
+    assert seen == sent
+
+
+def test_spanish_captions_and_other_languages():
+    from ratica.queue import _translate_one
+    seen = []
+    assert _translate_one("Juegan las blancas y ganan", _model(seen, source="es"), ()) == (
+        "As brancas jogam e ganham", "done")
+    assert _translate_one("Pista: el alfil", _model(seen, source="es"), ()) == ("Dica: <el alfil>", "done")
+    # no table for these languages: the model translates the caption
+    assert _translate_one("White to move", _model(seen, target="de"), ()) == ("<White to move>", "done")
+    assert seen == ["el alfil", "White to move"]
