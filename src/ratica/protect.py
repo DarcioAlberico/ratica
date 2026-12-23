@@ -23,6 +23,13 @@ _RATING = r"(?:\s?\(\d{3,4}\))?"
 GAME_HEADER = re.compile(r"(?<![\w'’])" + _NAME + r"\s?,\s?" + _NAME + _RATING + r"\s[-–]\s" + _NAME
                          + r"(?:\s?,\s?" + _NAME + r")?" + _RATING + r"\s\[[A-E]\d{2}\]")
 
+# The players of a game line without its opening code, each written with an initial: "Kortschnoi,V - Karpov,A",
+# "V.Kortschnoi - A.Karpov (2700)". The model put a space after the comma or the dot, or took it away.
+# A surname without dots: "Igualdad. Leko, P" ends a sentence before the name.
+_SURNAME = r"[A-Z][\w'’]*(?:[ -](?:(?:de|da|del|di|der|van|von|le|la) )?[A-Z][\w'’]*)*"
+_INITIALS = r"[A-Z]\.?(?:\s?[A-Z]\.?)?(?![\w'’])"
+_PLAYER = r"(?:" + _SURNAME + r"\s?,\s?" + _INITIALS + r"|[A-Z]\.(?:\s?[A-Z]\.)?\s?[A-Z][\w'’-]+)" + _RATING
+PLAYER_PAIR = re.compile(r"(?<![\w'’])" + _PLAYER + r"\s[-–]\s" + _PLAYER)
 
 # A header that is a block of its own, two players and nothing else: "Smyslov – Darga", "Short – Fenton" (Engqvist).
 # A match between countries comes with more ("USSR – USA Match 1945") and is no header.
@@ -119,7 +126,7 @@ def _find_spans(text: str, keep_terms) -> list[tuple[int, int]]:
     found = []
     for m in URL.finditer(text):
         found.append((m.start(), m.start() + len(_trim_url(m.group()))))
-    for pattern in (CALL, SNAKE, GAME_HEADER):
+    for pattern in (CALL, SNAKE, GAME_HEADER, PLAYER_PAIR):
         found += [(m.start(), m.end()) for m in pattern.finditer(text)]
     found += notation.spans(text)
     if keep_terms:

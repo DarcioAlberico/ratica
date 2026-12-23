@@ -175,3 +175,20 @@ def test_a_name_given_twice_may_come_back_once():
     """A name of the do-not-translate list said twice may come back once: "Tal won; he played well"."""
     _, spans = protect("Tal won because Tal played well.", ["Tal"])
     assert is_intact("Tal venceu porque jogou bem.", spans)
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("Kortschnoi,V - Karpov,A Baguio 1978", ["Kortschnoi,V - Karpov,A"]),
+    ("Bruzón, L - Short, N. Igualdad.", ["Bruzón, L - Short, N."]),
+    ("P.Potapov (2489) – S.Golubov (2469) Moscú", ["P.Potapov (2489) – S.Golubov (2469)"]),
+    ("Tb1 Cbd7 Igualdad. Leko, P - Piket, J", ["Tb1 Cbd7", "Leko, P - Piket, J"]),  # the sentence ends first
+])
+def test_the_players_of_a_game_line_without_its_code_are_kept(text, kept):
+    """The model put a space after the comma or the dot of "Caruana,F" and "V. Kortschnoi", or took it away."""
+    from ratica.protect import protect
+    assert protect(text)[1] == kept
+
+
+def test_a_sentence_with_a_dash_is_no_game_line():
+    from ratica.protect import protect
+    assert protect("White wins - Black is lost, A short game.")[1] == []
