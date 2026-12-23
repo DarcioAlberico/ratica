@@ -43,33 +43,56 @@ def book_players(texts) -> list[str]:
     A surname written in small letters somewhere in the book is a word there ("Short", "Attack" of "Attack –
     Defence"): it is translated as usual outside its own header."""
     words = {w for t in texts for w in _LOWER_WORD.findall(t)}
-
-    def players_block(text):  # not a running head or a title: "Improve Your Attacking Chess – Simon Williams",
-        if not _PLAYERS_BLOCK.match(text) or re.search(r"['’]s\b", text):  # "Petrov’s Defense – Russian Game"
-            return False
-        sides = [[w for w in side.split() if w not in ("Dr", "de", "da", "del", "di", "der", "van", "von", "le", "la")]
-                 for side in re.split(r"\s[-–]\s", text.strip(), maxsplit=1)]
-        tokens = [w.lower() for side in sides for w in side]
-        lone_word = [len(side) == 1 for side in sides if any(w.lower() in words for w in side)]
-        return (all(len(side) <= 2 for side in sides) and sum(w in words for w in tokens) <= 1
-                and all(lone_word)  # "Kasparov – Short", not "Fundamental Checkmates – Antonio Gude"
-                and not any(w in _NOT_NAMES for side in sides for w in side))  # "Practice Drills - Solutions"
-
     names, headers = set(), []
     for text in texts:
-        found = [m.group() for m in GAME_HEADER.finditer(text)]
-        whole = players_block(text)
-        if whole:
-            found.append(text.strip())
+        found, whole = _headers(text, words)
         for header in found:
-            sides = re.split(r"\s[-–]\s", header.split("[")[0], maxsplit=1)
-            surnames = {w for side in sides for w in re.sub(r"\(\d+\)", "", side).split(",")[0].split()
-                        if len(w) >= 3 and w[0].isupper() and w.lower() not in words and w not in _NOT_NAMES}
+            surnames = _surnames(header, words)
             if surnames:
                 names |= surnames
                 if whole and header == text.strip():
                     headers.append(header)
     return sorted(names) + headers
+
+
+def _headers(text: str, words: set[str]) -> tuple[list[str], bool]:
+    """The game headers in ``text``, and whether ``text`` is itself one of two players (``_players_block``)."""
+    found = [m.group() for m in GAME_HEADER.finditer(text)]
+    whole = _players_block(text, words)
+    if whole:
+        found.append(text.strip())
+    return found, whole
+
+
+def _surnames(header: str, words: set[str]) -> set[str]:
+    """The surnames of the players of ``header`` that are no word of the book (``words``)."""
+    sides = re.split(r"\s[-–]\s", header.split("[")[0], maxsplit=1)
+    return {w for side in sides for w in re.sub(r"\(\d+\)", "", side).split(",")[0].split()
+            if len(w) >= 3 and w[0].isupper() and w.lower() not in words and w not in _NOT_NAMES}
+
+
+def _players_block(text: str, words: set[str]) -> bool:
+    """Whether ``text`` is a header of two players and nothing else; not a running head or a title: "Improve Your
+    Attacking Chess – Simon Williams"."""
+    if not _PLAYERS_BLOCK.match(text) or re.search(r"['’]s\b", text):  # "Petrov’s Defense – Russian Game"
+        return False
+    sides = _player_sides(text)
+    return (all(len(side) <= 2 for side in sides) and _words_alone(sides, words)
+            and not any(w in _NOT_NAMES for side in sides for w in side))  # "Practice Drills - Solutions"
+
+
+def _player_sides(text: str) -> list[list[str]]:
+    """The words of each side of the header ``text``, its particles ("Dr", "de", "van") left out."""
+    return [[w for w in side.split() if w not in ("Dr", "de", "da", "del", "di", "der", "van", "von", "le", "la")]
+            for side in re.split(r"\s[-–]\s", text.strip(), maxsplit=1)]
+
+
+def _words_alone(sides: list[list[str]], words: set[str]) -> bool:
+    """At most one name of the two ``sides`` is a word of the book, and alone on its side: "Kasparov – Short", not
+    "Fundamental Checkmates – Antonio Gude"."""
+    tokens = [w.lower() for side in sides for w in side]
+    lone_word = [len(side) == 1 for side in sides if any(w.lower() in words for w in side)]
+    return sum(w in words for w in tokens) <= 1 and all(lone_word)
 
 
 def _trim_url(url: str) -> str:

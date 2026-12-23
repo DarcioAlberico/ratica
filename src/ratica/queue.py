@@ -249,10 +249,15 @@ def bracket_pieces(src: str) -> list[str] | None:
         return None
     pieces = [p for p in re.split(r"([\[\]])", src) if p]
     for i, p in enumerate(pieces):
-        held = (i and pieces[i - 1] == "[") or (i + 1 < len(pieces) and pieces[i + 1] == "]")
+        held = _held(pieces, i)
         if p not in "[]" and held and len(_WORD.findall(p)) >= BRACKET_WORDS:
             return pieces
     return None
+
+
+def _held(pieces: list[str], i: int) -> bool:
+    """The piece ``i`` stands after an opening bracket or before a closing one."""
+    return bool((i and pieces[i - 1] == "[") or (i + 1 < len(pieces) and pieces[i + 1] == "]"))
 
 
 SHORT_WORDS = 3  # texts this short are translated with their page as context
@@ -473,20 +478,35 @@ def _translate_entry(src: str, translate, keep_terms, context: str | None = None
     if getattr(translate, "target", None) == "pt" and re.match(r"chapter\b", src, re.I):
         out = re.sub(r"^Cap\.", "Capítulo", out)  # two in twenty came back short, among others written out
     if src.isupper() and len(src) > 3:
-        if status != "done" or out == src:  # capitals pass for a name ("STALEMATE")
-            again = _translate(string.capwords(src), ask, keep_terms, context)
-            if again[1] == "done":
-                out, status, why = again
-        if status == "done":
-            out = out.upper()  # one in three came back in small letters
-    if status == "done" and not _NUMBER_SIGN.search(src):  # "Partida 4.", "Partida nº 5.", "Partida 6."
+        out, status, why = _in_capitals(src, ask, keep_terms, context, (out, status, why))
+    if status == "done":
+        out = _entry_form(src, out)
+    return out, status, why
+
+
+def _in_capitals(src: str, ask, keep_terms, context: str | None, result: tuple[str, str, str]) -> tuple[str, str, str]:
+    """``result``, the translation of ``src``, an entry in capitals: asked again in small letters when it did not
+    come, and written in capitals."""
+    out, status, why = result
+    if status != "done" or out == src:  # capitals pass for a name ("STALEMATE")
+        again = _translate(string.capwords(src), ask, keep_terms, context)
+        if again[1] == "done":
+            out, status, why = again
+    if status == "done":
+        out = out.upper()  # one in three came back in small letters
+    return out, status, why
+
+
+def _entry_form(src: str, out: str) -> str:
+    """``out``, the translation of the entry ``src``, with the number sign and the label ``src`` has."""
+    if not _NUMBER_SIGN.search(src):  # "Partida 4.", "Partida nº 5.", "Partida 6."
         out = re.sub(r"(?<=\w )[Nn][º°]\s?(?=\d)", "", out)
     label = _ENTRY_LABEL.match(src)
-    if label and status == "done" and not re.match(
+    if label and not re.match(
             re.escape(label.group(1)) + r"\s*[.):–-]" if label.group(1) else re.escape(label.group().strip()) + r"\b",
             out, re.I):
         out = label.group() + out  # "A. Understanding …" came back without its "A."
-    return out, status, why
+    return out
 
 
 def _in_tables(book: Book) -> set[str]:
@@ -500,23 +520,36 @@ def _in_tables(book: Book) -> set[str]:
 
 def _keep_names(book: Book, store: JobStore) -> None:
     """In an index of players the few surnames that are also words ("Duke", "Baron") stay as the others did."""
-    pages: dict[tuple, list] = {}
-    for b in book.blocks:
-        if b.page in book.contents_pages and b.translatable and not contents.TITLE.match(b.text):
-            text = b.text.strip()
-            words = re.findall(r"[^\W\d_]\S*", text)
-            if not words or not words[-1][0].isupper() or _PLACE_AND_YEAR.match(text):
-                continue  # "Training position", "Draws by repetition 45": a name ends in a capital
-            if _NAME_AND_PAGES.match(text):
-                pages.setdefault((b.page, NAME_ROWS, NAME_SHARE), []).append(b)
-            elif _NAME_ALONE.match(text) and not re.search(r"\d", text):
-                pages.setdefault((b.page, ALONE_ROWS, ALONE_SHARE), []).append(b)
+    pages = _name_rows(book)
     done = store.translations()
     for (_, enough, share), rows in pages.items():
         changed = [b for b in rows if done.get(b.id, b.text) != b.text]
         if len(rows) >= enough and len(rows) - len(changed) >= share * len(rows):
             for b in changed:
                 store.save([b.id], b.text, "done")
+
+
+def _name_rows(book: Book) -> dict[tuple, list]:
+    """The entries of the book's pages of contents that may be names, by (page, rows enough, share kept)."""
+    pages: dict[tuple, list] = {}
+    for b in book.blocks:
+        if b.page in book.contents_pages and b.translatable and not contents.TITLE.match(b.text):
+            sure = _name_signs(b.text.strip())
+            if sure:
+                pages.setdefault((b.page, *sure), []).append(b)
+    return pages
+
+
+def _name_signs(text: str) -> tuple[int, float] | None:
+    """(rows enough, share kept) of the sign that the entry ``text`` is a name; None when it is none."""
+    words = re.findall(r"[^\W\d_]\S*", text)
+    if not words or not words[-1][0].isupper() or _PLACE_AND_YEAR.match(text):
+        return None  # "Training position", "Draws by repetition 45": a name ends in a capital
+    if _NAME_AND_PAGES.match(text):
+        return NAME_ROWS, NAME_SHARE
+    if _NAME_ALONE.match(text) and not re.search(r"\d", text):
+        return ALONE_ROWS, ALONE_SHARE
+    return None
 
 
 def translate_book(book: Book, store: JobStore, translate, *, slots: int = 1, keep_terms=(), on_progress=None,

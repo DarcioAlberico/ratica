@@ -121,6 +121,7 @@ def test_leading_notation(text, rest):
     ("P-K4 N-KB3", "letters", "P-K4 N-KB3"),  # descriptive notation stays
     ("as brancas jogam Nf3 e o cavalo em f3. 1-0", "letters", "as brancas jogam Cf3 e o cavalo em f3. 1-0"),
     ("2.Nf3 Nc6", "original", "2.Nf3 Nc6"),
+    ("12.0-0 Nf3", "letters", "12.0-0 Cf3"),  # castling written with zeros has no piece
 ])
 def test_localise(text, style, expected):
     assert notation.localise(text, style, "en", "pt") == expected

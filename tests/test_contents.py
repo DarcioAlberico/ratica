@@ -4,8 +4,8 @@ import re
 import pymupdf
 import pytest
 
-from ratica.contents import (LEADER, PAGES, TITLE, _placed, contents_pages, drop_tabs, is_prose, split_leaders,
-                              trim_tall_lines)
+from ratica.contents import (LEADER, PAGES, TITLE, _placed, contents_pages, drop_tabs, goes_on, is_prose,
+                              split_leaders, trim_tall_lines)
 from ratica.extract import extract
 from ratica.htmltext import text_html
 from ratica.layout import _characters, _put_back, write_layout_pdf
@@ -415,6 +415,41 @@ def test_dots_of_a_font_scaled_elsewhere_are_as_large_as_the_title():
     assert line["spans"][0]["leader"].size == 10
     assert [s["text"].strip() for s in line["spans"]] == ["Title", "1 1 9"]
     assert PAGES.match(" 26 1") and not PAGES.match(" 7.5")
+
+
+def _dotted_span(text, x0, x1):
+    return {"bbox": (x0, 90, x1, 102), "origin": (x0, 100), "size": 10, "text": text, "color": 0, "flags": 0}
+
+
+def test_dots_followed_by_words_are_no_leader():
+    line = {"bbox": (72, 90, 300, 102), "spans": [_dotted_span("English ......... K Q R B Kt P", 72, 300)]}
+    split_leaders([line], lambda: [])
+    assert [s["text"] for s in line["spans"]] == ["English ......... K Q R B Kt P"] and "leader" not in line["spans"][0]
+
+
+def test_dots_set_at_one_place_are_no_leader():
+    """A PDF that draws its row of dots as one: there is no pitch to set them again with."""
+    line = {"bbox": (72, 90, 200, 102), "spans": [_dotted_span("Title ........ 12", 72, 200)]}
+    chars = [(c, 72 + 5 * i, 77 + 5 * i, 100) for i, c in enumerate("Title")] + [(".", 110, 113, 100)] * 8
+    split_leaders([line], lambda: chars)
+    assert [s["text"] for s in line["spans"]] == ["Title ........ 12"] and "leader" not in line["spans"][0]
+
+
+def _entry(text, y, font="Times", x1=234):
+    return {"text": text, "bbox": (29, y, x1, y + 12),
+            "spans": [{"text": text, "bbox": (29, y, x1, y + 12), "font": font, "size": 11}]}
+
+
+def test_the_opening_code_under_its_players_goes_on_with_them():
+    assert goes_on(_entry("Siwiec,A - Krolik,W", 100, x1=150), _entry("[B00]", 113, font="Times-Bold"), 236)
+
+
+def test_a_row_in_lower_case_goes_on_with_the_title_above():
+    assert goes_on(_entry("The opening of the", 100, x1=150), _entry("game and its plans", 113), 236)
+
+
+def test_a_row_in_another_font_is_an_entry_of_its_own():
+    assert not goes_on(_entry("The opening of the", 100, x1=150), _entry("game and its plans", 113, "Times-Bold"), 236)
 
 
 @pytest.mark.parametrize("src, reply, want", [

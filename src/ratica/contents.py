@@ -61,16 +61,18 @@ class Leader:
 def spans_of(content, dots: bool) -> list[tuple[str, str]]:
     """(font, text) of the page's spans, without its rows of dots unless ``dots``: counted, they outnumber the
     letters of a font that sets little more than the contents, which then passes for one of symbols."""
-    out = []
-    for b in content["blocks"]:
-        for line in b.get("lines", []):
-            text = "".join(s["text"] for s in line["spans"])
-            cut = [] if dots else [m.span("dots") for m in LEADER.finditer(text)]
-            at = 0
-            for s in line["spans"]:
-                kept = "".join(c for i, c in enumerate(s["text"], at) if not any(a <= i < z for a, z in cut))
-                at += len(s["text"])
-                out.append((s["font"], kept))
+    return [kept for b in content["blocks"] for line in b.get("lines", []) for kept in _line_spans_of(line, dots)]
+
+
+def _line_spans_of(line: dict, dots: bool) -> list[tuple[str, str]]:
+    """``spans_of`` for one line."""
+    text = "".join(s["text"] for s in line["spans"])
+    cut = [] if dots else [m.span("dots") for m in LEADER.finditer(text)]
+    out, at = [], 0
+    for s in line["spans"]:
+        kept = "".join(c for i, c in enumerate(s["text"], at) if not any(a <= i < z for a, z in cut))
+        at += len(s["text"])
+        out.append((s["font"], kept))
     return out
 
 
@@ -87,17 +89,27 @@ def trim_tall_lines(content) -> None:
     worth: the boxes of neighbouring entries lay over each other, and so none of them could be rewritten."""
     for b in content["blocks"]:
         for l in b.get("lines", []):
-            text = "".join(s["text"] for s in l["spans"])
-            if len(_NO_LETTER.findall(text)) > UNREADABLE * len(text):
-                continue  # what is erased with its neighbours could not be put back: they stay as they are
-            for s in l["spans"]:
-                x0, y0, x1, y1 = s["bbox"]
-                if y1 - y0 > TALL * s["size"]:
-                    base = s["origin"][1]
-                    s["bbox"] = (x0, max(y0, base - s["size"]), x1, min(y1, base + 0.3 * s["size"]))
-            if l["spans"] and l["bbox"][3] - l["bbox"][1] > TALL * max(s["size"] for s in l["spans"]):
-                l["bbox"] = (l["bbox"][0], min(s["bbox"][1] for s in l["spans"]),
-                             l["bbox"][2], max(s["bbox"][3] for s in l["spans"]))
+            _trim_tall_line(l)
+
+
+def _trim_tall_line(l: dict) -> None:
+    """``trim_tall_lines`` for one line."""
+    text = "".join(s["text"] for s in l["spans"])
+    if len(_NO_LETTER.findall(text)) > UNREADABLE * len(text):
+        return  # what is erased with its neighbours could not be put back: they stay as they are
+    for s in l["spans"]:
+        x0, y0, x1, y1 = s["bbox"]
+        if y1 - y0 > TALL * s["size"]:
+            base = s["origin"][1]
+            s["bbox"] = (x0, max(y0, base - s["size"]), x1, min(y1, base + 0.3 * s["size"]))
+    _fit_line_box(l)
+
+
+def _fit_line_box(l: dict) -> None:
+    """The box of ``l`` cut to those of its spans, when it is taller than its letters."""
+    if l["spans"] and l["bbox"][3] - l["bbox"][1] > TALL * max(s["size"] for s in l["spans"]):
+        l["bbox"] = (l["bbox"][0], min(s["bbox"][1] for s in l["spans"]),
+                     l["bbox"][2], max(s["bbox"][3] for s in l["spans"]))
 
 
 def page_chars(page) -> list:
@@ -122,24 +134,41 @@ def drop_tabs(content, chars: list) -> None:
     The blanks that indent an entry go too: how wide they are is only known from its letters."""
     for b in content["blocks"]:
         for l in b.get("lines", []):
-            for i, s in enumerate(l["spans"]):
-                text = _HYPHEN.sub("-", s["text"])
-                kept = text.strip(_CONTROLS)
-                if not any(p["text"].strip() for p in l["spans"][:i]):
-                    kept = kept.lstrip()
-                if kept != text:
-                    x0, y0, x1, y1 = s["bbox"]
-                    ink = [c for c in chars if c[0] not in _CONTROLS and not c[0].isspace()
-                           and x0 - 0.5 <= (c[1] + c[2]) / 2 <= x1 + 0.5 and abs(c[3] - s["origin"][1]) < 1]
-                    if ink:
-                        s["bbox"] = (min(c[1] for c in ink), y0, max(c[2] for c in ink), y1)
-                s["text"] = kept
-            l["spans"] = [s for s in l["spans"] if s["text"]]
-            if l["spans"]:
-                l["bbox"] = (min(s["bbox"][0] for s in l["spans"]), l["bbox"][1],
-                             max(s["bbox"][2] for s in l["spans"]), l["bbox"][3])
+            _drop_line_tabs(l, chars)
         if "lines" in b:
             b["lines"] = [l for l in b["lines"] if l["spans"]]
+
+
+def _drop_line_tabs(l: dict, chars: list) -> None:
+    """``drop_tabs`` for one line: its spans left empty go, and its box is that of the spans left."""
+    for i, s in enumerate(l["spans"]):
+        _drop_span_tabs(s, not any(p["text"].strip() for p in l["spans"][:i]), chars)
+    l["spans"] = [s for s in l["spans"] if s["text"]]
+    if l["spans"]:
+        l["bbox"] = (min(s["bbox"][0] for s in l["spans"]), l["bbox"][1],
+                     max(s["bbox"][2] for s in l["spans"]), l["bbox"][3])
+
+
+def _drop_span_tabs(s: dict, first: bool, chars: list) -> None:
+    """The tabs taken out of the span ``s``, and its indent when it is the ``first`` of its line with text; its box
+    then reaches from its first letter to its last."""
+    text = _HYPHEN.sub("-", s["text"])
+    kept = text.strip(_CONTROLS)
+    if first:
+        kept = kept.lstrip()
+    if kept != text:
+        _, y0, _, y1 = s["bbox"]
+        ink = _span_ink(chars, s)
+        if ink:
+            s["bbox"] = (min(c[1] for c in ink), y0, max(c[2] for c in ink), y1)
+    s["text"] = kept
+
+
+def _span_ink(chars: list, s: dict) -> list:
+    """The characters of ``chars`` printed in the span ``s``, blanks and control characters left out."""
+    x0, _, x1, _ = s["bbox"]
+    return [c for c in chars if c[0] not in _CONTROLS and not c[0].isspace()
+            and x0 - 0.5 <= (c[1] + c[2]) / 2 <= x1 + 0.5 and abs(c[3] - s["origin"][1]) < 1]
 
 
 def split_leaders(lines: list[dict], chars) -> None:
@@ -148,41 +177,74 @@ def split_leaders(lines: list[dict], chars) -> None:
     asked for only when there is something to split."""
     found = []
     for line in lines:
-        text = "".join(s["text"] for s in line["spans"])
-        dots = LEADER.search(text)
-        if not dots:
-            continue
-        a, z = dots.span("dots")
-        if text[z:].strip() and not PAGES.match(_JOINERS.sub("", text[z:])):
-            continue
-        here = _line_chars(chars(), line)
-        marks = [c for c in here if re.match(_DOT, c[0])]
-        want = sum(1 for c in text[a:z] if re.match(_DOT, c))
-        after = sum(1 for c in text[z:] if re.match(_DOT, c))
-        marks = marks[:len(marks) - after] if after else marks
-        marks = marks[-want:]
-        size = line["spans"][0]["size"]
-        steps = marks[:1]  # a PDF may print its dots twice, one on the other
-        for m in marks[1:]:
-            if m[1] - steps[-1][1] >= DOT_STEP * size:
-                steps.append(m)
-        if len(steps) < 2:
-            continue
-        pitch = median(b[1] - a_[1] for a_, b in zip(steps, steps[1:]))
-        before, dotted, behind = _cut(line["spans"], a, z, marks[0][1], marks[-1][2])
-        look = (dotted or before or behind)[0]
-        leader = Leader(marks[0][1], marks[-1][2], pitch, marks[0][3], look["size"], look["color"],
-                        bool(look["flags"] & 4), [m[1] for m in marks],
-                        Counter(m[0] for m in marks).most_common(1)[0][0], bool(look["flags"] & 16))
-        line["spans"] = before + behind
-        line["text"] = "".join(s["text"] for s in line["spans"])
-        found.append((leader, before, line))
+        split = _split_leader(line, chars)
+        if split:
+            found.append(split)
     for leader, before, line in found:
-        title = before or _left_of(lines, line, leader)
-        if title and any(c.isalnum() for s in title for c in s["text"]):
-            if leader.size < 0.5 * title[-1]["size"]:  # a font scaled elsewhere: dots of "2 pt" as large as the rest
-                leader.size = title[-1]["size"]
-            title[-1]["leader"] = leader
+        _give_leader(lines, line, before, leader)
+
+
+def _split_leader(line: dict, chars) -> tuple | None:
+    """``split_leaders`` for one line: (its leader, the spans before it, the line), or None when it has none."""
+    text = "".join(s["text"] for s in line["spans"])
+    found = _dots_to_pages(text)
+    if not found:
+        return None
+    a, z = found
+    marks = _leader_marks(_line_chars(chars(), line), text, a, z)
+    pitch = _pitch(marks, line["spans"][0]["size"])
+    if pitch is None:
+        return None
+    before, dotted, behind = _cut(line["spans"], a, z, marks[0][1], marks[-1][2])
+    leader = _leader(marks, pitch, (dotted or before or behind)[0])
+    line["spans"] = before + behind
+    line["text"] = "".join(s["text"] for s in line["spans"])
+    return leader, before, line
+
+
+def _dots_to_pages(text: str) -> tuple[int, int] | None:
+    """Where the row of dots of ``text`` starts and ends, when nothing but its page numbers follows it."""
+    dots = LEADER.search(text)
+    if not dots:
+        return None
+    a, z = dots.span("dots")
+    if text[z:].strip() and not PAGES.match(_JOINERS.sub("", text[z:])):
+        return None
+    return a, z
+
+
+def _leader_marks(here: list, text: str, a: int, z: int) -> list:
+    """The characters of the line (``here``) that are the dots ``a:z`` of its ``text``."""
+    marks = [c for c in here if re.match(_DOT, c[0])]
+    want = sum(1 for c in text[a:z] if re.match(_DOT, c))
+    after = sum(1 for c in text[z:] if re.match(_DOT, c))
+    marks = marks[:len(marks) - after] if after else marks
+    return marks[-want:]
+
+
+def _pitch(marks: list, size: float) -> float | None:
+    """From one dot of ``marks`` to the next; None when they do not stand apart."""
+    steps = marks[:1]  # a PDF may print its dots twice, one on the other
+    for m in marks[1:]:
+        if m[1] - steps[-1][1] >= DOT_STEP * size:
+            steps.append(m)
+    return median(b[1] - a_[1] for a_, b in zip(steps, steps[1:])) if len(steps) >= 2 else None
+
+
+def _leader(marks: list, pitch: float, look: dict) -> Leader:
+    """The leader of the dots ``marks``, set like the span ``look``."""
+    return Leader(marks[0][1], marks[-1][2], pitch, marks[0][3], look["size"], look["color"],
+                  bool(look["flags"] & 4), [m[1] for m in marks],
+                  Counter(m[0] for m in marks).most_common(1)[0][0], bool(look["flags"] & 16))
+
+
+def _give_leader(lines: list[dict], line: dict, before: list[dict], leader: Leader) -> None:
+    """The leader of ``line`` goes to the last span of its title: ``before`` it, or the line left of the dots."""
+    title = before or _left_of(lines, line, leader)
+    if title and any(c.isalnum() for s in title for c in s["text"]):
+        if leader.size < 0.5 * title[-1]["size"]:  # a font scaled elsewhere: dots of "2 pt" as large as the rest
+            leader.size = title[-1]["size"]
+        title[-1]["leader"] = leader
 
 
 def _left_of(lines: list[dict], line: dict, leader: Leader) -> list[dict]:
@@ -214,19 +276,34 @@ def contents_pages(page_dicts) -> set[int]:
     the next page of one."""
     pages = set()
     for pno, content in enumerate(page_dicts, start=1):
-        rows = [(y, _JOINERS.sub("", t)) for y, t in _row_texts(content)]
-        if not rows:
-            continue
-        numbered = sum(bool(_ENDS_IN_PAGES.search(t) and _LETTER.search(t)) for _, t in rows)
-        # Line by line, not by rows: on a spread the title stands beside the facing page's text.
-        titled = any(TITLE.match("".join(s["text"] for s in l["spans"]).strip())
-                     and l["bbox"][1] < TITLE_AT * content["height"]
-                     for b in content["blocks"] for l in b.get("lines", []))
-        dotted = sum(_leads_to_pages(t) for _, t in rows)
-        goes_on = pno - 1 in pages and numbered >= NUMBERED_ROWS and numbered >= NUMBERED_SHARE * len(rows)
-        if dotted >= LEADER_ROWS or goes_on or (titled and len(rows) >= LEADER_ROWS):
+        if _is_contents_page(content, pno - 1 in pages):
             pages.add(pno)
     return pages
+
+
+def _is_contents_page(content, after_one: bool) -> bool:
+    """``contents_pages`` for one page; ``after_one``: the page before it is one of contents."""
+    rows = [(y, _JOINERS.sub("", t)) for y, t in _row_texts(content)]
+    if not rows:
+        return False
+    numbered = _numbered_rows(rows)
+    titled = _has_title(content)
+    dotted = sum(_leads_to_pages(t) for _, t in rows)
+    goes_on = after_one and numbered >= NUMBERED_ROWS and numbered >= NUMBERED_SHARE * len(rows)
+    return dotted >= LEADER_ROWS or goes_on or (titled and len(rows) >= LEADER_ROWS)
+
+
+def _numbered_rows(rows: list[tuple[float, str]]) -> int:
+    """How many of the (top, text) ``rows`` are words that end in a page number."""
+    return sum(bool(_ENDS_IN_PAGES.search(t) and _LETTER.search(t)) for _, t in rows)
+
+
+def _has_title(content) -> bool:
+    """Whether the page has the title of a table of contents or an index near its top."""
+    # Line by line, not by rows: on a spread the title stands beside the facing page's text.
+    return any(TITLE.match("".join(s["text"] for s in l["spans"]).strip())
+               and l["bbox"][1] < TITLE_AT * content["height"]
+               for b in content["blocks"] for l in b.get("lines", []))
 
 
 def _leads_to_pages(text: str) -> bool:
@@ -284,13 +361,22 @@ def entry_gap(content) -> float | None:
     """The room between two entries of a list without page numbers ("Contents" of an e-book, a link a line), where
     a title that ends near the edge may be whole; None for a page whose entries end in their page number."""
     rows = [_JOINERS.sub("", t) for _, t in _row_texts(content)]
-    if (sum(bool(_ENDS_IN_PAGES.search(t)) for t in rows) >= NUMBERED_SHARE * len(rows)
-            or sum(t[:1].islower() for t in rows) >= PROSE_SHARE * len(rows)):
+    if _numbered_or_prose(rows):
         return None
-    lines = line_boxes(content)
-    below = [[b[1] for b in lines if abs(a[0] - b[0]) <= COLUMN_REACH and b[1] > a[1] + 1] for a in lines]
-    gaps = sorted(min(tops) - a[3] for a, tops in zip(lines, below) if tops)
+    gaps = _gaps_below(line_boxes(content))
     return gaps[int(0.75 * len(gaps))] if gaps else None
+
+
+def _numbered_or_prose(rows: list[str]) -> bool:
+    """Rows of which enough end in a page number, or start in lower case: no list without page numbers."""
+    return (sum(bool(_ENDS_IN_PAGES.search(t)) for t in rows) >= NUMBERED_SHARE * len(rows)
+            or sum(t[:1].islower() for t in rows) >= PROSE_SHARE * len(rows))
+
+
+def _gaps_below(lines: list[tuple]) -> list[float]:
+    """The room from each of the boxes ``lines`` to the nearest one below it in its column, smallest first."""
+    below = [[b[1] for b in lines if abs(a[0] - b[0]) <= COLUMN_REACH and b[1] > a[1] + 1] for a in lines]
+    return sorted(min(tops) - a[3] for a, tops in zip(lines, below) if tops)
 
 
 def goes_on(prev: dict, row: dict, edge: float, gap: float | None = None) -> bool:
@@ -298,14 +384,12 @@ def goes_on(prev: dict, row: dict, edge: float, gap: float | None = None) -> boo
     this row starts in lower case or its first word did not fit up there. In a list without page numbers (``gap``,
     see ``entry_gap``) the two must also stand closer than its entries do, or the title above end in mid-phrase."""
     last, first = prev["spans"][-1], row["spans"][0]
-    if last.get("leader") or _ENDS_IN_PAGES.search(prev["text"]) or _ENDS_IN_ECO.search(prev["text"]):
+    if _entry_ends(prev):
         return False
     text = row["text"].strip()
     if _ENDS_IN_ECO.fullmatch(text):
         return True
-    if gap is not None and (_NUMBERED_ENTRY.match(text) or not (
-            text.lstrip("([“\"")[:1].islower() or _MID_PHRASE.search(prev["text"])
-            or row["bbox"][1] - prev["bbox"][3] < gap - 0.15 * first["size"])):
+    if gap is not None and _apart_in_list(prev, row, text, gap):
         return False
     if (last["font"], round(last["size"], 1)) != (first["font"], round(first["size"], 1)):
         return False
@@ -314,12 +398,30 @@ def goes_on(prev: dict, row: dict, edge: float, gap: float | None = None) -> boo
     return prev["bbox"][2] + (len(text.split()[0]) if text else 0) * 0.5 * first["size"] > edge + 1
 
 
+def _entry_ends(prev: dict) -> bool:
+    """The row ends its entry: with its dots, its page number or its opening code."""
+    return bool(prev["spans"][-1].get("leader") or _ENDS_IN_PAGES.search(prev["text"])
+                or _ENDS_IN_ECO.search(prev["text"]))
+
+
+def _apart_in_list(prev: dict, row: dict, text: str, gap: float) -> bool:
+    """In a list without page numbers, ``row`` (``text``) opens an entry of its own below ``prev``."""
+    return bool(_NUMBERED_ENTRY.match(text) or not (
+        text.lstrip("([“\"")[:1].islower() or _MID_PHRASE.search(prev["text"])
+        or row["bbox"][1] - prev["bbox"][3] < gap - 0.15 * row["spans"][0]["size"]))
+
+
 def is_prose(rows: list[dict], edge: float, gap: float | None = None) -> bool:
     """A paragraph on a page of contents (an editorial beside it): nearly all its lines run to the edge."""
     if len(rows) < 3 or any("leader" in s for r in rows for s in r["spans"]):
         return False
-    if len(rows) <= SHORT_TEXT and any(_ENDS_IN_PAGES.search(a["text"]) and b["text"].strip()[:1].isupper()
-                                       for a, b in zip(rows, rows[1:])):
-        return False  # two entries of two lines: "… Championship 2022", "Zilberstein – Lakdawala, …"
+    if _two_entries_of_two_lines(rows):
+        return False  # "… Championship 2022", "Zilberstein – Lakdawala, …"
     return sum(goes_on(a, b, edge, gap) for a, b in zip(rows, rows[1:])) >= 0.6 * (len(rows) - 1)
+
+
+def _two_entries_of_two_lines(rows: list[dict]) -> bool:
+    """A short text whose row after a page number starts in capitals: entries that each take two lines."""
+    return len(rows) <= SHORT_TEXT and any(_ENDS_IN_PAGES.search(a["text"]) and b["text"].strip()[:1].isupper()
+                                           for a, b in zip(rows, rows[1:]))
 

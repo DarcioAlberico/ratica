@@ -62,37 +62,52 @@ def unicode_font(data: bytes) -> bytes:
     turned into a Unicode one for U+0020-00FF. A font that has a Unicode cmap already comes back as it is."""
     b = bytearray(data)
     try:
-        count = struct.unpack(">H", b[4:6])[0]
-        tables = {bytes(b[12 + 16 * i:16 + 16 * i]): struct.unpack(">I", b[20 + 16 * i:24 + 16 * i])[0]
-                  for i in range(count)}
-        cmap = tables[b"cmap"]
-        records = struct.unpack(">H", b[cmap + 2:cmap + 4])[0]
-        found = [struct.unpack(">HHI", b[cmap + 4 + 8 * i:cmap + 12 + 8 * i]) for i in range(records)]
+        cmap, found = _cmap_records(b)
     except (KeyError, struct.error):
         return data
     if any(pid == 3 and eid == 1 for pid, eid, _ in found):
         return data
     for i, (pid, eid, offset) in enumerate(found):
         start = cmap + offset
-        if pid != 3 or eid != 0 or struct.unpack(">H", b[start:start + 2])[0] != 4:
-            continue
-        segments = struct.unpack(">H", b[start + 6:start + 8])[0] // 2
-        ends, starts = start + 14, start + 16 + 2 * segments
-        deltas, ranges = starts + 2 * segments, starts + 4 * segments
-        bounds = [(struct.unpack(">H", b[starts + 2 * k:starts + 2 * k + 2])[0],
-                   struct.unpack(">H", b[ends + 2 * k:ends + 2 * k + 2])[0]) for k in range(segments)]
-        if not all(0xF000 <= first and last <= 0xF0FF for first, last in bounds if first != 0xFFFF):
-            continue  # not only symbol codes: moving them could break the order of the segments
-        for k, (first, last) in enumerate(bounds):
-            if first == 0xFFFF:
-                continue
-            struct.pack_into(">H", b, starts + 2 * k, first - 0xF000)
-            struct.pack_into(">H", b, ends + 2 * k, last - 0xF000)
-            if struct.unpack(">H", b[ranges + 2 * k:ranges + 2 * k + 2])[0] == 0:  # glyph = code + delta
-                delta = struct.unpack(">H", b[deltas + 2 * k:deltas + 2 * k + 2])[0]
-                struct.pack_into(">H", b, deltas + 2 * k, (delta + 0xF000) & 0xFFFF)
-        struct.pack_into(">H", b, cmap + 4 + 8 * i + 2, 1)  # now a Unicode BMP cmap
+        if _is_symbol_format4(b, pid, eid, start) and _move_symbol_codes(b, start):
+            struct.pack_into(">H", b, cmap + 4 + 8 * i + 2, 1)  # now a Unicode BMP cmap
     return bytes(b)
+
+
+def _cmap_records(b: bytearray) -> tuple[int, list[tuple[int, int, int]]]:
+    """Where the font ``b`` has its cmap table, and the (platform, encoding, offset) of each of its subtables."""
+    count = struct.unpack(">H", b[4:6])[0]
+    tables = {bytes(b[12 + 16 * i:16 + 16 * i]): struct.unpack(">I", b[20 + 16 * i:24 + 16 * i])[0]
+              for i in range(count)}
+    cmap = tables[b"cmap"]
+    records = struct.unpack(">H", b[cmap + 2:cmap + 4])[0]
+    return cmap, [struct.unpack(">HHI", b[cmap + 4 + 8 * i:cmap + 12 + 8 * i]) for i in range(records)]
+
+
+def _is_symbol_format4(b: bytearray, pid: int, eid: int, start: int) -> bool:
+    """Whether the subtable at ``start`` is a symbol one (platform 3, encoding 0) of format 4."""
+    return pid == 3 and eid == 0 and struct.unpack(">H", b[start:start + 2])[0] == 4
+
+
+def _move_symbol_codes(b: bytearray, start: int) -> bool:
+    """The segments of the format 4 subtable at ``start`` moved (in place) from U+F020-F0FF to U+0020-00FF; False,
+    and nothing moved, when they hold other codes too."""
+    segments = struct.unpack(">H", b[start + 6:start + 8])[0] // 2
+    ends, starts = start + 14, start + 16 + 2 * segments
+    deltas, ranges = starts + 2 * segments, starts + 4 * segments
+    bounds = [(struct.unpack(">H", b[starts + 2 * k:starts + 2 * k + 2])[0],
+               struct.unpack(">H", b[ends + 2 * k:ends + 2 * k + 2])[0]) for k in range(segments)]
+    if not all(0xF000 <= first and last <= 0xF0FF for first, last in bounds if first != 0xFFFF):
+        return False  # not only symbol codes: moving them could break the order of the segments
+    for k, (first, last) in enumerate(bounds):
+        if first == 0xFFFF:
+            continue
+        struct.pack_into(">H", b, starts + 2 * k, first - 0xF000)
+        struct.pack_into(">H", b, ends + 2 * k, last - 0xF000)
+        if struct.unpack(">H", b[ranges + 2 * k:ranges + 2 * k + 2])[0] == 0:  # glyph = code + delta
+            delta = struct.unpack(">H", b[deltas + 2 * k:deltas + 2 * k + 2])[0]
+            struct.pack_into(">H", b, deltas + 2 * k, (delta + 0xF000) & 0xFFFF)
+    return True
 
 
 class BoardFont:
@@ -190,16 +205,7 @@ def rows(placement: str, coordinates: bool = True, frame: str = "double") -> lis
     lines = [] if edge is None else [edge.top[0] + edge.top[1] * 8 + edge.top[2]]
     for i, rank_text in enumerate(placement.split("/")):
         rank = 8 - i
-        squares: list[str | None] = []
-        for c in rank_text:
-            squares += [None] * int(c) if c.isdigit() else [c]
-        line = ""
-        for file, piece in enumerate(squares):
-            dark = (file + rank) % 2 == 1  # a1 is dark
-            if piece is None:
-                line += DARK if dark else LIGHT
-            else:
-                line += PIECE_CHARS[piece].upper() if dark else PIECE_CHARS[piece]
+        line = _rank_squares(rank_text, rank)
         if edge is not None:
             line = (chr(edge.ranks + rank - 1) if coordinates else edge.sides[0]) + line + edge.sides[1]
         lines.append(line)
@@ -207,3 +213,18 @@ def rows(placement: str, coordinates: bool = True, frame: str = "double") -> lis
         bottom = "".join(chr(edge.files + f) for f in range(8)) if coordinates else edge.bottom[1] * 8
         lines.append(edge.bottom[0] + bottom + edge.bottom[2])
     return lines
+
+
+def _rank_squares(rank_text: str, rank: int) -> str:
+    """The squares of the rank ``rank`` (1 to 8), ``rank_text`` its field of a FEN placement."""
+    squares: list[str | None] = []
+    for c in rank_text:
+        squares += [None] * int(c) if c.isdigit() else [c]
+    line = ""
+    for file, piece in enumerate(squares):
+        dark = (file + rank) % 2 == 1  # a1 is dark
+        if piece is None:
+            line += DARK if dark else LIGHT
+        else:
+            line += PIECE_CHARS[piece].upper() if dark else PIECE_CHARS[piece]
+    return line
