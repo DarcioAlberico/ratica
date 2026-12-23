@@ -32,7 +32,9 @@ _NUMBER = (r"(?<![\d.,/])\d{1,3}(?!\d)"
            r"(?:\s*\.\s*(?:\.\.\.|…)|\.\s\.\s\.|\.\.\.|…|\.\.(?![.\d])|\s(?:\.\.\.|…)|\.(?![.\d])|\.(?=0[-–]0))")
 _SIGN = (r"\+/=|=/\+|\+/-|-/\+|[+][-–−—](?![-–−—+])|[-–−—][+]|[!?]{1,2}"
          r"|[±∓⩱⩲=∞□⨀⊙ʘ⇄⇆⌓△▼⯹⟳↑→⨁○Δ∆]")
-_SUFFIX = r"(?:" + _SIGN + r"|oo(?![A-Za-z])|N(?![A-Za-z0-9]))?"  # glued sign; "N" after a move = novelty
+# A sign glued to the move, then the novelty mark "N", glued or after one space ("9...Ba6!N", "c4! N"); never the
+# knight that opens the next descriptive move ("N-KB3").
+_SUFFIX = r"(?:" + _SIGN + r"|oo(?![A-Za-z]))?(?: ?N(?![A-Za-z0-9\-–—]))?"
 _CHECK = r"(?:\+(?=[-–−—]\+)|[+#†‡](?![-–−—/]))?"  # "Qe1+-+" is check then -+; "Rxe4+-" is not check
 _CAPTURE = "[x:×]"
 # OCR of old books spaces the capture out ("L : c3", "d : e5"): a space, never a line break, on either side,
@@ -53,8 +55,17 @@ _MOVE = (r"(?:[" + _LEADS + r"]?[a-h][1-8] ?[-–—x:×] ?[a-h](?:[18]" + _PROM
 # out captures ("R x R ch", "RPx P"); such a move is kept as it was read, so it comes out as it went in.
 _FILE = r"(?:[KQ](?:Kt|[RBN])?|Kt|[RBN])"
 _MAN = r"(?:[KQ]?(?:Kt|[RBN])P?|[KQP])"  # "P", "Kt", "KR", "QKt", "RP", "KRP"
+# The long form of old English books: "K to Kt 6", "R to Q sq, ch", "Kt — Q 4", "B. to K. B. square", "Kt takes P".
+# Men and files may be spaced or dotted ("K B", "K. B."); the rank is a digit, an ordinal or "sq"/"square".
+_LONG_FILE = r"(?:[KQ]\.?\s?(?:Kt|[RBN])\.?|Kt\.?|[KQRBN]\.?)"
+_LONG_MAN = r"(?:" + _LONG_FILE + r"(?:\s?P\.?)?|P\.?)"
+_LONG_RANK = (r"(?:\s?[1-8](?:st|nd|rd|th)?|\s(?:first|second|third|fourth|fifth|sixth|seventh|eighth"
+              r"|sq\b\.?|square))")
+_LONG = (_LONG_MAN + r"(?:(?:\sto\s|\s?[—–]\s?|\s-\s)" + _LONG_FILE + _LONG_RANK
+         + r"|(?:\stakes\s|\s?[—–]\s?|\s-\s)" + _LONG_MAN + r"(?![A-Za-z0-9]))"
+         r"(?:,?\s?(?:dis\.?\s|dbl\.?\s)?ch\b\.?)?")
 _DESCRIPTIVE = (
-    r"(?<![A-Za-z0-9])(?:"
+    r"(?<![A-Za-z0-9])(?:" + _LONG + r"|"
     + _MAN + r"(?:/" + _FILE + r"?[1-8])?"
     r"(?:(?:-|\.|l| )?" + _FILE + r"[1-8]|\s?x\s?" + _MAN + r"(?:/?" + _FILE + r"?[1-8])?)"
     r"|[RDTBCAP](?:[1-8](?:[TCBA][RD]?|[RD])|(?:[TCBA]?[RD])?x[RDTBCAP](?:[TCBA]?[RD])?)"
@@ -196,6 +207,7 @@ PIECE_LETTERS = {
 WHITE_FIGURINES, BLACK_FIGURINES = "♔♕♖♗♘", "♚♛♜♝♞"
 NOTATION_STYLES = ("original", "letters", "figurine")
 _PROMOTED = re.compile(r"[18](?:=|\(|/)?(.)")
+_CASTLING = re.compile(r"[\d\s.…]*[Oo0][-–][Oo0]")  # after its number or dots
 
 
 def localise(text: str, style: str, source: str = "en", target: str = "en") -> str:
@@ -224,8 +236,8 @@ def _localise_move(text: str, start: int, end: int, table: dict[str, str], out: 
     """The piece that opens the move ``start:end`` of ``text``, or a pawn's promotion, written from ``table``
     into ``out`` (the characters of ``text``)."""
     first = next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
-    if first is None:
-        return
+    if first is None or _CASTLING.match(text, start, end):
+        return  # castling: its letters are no piece, and a novelty after it ("0-0N") stays an "N"
     if text[first] in table:
         out[first] = table[text[first]]
     elif "a" <= text[first] <= "h":  # a pawn: its promotion piece
