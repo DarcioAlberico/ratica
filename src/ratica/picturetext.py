@@ -71,25 +71,35 @@ def _read(exe, png: Path, lang: str) -> list[Line] | None:
                          creationflags=textocr.NO_WINDOW)
     if run.returncode != 0:
         return None
-    tsv = run.stdout.decode("utf-8", "replace")
+    lines = _tsv_lines(run.stdout.decode("utf-8", "replace"))
+    return [_line(key, words) for key, words in sorted(lines.items())]
+
+
+def _tsv_lines(tsv: str) -> dict[tuple, list[dict]]:
+    """The words of Tesseract's TSV, line by line: (block, paragraph, line) -> its words."""
     lines: dict[tuple, list[dict]] = {}
     for w in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
         if w.get("level") == "5" and (w.get("text") or "").strip():
             key = (int(w["block_num"]), int(w["par_num"]), int(w["line_num"]))
             lines.setdefault(key, []).append(w)
-    out = []
-    for key, words in sorted(lines.items()):
-        x0 = min(int(w["left"]) for w in words)
-        y0 = min(int(w["top"]) for w in words)
-        x1 = max(int(w["left"]) + int(w["width"]) for w in words)
-        y1 = max(int(w["top"]) + int(w["height"]) for w in words)
-        confs = [float(w["conf"]) for w in words]
-        conf = sum(confs) / len(confs) if min(confs) >= MIN_WORD_CONF else 0.0
-        texts = [w["text"].strip() for w in words]
-        # A number in a big title font reads as a letter ("Family l"): "l" is no word on its own.
-        texts = [("1" if t == "l" and len(texts) > 1 else t) for t in texts]
-        out.append(Line(texts, (x0, y0, x1, y1), conf, key[:2]))
-    return out
+    return lines
+
+
+def _line(key: tuple, words: list[dict]) -> Line:
+    confs = [float(w["conf"]) for w in words]
+    conf = sum(confs) / len(confs) if min(confs) >= MIN_WORD_CONF else 0.0
+    texts = [w["text"].strip() for w in words]
+    # A number in a big title font reads as a letter ("Family l"): "l" is no word on its own.
+    texts = [("1" if t == "l" and len(texts) > 1 else t) for t in texts]
+    return Line(texts, _words_box(words), conf, key[:2])
+
+
+def _words_box(words: list[dict]) -> tuple[int, int, int, int]:
+    x0 = min(int(w["left"]) for w in words)
+    y0 = min(int(w["top"]) for w in words)
+    x1 = max(int(w["left"]) + int(w["width"]) for w in words)
+    y1 = max(int(w["top"]) + int(w["height"]) for w in words)
+    return x0, y0, x1, y1
 
 
 def _is_text(line: Line) -> bool:
@@ -119,25 +129,36 @@ def _plain(rgb: np.ndarray, box, pad: int):
 
 def _ink_box(rgb: np.ndarray, box, bg) -> tuple[int, int, int, int]:
     """``box`` grown over the ink of its letters that Tesseract's box cut off, on every side."""
-    h, w = rgb.shape[:2]
-    x0, y0, x1, y1 = box
-    reach = max(2, round(SLACK * (y1 - y0)))
-
-    def inky(y_lo, y_hi, x_lo, x_hi):
-        return bool((np.abs(rgb[y_lo:y_hi, x_lo:x_hi].astype(int) - bg).max(axis=2) > TOLERANCE).any())
-
+    reach = max(2, round(SLACK * (box[3] - box[1])))
     # Only as far as the ink runs on without a break: a rule or a drawing close by stays out.
     for _ in range(2):  # a letter cut at the side may also run past the top or foot
-        start = (x0, y0, x1, y1)
-        while x0 > 0 and start[0] - x0 < reach and inky(y0, y1, x0 - 1, x0):
-            x0 -= 1
-        while x1 < w and x1 - start[2] < reach and inky(y0, y1, x1, x1 + 1):
-            x1 += 1
-        while y0 > 0 and start[1] - y0 < reach and inky(y0 - 1, y0, x0, x1):
-            y0 -= 1
-        while y1 < h and y1 - start[3] < reach and inky(y1, y1 + 1, x0, x1):
-            y1 += 1
+        start = tuple(box)
+        box = _grown_across(rgb, bg, start, start, reach)
+        box = _grown_tall(rgb, bg, box, start, reach)
+    return box
+
+
+def _grown_across(rgb: np.ndarray, bg, box, start, reach: int) -> tuple[int, int, int, int]:
+    """``box`` grown left and right over ink, ``reach`` pixels past ``start`` at most."""
+    w = rgb.shape[1]
+    x0, y0, x1, y1 = box
+    while x0 > 0 and start[0] - x0 < reach and _inky(rgb, bg, y0, y1, x0 - 1, x0):
+        x0 -= 1
+    while x1 < w and x1 - start[2] < reach and _inky(rgb, bg, y0, y1, x1, x1 + 1):
+        x1 += 1
     return x0, y0, x1, y1
+
+
+def _grown_tall(rgb: np.ndarray, bg, box, start, reach: int) -> tuple[int, int, int, int]:
+    """``box`` grown up and down over ink, ``reach`` pixels past ``start`` at most: across the picture turned on
+    its side."""
+    y0, x0, y1, x1 = _grown_across(rgb.swapaxes(0, 1), bg, (box[1], box[0], box[3], box[2]),
+                                   (start[1], start[0], start[3], start[2]), reach)
+    return x0, y0, x1, y1
+
+
+def _inky(rgb: np.ndarray, bg, y_lo: int, y_hi: int, x_lo: int, x_hi: int) -> bool:
+    return bool((np.abs(rgb[y_lo:y_hi, x_lo:x_hi].astype(int) - bg).max(axis=2) > TOLERANCE).any())
 
 
 def _clean_pad(rgb: np.ndarray, box, bg, most: int) -> int | None:
@@ -182,57 +203,110 @@ def _colour(rgb: np.ndarray, box, bg) -> int:
 def _paragraphs(lines: list[Line], rgb: np.ndarray, clip: pymupdf.Rect, page_no: int,
                 serif: bool, bold: bool) -> list[tuple[str, Part]]:
     """The text and part of each paragraph whose every line is text on a plain background."""
-    scale = 72 / DPI
     groups: dict[tuple, list[Line]] = {}
     for line in lines:
         groups.setdefault(line.key, []).append(line)
     parts = []
-    width = rgb.shape[1]
     for group in groups.values():
-        group = [l for l in group if " ".join(l.words).strip()]
-        if not group or not all(_is_text(l) for l in group):
-            continue
-        heights = [l.box[3] - l.box[1] for l in group]
-        pad = max(3, round(RING * max(heights)))
-        backgrounds = [_plain(rgb, l.box, pad) for l in group]
-        if any(bg is None for bg in backgrounds):
-            continue
-        bg = np.median(np.array(backgrounds), axis=0)
-        inked = [_ink_box(rgb, l.box, bg) for l in group]
-        pads = [_clean_pad(rgb, box, bg, pad) for box in inked]
-        if any(p is None for p in pads):
-            continue
-        group = [Line(l.words, box, l.conf, l.key) for l, box in zip(group, inked)]
-        colour = _colour(rgb, group[0].box, bg)
-        # The ink box runs from the top of the tallest letter to the foot of the lowest: about 0.7 of the size
-        # without descenders, 0.92 with.
-        sizes, ascents = [], []
-        for l in group:
-            text = " ".join(l.words)
-            deep = any(c in "gjpqy,;" for c in text)
-            h = (l.box[3] - l.box[1]) * scale
-            size = h / (0.92 if deep else 0.70)
-            sizes.append(size)
-            ascents.append(h - (0.22 * size if deep else 0))
-        size = round(float(np.median(sizes)), 2)
-        boxes = [(clip.x0 + l.box[0] * scale, clip.y0 + l.box[1] * scale,
-                  clip.x0 + l.box[2] * scale, clip.y0 + l.box[3] * scale) for l in group]
-        rect = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-        # The part's line boxes are the patches: each line with the margin of plain background around it.
-        boxes = [(b[0] - q * scale, b[1] - q * scale, b[2] + q * scale, b[3] + q * scale) for b, q in zip(boxes, pads)]
-        spans = [_free(rgb, l.box, bg) for l in group]
-        room_px = (max(s[0] for s in spans), min(s[1] for s in spans))
-        middle = (rect[0] + rect[2]) / 2 - clip.x0
-        centred = abs(middle / scale - width / 2) < 0.03 * width and (rect[0] - clip.x0) / scale > 0.15 * width
-        room = (clip.x0 + room_px[0] * scale, rect[1], clip.x0 + room_px[1] * scale, rect[3])
-        r, g, b = (int(round(v)) for v in bg)
-        part = Part(page=page_no, rect=tuple(round(v, 2) for v in rect), size=size, serif=serif, bold=bold,
-                    color=colour, chars=sum(len("".join(l.words)) for l in group), lines=len(group),
-                    ascent=round(ascents[0], 2), justified=False, centred=centred,
-                    boxes=[tuple(round(v, 2) for v in b) for b in boxes],
-                    fill=(r << 16) | (g << 8) | b, room=tuple(round(v, 2) for v in room))
-        parts.append((" ".join(" ".join(l.words) for l in group), part))
+        found = _paragraph(group, rgb, clip, page_no, serif, bold)
+        if found:
+            parts.append(found)
     return parts
+
+
+def _paragraph(group: list[Line], rgb: np.ndarray, clip: pymupdf.Rect, page_no: int,
+               serif: bool, bold: bool) -> tuple[str, Part] | None:
+    group = [l for l in group if " ".join(l.words).strip()]
+    if not group or not all(_is_text(l) for l in group):
+        return None
+    cleared = _cleared(group, rgb)
+    if cleared is None:
+        return None
+    return _part(*cleared, rgb, clip, page_no, serif, bold)
+
+
+def _cleared(group: list[Line], rgb: np.ndarray) -> tuple[list[Line], np.ndarray, list[int]] | None:
+    """The lines with their boxes grown over their ink, the background colour and the margin of plain background
+    around each line; None when a line has no such background, or no clean margin."""
+    heights = [l.box[3] - l.box[1] for l in group]
+    pad = max(3, round(RING * max(heights)))
+    bg = _background(rgb, group, pad)
+    if bg is None:
+        return None
+    inked = [_ink_box(rgb, l.box, bg) for l in group]
+    pads = [_clean_pad(rgb, box, bg, pad) for box in inked]
+    if any(p is None for p in pads):
+        return None
+    return [Line(l.words, box, l.conf, l.key) for l, box in zip(group, inked)], bg, pads
+
+
+def _background(rgb: np.ndarray, group: list[Line], pad: int):
+    """The plain colour around the lines (``_plain``); None if a line has none."""
+    backgrounds = [_plain(rgb, l.box, pad) for l in group]
+    if any(bg is None for bg in backgrounds):
+        return None
+    return np.median(np.array(backgrounds), axis=0)
+
+
+def _part(group: list[Line], bg, pads: list[int], rgb: np.ndarray, clip: pymupdf.Rect, page_no: int,
+          serif: bool, bold: bool) -> tuple[str, Part]:
+    """The paragraph's text, and its part on the page (the picture's ``clip``)."""
+    scale = 72 / DPI
+    colour = _colour(rgb, group[0].box, bg)
+    size, ascent = _size(group, scale)
+    boxes = [(clip.x0 + l.box[0] * scale, clip.y0 + l.box[1] * scale,
+              clip.x0 + l.box[2] * scale, clip.y0 + l.box[3] * scale) for l in group]
+    rect = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    room = _room(rgb, group, bg, rect, clip, scale)
+    part = Part(page=page_no, rect=_rounded(rect), size=size, serif=serif, bold=bold,
+                color=colour, chars=sum(len("".join(l.words)) for l in group), lines=len(group),
+                ascent=round(ascent, 2), justified=False, centred=_centred(rect, clip, scale, rgb.shape[1]),
+                boxes=[_rounded(b) for b in _patches(boxes, pads, scale)],
+                fill=_packed(bg), room=_rounded(room))
+    return " ".join(" ".join(l.words) for l in group), part
+
+
+def _size(group: list[Line], scale: float) -> tuple[float, float]:
+    """The size of the letters, and the ascent of the first line, in points."""
+    # The ink box runs from the top of the tallest letter to the foot of the lowest: about 0.7 of the size
+    # without descenders, 0.92 with.
+    sizes, ascents = [], []
+    for l in group:
+        text = " ".join(l.words)
+        deep = any(c in "gjpqy,;" for c in text)
+        h = (l.box[3] - l.box[1]) * scale
+        size = h / (0.92 if deep else 0.70)
+        sizes.append(size)
+        ascents.append(h - (0.22 * size if deep else 0))
+    return round(float(np.median(sizes)), 2), ascents[0]
+
+
+def _patches(boxes: list[tuple], pads: list[int], scale: float) -> list[tuple]:
+    # The part's line boxes are the patches: each line with the margin of plain background around it.
+    return [(b[0] - q * scale, b[1] - q * scale, b[2] + q * scale, b[3] + q * scale) for b, q in zip(boxes, pads)]
+
+
+def _room(rgb: np.ndarray, group: list[Line], bg, rect: tuple, clip: pymupdf.Rect, scale: float) -> tuple:
+    """How far the lines may grow left and right over the plain background, on the page."""
+    spans = [_free(rgb, l.box, bg) for l in group]
+    room_px = (max(s[0] for s in spans), min(s[1] for s in spans))
+    return clip.x0 + room_px[0] * scale, rect[1], clip.x0 + room_px[1] * scale, rect[3]
+
+
+def _centred(rect: tuple, clip: pymupdf.Rect, scale: float, width: int) -> bool:
+    """Whether the paragraph stands in the middle of the picture, ``width`` pixels wide."""
+    middle = (rect[0] + rect[2]) / 2 - clip.x0
+    return abs(middle / scale - width / 2) < 0.03 * width and (rect[0] - clip.x0) / scale > 0.15 * width
+
+
+def _rounded(values) -> tuple:
+    return tuple(round(v, 2) for v in values)
+
+
+def _packed(bg) -> int:
+    """The background colour as 0xRRGGBB."""
+    r, g, b = (int(round(v)) for v in bg)
+    return (r << 16) | (g << 8) | b
 
 
 def _typed(page) -> list[pymupdf.Rect]:
@@ -260,8 +334,7 @@ def _cache(key: str) -> Path:
 def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = None) -> list[Block]:
     """``blocks`` with the text read inside the pictures of ``doc`` (pages in ``skip_pages`` aside) in reading
     order among them. Just ``blocks`` when Tesseract is missing."""
-    candidates = [(pno, rect) for pno, page in enumerate(doc, start=1) if pno not in skip_pages
-                  for rect in _candidates(page)]
+    candidates = _all_candidates(doc, skip_pages)
     if not candidates:
         return list(blocks)
     exe = textocr.find_tesseract()
@@ -269,44 +342,86 @@ def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = 
     if not installed:
         return list(blocks)
     if source is None:
-        sample = " ".join(b.text for b in blocks if b.translatable)[:SAMPLE]
-        from .detect import detect_language
-        source = detect_language(sample) or "en"
+        source = _book_language(blocks)
+    lang = _reading_language(source, installed)
+    serif, bold = _heading_style(blocks)
+
+    # PyMuPDF is not thread-safe: the pictures are rendered one at a time, Tesseract reads them in parallel.
+    mupdf = threading.Lock()
+    read = _PictureReader(doc, exe, lang, serif, bold, mupdf)
+
+    with ThreadPoolExecutor(4) as pool:
+        found = [found for parts in pool.map(read, candidates) for found in parts]
+    return _placed(doc, blocks, found)
+
+
+def _all_candidates(doc, skip_pages) -> list[tuple[int, pymupdf.Rect]]:
+    return [(pno, rect) for pno, page in enumerate(doc, start=1) if pno not in skip_pages
+            for rect in _candidates(page)]
+
+
+def _book_language(blocks: list[Block]) -> str:
+    sample = " ".join(b.text for b in blocks if b.translatable)[:SAMPLE]
+    from .detect import detect_language
+    return detect_language(sample) or "en"
+
+
+def _reading_language(source: str, installed: set[str]) -> str:
+    """Tesseract's language for the book's: English, or the first one installed, when it has not that one."""
     lang = textocr.TESSERACT_LANGS.get(source, "eng")
-    lang = lang if lang in installed else "eng" if "eng" in installed else sorted(installed)[0]
+    return lang if lang in installed else "eng" if "eng" in installed else sorted(installed)[0]
+
+
+def _heading_style(blocks: list[Block]) -> tuple[bool, bool]:
+    """Serif and bold, for the letters in the pictures."""
     # The weight of letters in a picture is hard to tell from their pixels: titles are set like the book's
     # headings, bold and serif when it has none.
     heads = [p for b in blocks if b.kind == "heading" for p in b.parts]
     serif = sum(p.serif for p in heads) * 2 >= len(heads) if heads else True
     bold = sum(p.bold for p in heads) * 2 >= len(heads) if heads else True
+    return serif, bold
 
-    # PyMuPDF is not thread-safe: the pictures are rendered one at a time, Tesseract reads them in parallel.
-    mupdf = threading.Lock()
 
-    def read(item):
+@dataclass
+class _PictureReader:
+    """Reads one picture, (page number, rect), into its paragraphs; called on several threads at once."""
+    doc: object
+    exe: object
+    lang: str
+    serif: bool
+    bold: bool
+    mupdf: threading.Lock  # held while PyMuPDF renders
+
+    def __call__(self, item) -> list[tuple[str, Part]]:
         pno, rect = item
-        with mupdf:
-            pix = doc[pno - 1].get_pixmap(dpi=DPI, clip=rect, colorspace=pymupdf.csRGB, alpha=False)
+        with self.mupdf:
+            pix = self.doc[pno - 1].get_pixmap(dpi=DPI, clip=rect, colorspace=pymupdf.csRGB, alpha=False)
             samples, png_bytes = pix.samples, pix.tobytes("png")
         rgb = np.frombuffer(samples, np.uint8).reshape(pix.height, pix.width, 3)
-        key = hashlib.sha1(samples + f"|{lang}|{VERSION}|{DPI}".encode()).hexdigest()[:20]
-        cached = _cache(key)
+        key = hashlib.sha1(samples + f"|{self.lang}|{VERSION}|{DPI}".encode()).hexdigest()[:20]
+        lines = self._lines(_cache(key), png_bytes)
+        if lines is None:  # not read: read it again the next time, rather than keep it as a picture of no text
+            return []
+        return _paragraphs(lines, rgb, rect, pno, self.serif, self.bold)
+
+    def _lines(self, cached: Path, png_bytes: bytes) -> list[Line] | None:
+        """The lines Tesseract reads in the picture, kept in ``cached``; None when it failed."""
         if cached.exists():
-            lines = [Line(l["words"], tuple(l["box"]), l["conf"], tuple(l["key"]))
-                     for l in json.loads(cached.read_text(encoding="utf-8"))]
-        else:
-            with tempfile.TemporaryDirectory() as tmp:
-                png = Path(tmp) / "picture.png"
-                png.write_bytes(png_bytes)
-                lines = _read(exe, png, lang)
-            if lines is None:  # not read: read it again the next time, rather than keep it as a picture of no text
-                return []
+            return [Line(l["words"], tuple(l["box"]), l["conf"], tuple(l["key"]))
+                    for l in json.loads(cached.read_text(encoding="utf-8"))]
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "picture.png"
+            png.write_bytes(png_bytes)
+            lines = _read(self.exe, png, self.lang)
+        if lines is not None:
             cached.parent.mkdir(parents=True, exist_ok=True)
             cached.write_text(json.dumps([l.__dict__ for l in lines]), encoding="utf-8")
-        return _paragraphs(lines, rgb, rect, pno, serif, bold)
+        return lines
 
-    with ThreadPoolExecutor(4) as pool:
-        found = [found for parts in pool.map(read, candidates) for found in parts]
+
+def _placed(doc, blocks: list[Block], found: list[tuple[str, Part]]) -> list[Block]:
+    """``blocks`` with a block for each paragraph found, unless it is the page's own text printed over the
+    picture."""
     out = list(blocks)
     typed: dict[int, list[pymupdf.Rect]] = {}
     for k, (text, part) in enumerate(sorted(found, key=lambda t: (t[1].page, t[1].rect[1], t[1].rect[0]))):
@@ -315,8 +430,11 @@ def find(doc, blocks: list[Block], skip_pages=frozenset(), source: str | None = 
         if _over_typed(part, typed[part.page]):
             continue
         block = Block(id=f"t{part.page:05d}i{k}", kind="picture", text=text, page=part.page, parts=[part])
-        # After the picture's own place: the page's blocks above it, the rest after.
-        at = next((i for i, b in enumerate(out) if b.page > part.page or (
-            b.page == part.page and b.parts and b.parts[0].rect[1] > part.rect[1])), len(out))
-        out.insert(at, block)
+        out.insert(_place_of(out, part), block)
     return out
+
+
+def _place_of(out: list[Block], part: Part) -> int:
+    # After the picture's own place: the page's blocks above it, the rest after.
+    return next((i for i, b in enumerate(out) if b.page > part.page or (
+        b.page == part.page and b.parts and b.parts[0].rect[1] > part.rect[1])), len(out))

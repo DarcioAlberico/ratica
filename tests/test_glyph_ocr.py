@@ -213,6 +213,22 @@ def test_a_word_read_unsurely_is_left_as_tesseract_read_it():
     gray, hocr, layer = _page([("17.2d4", ["1", "7", ".", "♗", "d", "4"])])
     fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, Unsure())
     assert _words_in(fixed) == ["17.2d4"] and changed == 0
+    gray, hocr, layer = _page([("17.", ["1", "7", "."]), ("Wd4", ["♗", "d", "4"])])  # a move split in two words
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, Unsure())
+    assert _words_in(fixed) == ["17.", "Wd4"] and changed == 0
+
+
+def test_a_word_the_text_layer_cannot_spell_is_left_in_it():
+    gray, hocr, layer = _page([("17.2d4", ["1", "7", ".", "♗", "d", "4"])])
+    with pymupdf.open("pdf", layer) as doc:
+        xref = doc[0].get_contents()[0]
+        doc.update_stream(xref, doc.xref_stream(xref).replace(b"Td\n", b"Td\n[ <D800> ] TJ\n"))  # half a character
+        layer = doc.tobytes()
+    fixed, changed = glyph_ocr.fix_figurines(layer, hocr, gray, FakeGlyphs())
+    with pymupdf.open("pdf", fixed) as doc:
+        stream = b"".join(doc.xref_stream(x) for x in doc[0].get_contents())
+    assert b"[ <D800> ] TJ" in stream and "17.♗d4 ".encode("utf-16-be").hex().upper().encode() in stream
+    assert changed == 1
 
 
 def test_a_letter_whose_case_the_network_cannot_see_counts_both_cases():
@@ -254,6 +270,7 @@ def _sure(word: str, unsure: dict | None = None) -> list[tuple[str, float]]:
     ("12.e3+", _sure("12.e3⩲", {"⩲": 0.5}), None),  # an unsure sign
     ("e4-pawn", _sure("e4-pawn"), None),  # a word after the move, not signs
     ("12.e3⩲;", _sure("12.e3⩲;"), None),  # nothing to change
+    ("12.e3+", [*_sure("12.e"), ("3⩲", 1.0)], None),  # the move ends inside a glyph read as two characters
 ])
 def test_the_signs_after_a_move_come_from_its_glyphs(text, reads, expected):
     assert glyph_ocr._signed(text, reads) == expected
@@ -360,6 +377,7 @@ def test_an_empty_square_is_the_box_sign_but_a_shadowed_one_is_not():
     assert glyph_ocr._shape(_square(), 2, 24) == "□"
     assert glyph_ocr._shape(_square(edges=(2, 5, 2, 5)), 2, 24) == ""  # the box set before a paragraph
     assert glyph_ocr._shape(_ring(20, 20, dot=False), 2, 24) == ""  # an O
+    assert glyph_ocr._shape(np.full((20, 20), 255, np.uint8), 2, 24) == ""  # no ink at all
 
 
 @pytest.mark.parametrize("reading, text, expected", [

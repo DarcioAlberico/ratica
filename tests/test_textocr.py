@@ -1,3 +1,4 @@
+import numpy as np
 import pymupdf
 import pytest
 
@@ -180,6 +181,25 @@ def test_a_framed_box_of_prose_is_not_a_board(tmp_path):
     assert textocr.board_regions(_framed_board_page(tmp_path, prose_box=True)) == []
 
 
+def _beside_a_board(marks, square=10):
+    """The ink beside one side of a board of ``square``-wide squares: the frame's line, then ``marks`` (first and
+    last column) two rows deep."""
+    strip = np.zeros((8, 8 * square), bool)
+    strip[0] = True
+    for a, b in marks:
+        strip[2:4, a:b] = True
+    return strip
+
+
+def test_coordinates_are_small_marks_one_to_a_file():
+    files = [(10 * k + 4, 10 * k + 7) for k in range(8)]
+    assert textocr._coordinate_margin(_beside_a_board(files), 10) == 5  # the frame, a blank row, the marks, 2 more
+    assert textocr._coordinate_margin(_beside_a_board(files[:5]), 10) == 1  # too few files: only the frame
+    assert textocr._coordinate_margin(_beside_a_board([*files, (12, 22)]), 10) == 1  # a word longer than a square
+    specks = [(19, 21), (39, 41), (59, 61)]  # off the files' middles
+    assert textocr._coordinate_margin(_beside_a_board(files + specks[:2]), 10) == 5
+    assert textocr._coordinate_margin(_beside_a_board(files + specks), 10) == 1
+
 def test_a_paragraph_goes_on_over_the_page_in_a_scan_though_ocr_sized_it_otherwise():
     def block(page, text, size):
         return Block(id=f"p{page}", kind="paragraph", text=text, page=page,
@@ -353,3 +373,47 @@ def test_a_scanned_cover_keeps_the_original_layout_of_a_digital_book(tmp_path):
     book = extract(_scanned_book(tmp_path, 1, digital=30, name="c.pdf"))
     assert book.scanned_pages == {1} and any(b.translatable for b in book.blocks)
     assert not book.scanned
+
+
+def test_a_tesseract_without_language_data_reads_nothing(tmp_path, home, monkeypatch):
+    monkeypatch.setattr(textocr, "installed_languages", lambda exe: set())
+    assert textocr.searchable(_scanned_book(tmp_path), exe="tesseract") is None
+
+
+def test_reading_the_pages_stops_when_asked(tmp_path, home, monkeypatch):
+    monkeypatch.setattr(textocr, "installed_languages", lambda exe: {"eng"})
+    monkeypatch.setattr(glyph_ocr, "load", lambda: None)
+    assert textocr.searchable(_scanned_book(tmp_path, 2), "en", should_stop=lambda: True, exe="tesseract") is None
+    assert not (home / "ocr").exists()
+
+
+def test_a_scan_that_carries_an_old_reading_gets_the_new_one(tmp_path, home, monkeypatch):
+    _tesseract_with("eng")
+    monkeypatch.setattr(glyph_ocr, "load", lambda: None)
+    doc = pymupdf.open(_scanned_book(tmp_path))
+    doc.embfile_add(scanned.RATICA_DIAGRAMS, b'{"lingua": "spa", "lidas": []}')
+    doc.save(tmp_path / "old.pdf")
+    copy = pymupdf.open(textocr.searchable(tmp_path / "old.pdf", "en"))
+    assert copy.embfile_names() == [scanned.RATICA_DIAGRAMS]
+    assert textocr.reading(copy)["lingua"] == "eng" and textocr.reading(copy)["lidas"] == [0]
+
+
+def test_tesseract_is_looked_for_as_named_then_on_the_path_then_where_its_installer_puts_it(tmp_path, monkeypatch):
+    named, installed = tmp_path / "mine.exe", tmp_path / "Programs" / "Tesseract-OCR" / "tesseract.exe"
+    installed.parent.mkdir(parents=True)
+    named.write_bytes(b""), installed.write_bytes(b"")
+    for name in ("RATICA_TESSERACT", "TESSERACT_CMD", "ProgramFiles", "ProgramFiles(x86)"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(textocr.shutil, "which", lambda name: None)
+    assert textocr.find_tesseract() == installed
+    monkeypatch.setattr(textocr.shutil, "which", lambda name: str(tmp_path / "on-path" / "tesseract"))
+    assert textocr.find_tesseract() == tmp_path / "on-path" / "tesseract"
+    monkeypatch.setenv("TESSERACT_CMD", str(tmp_path / "missing.exe"))  # not there: not taken
+    assert textocr.find_tesseract() == tmp_path / "on-path" / "tesseract"
+    monkeypatch.setenv("TESSERACT_CMD", str(named))
+    assert textocr.find_tesseract() == named
+    monkeypatch.setattr(textocr.shutil, "which", lambda name: None)
+    monkeypatch.delenv("TESSERACT_CMD")
+    installed.unlink()
+    assert textocr.find_tesseract() is None

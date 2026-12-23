@@ -219,15 +219,25 @@ def _inner_lines(box: np.ndarray, framed_rows: bool, framed_cols: bool) -> tuple
     line of a double frame. The frame is drawn alike all round, so it must show on two sides at least: on one alone, it
     is a thick line a JPEG has smudged. Where a JPEG has run the two lines together into one band, that side is cut as
     deep as the opposite one, if its band is as wide."""
-    sides = [_inner_line(box) if framed_rows else (0, 0), _inner_line(box[::-1]) if framed_rows else (0, 0),
-             _inner_line(box.T) if framed_cols else (0, 0), _inner_line(box.T[::-1]) if framed_cols else (0, 0)]
+    sides = _framed_sides(box, framed_rows, framed_cols)
     if sum(cut > 0 for _, cut in sides) < 2:
         return 0, 0, 0, 0
     cuts = [cut for _, cut in sides]
+    _cut_bands(sides, cuts)
+    return cuts[0], cuts[1], cuts[2], cuts[3]
+
+
+def _framed_sides(box: np.ndarray, framed_rows: bool, framed_cols: bool) -> list[tuple[int, int]]:
+    """``_inner_line`` from the top, bottom, left and right of ``box``; (0, 0) on the sides with no frame."""
+    return [_inner_line(box) if framed_rows else (0, 0), _inner_line(box[::-1]) if framed_rows else (0, 0),
+            _inner_line(box.T) if framed_cols else (0, 0), _inner_line(box.T[::-1]) if framed_cols else (0, 0)]
+
+
+def _cut_bands(sides: list[tuple[int, int]], cuts: list[int]) -> None:
+    """A side with no inner line but a band as wide as the opposite side's cut is cut as deep."""
     for i, j in ((0, 1), (1, 0), (2, 3), (3, 2)):
         if cuts[i] and not cuts[j] and sides[j][0] >= cuts[i]:
             cuts[j] = cuts[i]
-    return cuts[0], cuts[1], cuts[2], cuts[3]
 
 
 def _frame(gray: np.ndarray) -> tuple[int, int, int, int]:
@@ -403,10 +413,15 @@ def _placement(squares: list[str]) -> str:
 
 def plausible(squares: list[str]) -> bool:
     every = "".join(squares)
-    white, black = sum(c.isupper() for c in every), sum(c.islower() for c in every)
     back = "".join(squares[:8] + squares[56:])
+    return _plausible_counts(every) and "P" not in back and "p" not in back
+
+
+def _plausible_counts(every: str) -> bool:
+    """At most one king, eight pawns and sixteen men a side."""
+    white, black = sum(c.isupper() for c in every), sum(c.islower() for c in every)
     return (every.count("K") <= 1 and every.count("k") <= 1 and every.count("P") <= 8 and every.count("p") <= 8
-            and white <= 16 and black <= 16 and "P" not in back and "p" not in back)
+            and white <= 16 and black <= 16)
 
 
 PAWN_GAP = 1.0  # ranks: white's pawns standing this far above black's say the board is seen from black's side

@@ -1,4 +1,5 @@
 """Titles drawn as pictures: read with Tesseract, translated, and written back over the picture in place."""
+import numpy as np
 import pymupdf
 import pytest
 
@@ -194,3 +195,27 @@ def test_pictures_are_rendered_one_at_a_time_while_tesseract_reads_in_parallel(t
     picturetext.find(doc, [], source="en")
     assert most["pdf"] == 1
     assert most["ocr"] > 1
+
+
+def test_without_tesseract_the_blocks_are_as_they_were(tmp_path, monkeypatch):
+    monkeypatch.setattr(textocr, "find_tesseract", lambda: None)
+    blocks = [Block("b1", "paragraph", BODY, 1)]
+    assert picturetext.find(pymupdf.open(_book(tmp_path)), blocks) == blocks
+
+
+def _one_line_title(at_edge=False, rule=False):
+    """A picture's pixels with one line of words, drawn as a block of ink, and the line as Tesseract boxed it."""
+    rgb = np.full((200, 400, 3), 255, np.uint8)
+    x0 = 0 if at_edge else 50
+    rgb[62:98, x0 + 2:348] = 0
+    if rule:
+        rgb[101, 40:360] = 0  # a rule just under the words
+    return rgb, picturetext.Line(["Bishop", "against", "Knight"], (x0, 60, 350, 100), 90.0, (1, 1))
+
+
+@pytest.mark.parametrize("at_edge, rule, written", [(False, False, True), (True, False, False), (False, True, False)])
+def test_words_are_written_over_only_with_a_clean_plain_margin_around_them(at_edge, rule, written):
+    """Words touching the picture's edge may go on beyond it; a rule just under them would be covered."""
+    rgb, line = _one_line_title(at_edge, rule)
+    found = picturetext._paragraphs([line], rgb, pymupdf.Rect(0, 0, 96, 48), 1, True, True)
+    assert [text for text, _ in found] == (["Bishop against Knight"] if written else [])

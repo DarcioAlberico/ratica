@@ -294,20 +294,37 @@ def _shape(picture: np.ndarray, top: int, height: int) -> str:
     if not len(rows):
         return ""
     tall, wide = rows[-1] + 1 - rows[0], picture.shape[1]
-    first, bottom = top + rows[0], top + rows[-1] + 1
     if tall <= DOT * height and len(rows) == tall:  # one stroke: "=" and ":" are two
-        if bottom >= 0.6 * height and 0.5 <= wide / tall <= 2:
-            return "."
-        if wide >= 1.5 * tall and 0.25 * height <= (first + bottom) / 2 <= 0.75 * height:
-            return "-"
-    strokes = _runs(ink.any(axis=1))
-    if len(strokes) == 2 and wide >= 1.5 * tall and all(ink[a:b].mean() >= BAR for a, b in strokes):
+        stroke = _stroke(tall, wide, top + rows[0], top + rows[-1] + 1, height)
+        if stroke:
+            return stroke
+    return _drawn_sign(ink, rows, tall, wide, height)
+
+
+def _stroke(tall: int, wide: int, first: int, bottom: int, height: int) -> str:
+    """"." or "-" for a glyph of one stroke, from its size and where it lies in its word (rows ``first`` to
+    ``bottom``), else ""."""
+    if bottom >= 0.6 * height and 0.5 <= wide / tall <= 2:
+        return "."
+    if wide >= 1.5 * tall and 0.25 * height <= (first + bottom) / 2 <= 0.75 * height:
+        return "-"
+    return ""
+
+
+def _drawn_sign(ink: np.ndarray, rows: np.ndarray, tall: int, wide: int, height: int) -> str:
+    """"=", "□", "[" or "]" from the glyph's ink (``rows``, its inked rows), else ""."""
+    if _two_bars(ink, tall, wide):
         return "="  # two bars, one over the other, wider than tall: ":" is taller than wide, "⇄" not solid
     if tall >= 0.3 * height and 0.8 <= wide / tall <= 1.25 and _boxed(ink[rows[0]:rows[-1] + 1]):
         return "□"
     if tall >= 0.6 * height and wide <= 0.4 * tall:
         return _bracket(ink[rows[0]:rows[-1] + 1])
     return ""
+
+
+def _two_bars(ink: np.ndarray, tall: int, wide: int) -> bool:
+    strokes = _runs(ink.any(axis=1))
+    return len(strokes) == 2 and wide >= 1.5 * tall and all(ink[a:b].mean() >= BAR for a, b in strokes)
 
 
 def _bracket(ink: np.ndarray) -> str:
@@ -452,15 +469,18 @@ def _notation_reading(chars: list[str], text: str) -> str:
     itself, which keeps the case Tesseract gave it (it saw the line: "cxd4", "Cxd4") or is small before a rank."""
     m = MOVE_WORD.match(text)
     piece = len(m.group(1) or "") if m else 0
-    out = []
-    for i, c in enumerate(chars):
-        if c.lower() in "cx":
-            if i != piece or i + 1 < len(chars) and chars[i + 1].isdigit():
-                c = c.lower()
-            elif len(chars) == len(text) and text[i].lower() == c.lower():
-                c = text[i]
-        out.append(c)
-    return "".join(out)
+    return "".join(_cx_case(chars, i, piece, text) if c.lower() in "cx" else c for i, c in enumerate(chars))
+
+
+def _cx_case(chars: list[str], i: int, piece: int, text: str) -> str:
+    """The "c" or "x" glyph ``chars[i]`` written small, unless it is the piece (at ``piece``) and no rank
+    follows it: then as Tesseract wrote it, when the two readings are as long."""
+    c = chars[i]
+    if i != piece or i + 1 < len(chars) and chars[i + 1].isdigit():
+        return c.lower()
+    if len(chars) == len(text) and text[i].lower() == c.lower():
+        return text[i]
+    return c
 
 
 def _corrected(text: str, at: int, figurine: str) -> str:
@@ -506,42 +526,75 @@ def _signed(text: str, reads: list[tuple[str, float]]) -> str | None:
     theirs = list(MOVE_END.finditer(text))
     if not mine or not theirs or _end_key(mine[-1].group()) != _end_key(theirs[-1].group()):
         return None
+    k = _glyphs_spelling(reads, mine[-1].end())
+    if k is None:
+        return None
+    signs, k = _sure_signs(reads, k)
+    end = theirs[-1].end()
+    if not _signs_wanted(signs, text[end:]):
+        return None
+    closing = _closing(reads[k:], text[end:])
+    if closing is None:
+        return None
+    new = text[:end] + signs + closing
+    return new if new != text else None
+
+
+def _glyphs_spelling(reads: list[tuple[str, float]], end: int) -> int | None:
+    """How many of the glyphs read spell the first ``end`` characters; None if they end inside a glyph."""
     k, at = 0, 0
-    while at < mine[-1].end():
+    while at < end:
         at += len(reads[k][0])
         k += 1
-    if at != mine[-1].end():  # the move ends inside a glyph read as two characters
+    if at != end:  # the move ends inside a glyph read as two characters
         return None
+    return k
+
+
+def _sure_signs(reads: list[tuple[str, float]], k: int) -> tuple[str, int]:
+    """The signs that may follow a move, read surely from glyph ``k`` on, and the glyph after them."""
     signs = ""
     while k < len(reads) and reads[k][1] >= WORD_SURE and all(c in AFTER_MOVE for c in reads[k][0]):
         signs += reads[k][0]
         k += 1
-    rest, end = reads[k:], theirs[-1].end()
-    garbled = any(c not in AFTER_MOVE + CLOSING for c in text[end:])
-    if not (any(c in RARE_SIGNS for c in signs) or signs and garbled):
-        return None
+    return signs, k
+
+
+def _signs_wanted(signs: str, after: str) -> bool:
+    """Whether the signs the glyphs show after the move replace what Tesseract wrote there (``after``): they hold
+    a sign Tesseract has no glyph for, or Tesseract wrote what cannot follow a move."""
+    garbled = any(c not in AFTER_MOVE + CLOSING for c in after)
+    return any(c in RARE_SIGNS for c in signs) or bool(signs) and garbled
+
+
+def _closing(rest: list[tuple[str, float]], after: str) -> str | None:
+    """The closing punctuation after the signs: the glyphs' (``rest``) when the network is sure of it, else as
+    much of Tesseract's (``after``, what it wrote after the move) as there are glyphs; None if it has less."""
     if all(p >= WORD_SURE and all(c in CLOSING for c in ch) for ch, p in rest):
-        closing = "".join(ch for ch, _ in rest)
-    else:
-        closing = re.search(f"[{re.escape(CLOSING)}]*$", text[end:]).group()
-        if len(closing) < len(rest):
-            return None
-        closing = closing[len(closing) - len(rest):]
-    new = text[:end] + signs + closing
-    return new if new != text else None
+        return "".join(ch for ch, _ in rest)
+    closing = re.search(f"[{re.escape(CLOSING)}]*$", after).group()
+    if len(closing) < len(rest):
+        return None
+    return closing[len(closing) - len(rest):]
 
 
 def _number(row: list[tuple[str, float, float]]) -> list[tuple[str, float]]:
     """A word's glyphs read (character, how surely, how surely a zero or an O), the round glyphs of the move
     number it opens read as zeros ("1O." -> "10."), as surely as they are either: a number has no letters."""
-    chars = [c for c, *_ in row]
+    first, end, number = _move_number([c for c, *_ in row])
+    return [("0", zero) if number and first < j < end and c in ROUND else (c, p)
+            for j, (c, p, zero) in enumerate(row)]
+
+
+def _move_number(chars: list[str]) -> tuple[int, int, bool]:
+    """Where the digits that open the word lie (round glyphs taken for digits after the first), from ``first``
+    to ``end``, and whether a full stop after them makes them a move's number."""
     first = 1 if chars[:1] in (["("], ["["]) else 0
     end = first + 1 if first < len(chars) and chars[first] in "123456789" else first
     while first < end < len(chars) and (chars[end].isdigit() or chars[end] in ROUND):
         end += 1
     number = first < end < len(chars) and chars[end] == "."
-    return [("0", zero) if number and first < j < end and c in ROUND else (c, p)
-            for j, (c, p, zero) in enumerate(row)]
+    return first, end, number
 
 
 def _read_words(model: GlyphClassifier, words: list[list[tuple[np.ndarray, str, int, int]]]
@@ -554,45 +607,85 @@ def _read_words(model: GlyphClassifier, words: list[list[tuple[np.ndarray, str, 
     flat = [g for glyphs in words for g, *_ in glyphs]
     if not flat:
         return [[] for _ in words]
+    reads, unsure, stacked = _first_reads(model, flat, words)
+    if stacked:  # "=" over "∞", "∞" over "="
+        _read_stacked(model, stacked, reads)
+    if unsure:
+        _read_split(model, unsure, reads)
+    return _flattened(reads)
+
+
+def _first_reads(model: GlyphClassifier, flat: list[np.ndarray], words: list[list[tuple[np.ndarray, str, int, int]]]
+                 ) -> tuple[list, list, list]:
+    """Each word's glyphs read whole (a list of one read per glyph); and the unsure glyphs to look at again, those
+    that are two glyphs (word, glyph, the parts) and those drawn with "=" (word, glyph, the other sign, "=" on
+    top)."""
     p = model.probabilities(flat)
     (chars, sure), zero = model.best(p), model.share(p, ROUND)
     reads, unsure, stacked, k = [], [], [], 0
     for n, glyphs in enumerate(words):
         row = []
         for picture, shape, _, _ in glyphs:
-            char, q = SAME.get(chars[k], chars[k]), float(sure[k])
-            if shape and char not in COMMAS:
-                char, q = shape, 1.0
-            elif char in ROUND and _ringed(picture):
-                char, q = ZUGZWANG, 1.0
-            row.append((char, q, float(zero[k])))
+            row.append(_glyph_read(picture, shape, chars[k], sure[k], zero[k]))
             k += 1
         row = _number(row)
-        for j, ((_, q), (picture, _, top, height)) in enumerate(zip(row, glyphs)):
-            if q >= WORD_SURE:
-                continue
-            if parts := _split(picture):
-                unsure.append((n, j, [(part, top + at, height) for part, at in parts]))
-            elif stack := _with_bars(picture):
-                stacked.append((n, j, *stack))
+        _second_looks(n, row, glyphs, unsure, stacked)
         reads.append([[read] for read in row])
-    if stacked:  # "=" over "∞", "∞" over "="
-        for (n, j, _, on_top), char, q in zip(stacked, *model.read([other for _, _, other, _ in stacked])):
-            sign = STACKS.get(("=", char) if on_top else (char, "="))
-            if sign and q >= WORD_SURE:
-                reads[n][j] = [(sign, float(q))]
-    if unsure:
-        chars, sure = model.read([part for *_, parts in unsure for part, _, _ in parts])
-        k = 0
-        for n, j, parts in unsure:
-            got = []
-            for part, top, height in parts:
-                char, q = SAME.get(chars[k], chars[k]), float(sure[k])
-                k += 1
-                shape = _shape(part, top, height)
-                got.append((shape, 1.0) if shape and char not in COMMAS else (char, q))
-            if min(q for _, q in got) >= WORD_SURE:
-                reads[n][j] = got
+    return reads, unsure, stacked
+
+
+def _glyph_read(picture: np.ndarray, shape: str, char: str, sure: float, zero: float) -> tuple[str, float, float]:
+    """A glyph as the network read it (character, how surely, how surely a zero or an O), or as its shape or its
+    ring shows it."""
+    char, q = SAME.get(char, char), float(sure)
+    if shape and char not in COMMAS:
+        char, q = shape, 1.0
+    elif char in ROUND and _ringed(picture):
+        char, q = ZUGZWANG, 1.0
+    return char, q, float(zero)
+
+
+def _second_looks(n: int, row: list[tuple[str, float]], glyphs: list[tuple[np.ndarray, str, int, int]],
+                  unsure: list, stacked: list) -> None:
+    """The glyphs of word ``n`` read unsurely that are two glyphs go into ``unsure``, those drawn with "=" into
+    ``stacked``."""
+    for j, ((_, q), (picture, _, top, height)) in enumerate(zip(row, glyphs)):
+        if q >= WORD_SURE:
+            continue
+        if parts := _split(picture):
+            unsure.append((n, j, [(part, top + at, height) for part, at in parts]))
+        elif stack := _with_bars(picture):
+            stacked.append((n, j, *stack))
+
+
+def _read_stacked(model: GlyphClassifier, stacked: list, reads: list) -> None:
+    for (n, j, _, on_top), char, q in zip(stacked, *model.read([other for _, _, other, _ in stacked])):
+        sign = STACKS.get(("=", char) if on_top else (char, "="))
+        if sign and q >= WORD_SURE:
+            reads[n][j] = [(sign, float(q))]
+
+
+def _read_split(model: GlyphClassifier, unsure: list, reads: list) -> None:
+    """Each glyph that is two glyphs read as those two, when the network is sure of both."""
+    chars, sure = model.read([part for *_, parts in unsure for part, _, _ in parts])
+    k = 0
+    for n, j, parts in unsure:
+        got = []
+        for part, top, height in parts:
+            got.append(_part_read(part, top, height, chars[k], sure[k]))
+            k += 1
+        if min(q for _, q in got) >= WORD_SURE:
+            reads[n][j] = got
+
+
+def _part_read(part: np.ndarray, top: int, height: int, char: str, sure: float) -> tuple[str, float]:
+    char, q = SAME.get(char, char), float(sure)
+    shape = _shape(part, top, height)
+    return (shape, 1.0) if shape and char not in COMMAS else (char, q)
+
+
+def _flattened(reads: list) -> list[list[tuple[str, float]]]:
+    """Each word's reads, a glyph read as two as two reads."""
     return [[read for glyph in row for read in glyph] for row in reads]
 
 
@@ -618,21 +711,36 @@ def _joined_moves(words: list[Word], texts: dict[int, str], gray: np.ndarray, mo
     its number, and one move: two moves read together ("30.♔g3 f5") stay apart."""
     pending, count, out = {i: (box, text) for i, box, text in _split_moves(words, texts)}, {}, {}
     for depth in CUTS:
-        todo = []
-        for i, (box, _) in pending.items():
-            glyphs = _word_glyphs(gray, box, depth)
-            if glyphs and len(glyphs) != count.get(i):
-                count[i] = len(glyphs)
-                todo.append((i, glyphs))
+        todo = _cut_anew(gray, {i: box for i, (box, _) in pending.items()}, depth, count)
         for (i, _), read in zip(todo, _read_words(model, [glyphs for _, glyphs in todo])):
             if min(p for _, p in read) < WORD_SURE:
                 continue
-            text = pending.pop(i)[1]
-            reading = _marks_kept(_notation_reading([c for c, _ in read], text), text)
-            if (NUMBERED_PIECE.match(reading) and len(MOVE_END.findall(reading)) == 1
-                    and notation.is_notation_only(reading)):
+            reading = _one_move(read, pending.pop(i)[1])
+            if reading:
                 out[i], out[i + 1] = reading, ""
     return out
+
+
+def _cut_anew(gray: np.ndarray, boxes: dict[int, tuple[int, int, int, int]], depth: int | None,
+              count: dict[int, int]) -> list[tuple[int, list[tuple[np.ndarray, str, int, int]]]]:
+    """The words in ``boxes`` (index of a word -> its box) cut ``depth`` deep that this cut gives other glyphs
+    than the last (``count``: how many glyphs each had): (index, glyphs)."""
+    todo = []
+    for i, box in boxes.items():
+        glyphs = _word_glyphs(gray, box, depth)
+        if glyphs and len(glyphs) != count.get(i):
+            count[i] = len(glyphs)
+            todo.append((i, glyphs))
+    return todo
+
+
+def _one_move(read: list[tuple[str, float]], text: str) -> str | None:
+    """What the glyphs of a split move (``text``, Tesseract's two words together) spell, if it is one move whose
+    piece is a figurine right after its number."""
+    reading = _marks_kept(_notation_reading([c for c, _ in read], text), text)
+    if NUMBERED_PIECE.match(reading) and len(MOVE_END.findall(reading)) == 1 and notation.is_notation_only(reading):
+        return reading
+    return None
 
 
 def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassifier) -> tuple[bytes, int]:
@@ -640,8 +748,20 @@ def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassif
     the words come from its hOCR (``hocr``, their boxes in pixels of ``gray``, the page it read) and its PDF in
     the same order. Returns the page and how many words changed."""
     words = _hocr_words(hocr)
+    new_text = _figurines_seen(words, gray, model)  # index of the hOCR word -> its corrected text
+    tries, whole = _read_anew(words, new_text, gray, model)
+    _put_signs(words, new_text, tries, whole)
+    new_text.update(_joined_moves(words, new_text, gray, model))
+    if not new_text:
+        return layer, 0
+    return _patched(layer, words, new_text)
+
+
+def _figurines_seen(words: list[Word], gray: np.ndarray, model: GlyphClassifier) -> dict[int, str]:
+    """The move words whose piece the network surely sees as a figurine Tesseract did not write: index of the
+    word -> its corrected text."""
     found = [(i, glyph) for i, w in enumerate(words) if (glyph := _piece_glyph(gray, w.box, w.text))]
-    new_text = {}  # index of the hOCR word -> its corrected text
+    new_text = {}
     if found:
         probs = model.probabilities([g for _, (g, _) in found])
         for (i, (_, at)), p in zip(found, probs):
@@ -649,56 +769,75 @@ def fix_figurines(layer: bytes, hocr: str, gray: np.ndarray, model: GlyphClassif
             char, text = model.classes[best], words[i].text
             if char in FIGURINES and p[best] >= SURE and text[at] != char:
                 new_text[i] = _corrected(text, at, char)
-    pending = {i: w for i, w in enumerate(words) if _worth_reading(new_text.get(i, w.text), w.sure)}
+    return new_text
+
+
+def _read_anew(words: list[Word], new_text: dict[int, str], gray: np.ndarray, model: GlyphClassifier
+               ) -> tuple[dict[int, list], set[int]]:
+    """The words worth reading again, read glyph by glyph: those whose glyphs spell notation surely go into
+    ``new_text``. Returns each word's readings, and which words were spelled anew."""
+    pending = {i: w.box for i, w in enumerate(words) if _worth_reading(new_text.get(i, w.text), w.sure)}
     count, tries, whole = {}, {}, set()  # glyphs of a word as last cut; its readings; words spelled anew
     for depth in CUTS:  # a word whose glyphs are not all read surely is cut less deep and read again
-        todo = []
-        for i, w in pending.items():
-            glyphs = _word_glyphs(gray, w.box, depth)
-            if glyphs and len(glyphs) != count.get(i):
-                count[i] = len(glyphs)
-                todo.append((i, glyphs))
+        todo = _cut_anew(gray, pending, depth, count)
         for (i, _), read in zip(todo, _read_words(model, [glyphs for _, glyphs in todo])):
             tries.setdefault(i, []).append(read)
             if min(p for _, p in read) >= WORD_SURE:
                 del pending[i]
-                current = new_text.get(i, words[i].text)
-                reading = _marks_kept(_notation_reading([c for c, _ in read], current), current)
-                if reading != current and notation.is_notation_only(reading):
+                reading = _spelled_anew(read, new_text.get(i, words[i].text))
+                if reading is not None:
                     new_text[i] = reading
                     whole.add(i)
+    return tries, whole
+
+
+def _spelled_anew(read: list[tuple[str, float]], current: str) -> str | None:
+    """The notation the glyphs read spell, if it is not the word's ``current`` text."""
+    reading = _marks_kept(_notation_reading([c for c, _ in read], current), current)
+    return reading if reading != current and notation.is_notation_only(reading) else None
+
+
+def _put_signs(words: list[Word], new_text: dict[int, str], tries: dict[int, list], whole: set[int]) -> None:
+    """The signs after the move (``_signed``) of each word read again but not spelled anew, from its first
+    reading that changes them."""
     for i, reads in tries.items():
         if i not in whole:
             signed = next(filter(None, (_signed(new_text.get(i, words[i].text), read) for read in reads)), None)
             if signed:
                 new_text[i] = signed
-    new_text.update(_joined_moves(words, new_text, gray, model))
-    if not new_text:
-        return layer, 0
-    next_word, changed = 0, 0
 
-    def patch(match):
-        """The PDF holds the hOCR's words in the same order (one may be missing): walk both together."""
-        nonlocal next_word, changed
+
+class _Patch:
+    """The PDF holds the hOCR's words in the same order (one may be missing): walk both together, writing each
+    corrected word in place of Tesseract's."""
+
+    def __init__(self, words: list[Word], new_text: dict[int, str]):
+        self.words, self.new_text = words, new_text
+        self.next_word, self.changed = 0, 0
+
+    def __call__(self, match: re.Match) -> bytes:
         try:
             word = bytes.fromhex(match.group(1).decode()).decode("utf-16-be")
         except ValueError:
             return match.group(0)
         stripped = word.strip()
-        for i in range(next_word, min(next_word + 3, len(words))):
-            if words[i].text == stripped:
-                next_word = i + 1
-                if i in new_text:
-                    changed += 1
-                    new = new_text[i] + word[len(word.rstrip()):]
+        for i in range(self.next_word, min(self.next_word + 3, len(self.words))):
+            if self.words[i].text == stripped:
+                self.next_word = i + 1
+                if i in self.new_text:
+                    self.changed += 1
+                    new = self.new_text[i] + word[len(word.rstrip()):]
                     return b"[ <" + new.encode("utf-16-be").hex().upper().encode() + b"> ] TJ"
                 break
         return match.group(0)
 
+
+def _patched(layer: bytes, words: list[Word], new_text: dict[int, str]) -> tuple[bytes, int]:
+    patch = _Patch(words, new_text)
     import pymupdf
     with pymupdf.open("pdf", layer) as doc:
         page = doc[0]
         for xref in page.get_contents():
             doc.update_stream(xref, TJ.sub(patch, doc.xref_stream(xref)))
         out = doc.tobytes()
-    return out, changed
+    return out, patch.changed

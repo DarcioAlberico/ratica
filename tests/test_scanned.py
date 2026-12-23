@@ -123,3 +123,9 @@ def test_a_diagram_above_its_column_comes_before_it_and_one_beside_no_text_after
     top, aside = [50.0, 20.0, 150.0, 80.0], [272.0, 600.0, 312.0, 640.0]  # over the left column, between both
     book = extract(_scan(tmp_path, diagrams={"0": [{"bbox": top}, {"bbox": aside}]}))
     assert [b.width if b.kind == "image" else b.text for b in book.blocks] == [100, " ".join(LEFT), " ".join(RIGHT), 40]
+
+
+def test_boxes_in_another_unit_than_points_fall_back_to_ratica_s_detector(tmp_path):
+    pdf = _scan(tmp_path, diagrams=json.dumps({"unidade": "px", "paginas": {"0": []}}))
+    assert scanned.annotated_diagrams(pymupdf.open(pdf)) == {}
+    assert len([b for b in extract(pdf).blocks if b.kind == "image"]) == 1

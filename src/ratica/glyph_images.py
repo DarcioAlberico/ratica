@@ -125,21 +125,32 @@ def _filled(shape: _Shape) -> _Shape:
     """The silhouette: the ink and all it encloses. A figurine drawn in outline and one drawn solid, or with
     thinner lines, then look alike."""
     w, h = shape.w, shape.h
-    inked = [v > INK for v in shape.ink]
+    outside = _outside([v > INK for v in shape.ink], w, h)
+    return _Shape(w, h, [v if outside[i] else 1.0 for i, v in enumerate(shape.ink)])
+
+
+def _outside(inked: list[bool], w: int, h: int) -> list[bool]:
+    """The pixels without ink that are reached from the border without crossing ink."""
     outside = [False] * (w * h)
-    todo = deque(i for i in range(w * h)
-                 if not inked[i] and (i % w in (0, w - 1) or i // w in (0, h - 1)))
+    todo = deque(i for i in range(w * h) if not inked[i] and _on_border(i, w, h))
     for i in todo:
         outside[i] = True
     while todo:
-        i = todo.popleft()
-        x, y = i % w, i // w
-        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-            j = ny * w + nx
-            if 0 <= nx < w and 0 <= ny < h and not outside[j] and not inked[j]:
+        for j in _neighbours(todo.popleft(), w, h):
+            if not outside[j] and not inked[j]:
                 outside[j] = True
                 todo.append(j)
-    return _Shape(w, h, [v if outside[i] else 1.0 for i, v in enumerate(shape.ink)])
+    return outside
+
+
+def _on_border(i: int, w: int, h: int) -> bool:
+    return i % w in (0, w - 1) or i // w in (0, h - 1)
+
+
+def _neighbours(i: int, w: int, h: int) -> list[int]:
+    """The pixels beside pixel ``i``, right, left, below and above."""
+    x, y = i % w, i // w
+    return [ny * w + nx for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)) if 0 <= nx < w and 0 <= ny < h]
 
 
 def _scaled(shape: _Shape, w: int, h: int) -> list[float]:
@@ -194,13 +205,17 @@ def _row_kind(shape: _Shape, y: int) -> str:
     ink = sum(row)
     if ink < BLANK * shape.w:
         return "_"
-    inked = [x for x, v in enumerate(row) if v > INK]
-    if ink >= FULL * shape.w and inked and inked[-1] - inked[0] + 1 >= BAR * shape.w:
+    if _is_bar(row, ink, shape.w):
         return "B"
     middle = range(round(shape.w * (1 - STEM) / 2), round(shape.w * (1 + STEM) / 2))
     if sum(row[x] for x in middle) >= CENTRED * ink:
         return "S"
     return "h"
+
+
+def _is_bar(row: list[float], ink: float, w: int) -> bool:
+    inked = [x for x, v in enumerate(row) if v > INK]
+    return ink >= FULL * w and bool(inked) and inked[-1] - inked[0] + 1 >= BAR * w
 
 
 def _bars(shape: _Shape) -> str | None:
@@ -209,18 +224,32 @@ def _bars(shape: _Shape) -> str | None:
     if shape.w < 5 or shape.h < 5:
         return None
     kinds = [_row_kind(shape, y) for y in range(shape.h)]
+    _mend_crosses(kinds)
+    if any(k == "h" and "B" not in kinds[max(y - 1, 0):y + 2] for y, k in enumerate(kinds)):
+        return None  # ink that is neither bar, stem nor the blur of a bar: another sign ("∞" over "=")
+    parts = _parts(_runs(kinds))
+    return None if parts is None else _BARS.get(tuple(parts))
+
+
+def _mend_crosses(kinds: list[str]) -> None:
     for y, kind in enumerate(kinds):  # a pale bar between two pieces of a stem is the bar of the cross
         above = next((k for k in reversed(kinds[:y]) if k != "h"), "")
         below = next((k for k in kinds[y + 1:] if k != "h"), "")
         if kind == "h" and above == below == "S":
             kinds[y] = "B"
-    if any(k == "h" and "B" not in kinds[max(y - 1, 0):y + 2] for y, k in enumerate(kinds)):
-        return None  # ink that is neither bar, stem nor the blur of a bar: another sign ("∞" over "=")
+
+
+def _runs(kinds: list[str]) -> list[str]:
+    """The kinds of the rows, one per run of rows of the same kind, blank rows left out."""
     rows = []
     for kind in kinds:
         if kind != "h" and (not rows or rows[-1] != kind):  # a blurred row belongs to the bar beside it
             rows.append(kind)
-    rows = [r for r in rows if r != "_"]
+    return [r for r in rows if r != "_"]
+
+
+def _parts(rows: list[str]) -> list[str] | None:
+    """The runs read as crosses ("P") and bars ("B"), top to bottom; None if some run is neither."""
     parts, k = [], 0
     while k < len(rows):
         if rows[k:k + 3] == ["S", "B", "S"]:
@@ -231,7 +260,7 @@ def _bars(shape: _Shape) -> str | None:
             k += 1
         else:
             return None
-    return _BARS.get(tuple(parts))
+    return parts
 
 
 def read_shape(ink: _Shape) -> tuple[str, tuple[float, float]] | None:
@@ -242,15 +271,20 @@ def read_shape(ink: _Shape) -> tuple[str, tuple[float, float]] | None:
         return None
     shape, span = cropped
     sign = _bars(shape)
-    filled = _filled(shape)
-    ranked = sorted(((_likeness(shape, filled, t, text in PIECES), text) for text, t in _templates().items()),
-                    reverse=True)
-    (best, text), (second, _) = ranked[0], ranked[1]
-    matched = text if best >= MATCH and best - second >= MARGIN else None
+    matched = _matched(shape)
     if sign and matched and matched != sign:
         return None
     found = sign or matched
     return (found, span) if found else None
+
+
+def _matched(shape: _Shape) -> str | None:
+    """The character of ``_TEMPLATES`` the shape is most like, if it is a clear match."""
+    filled = _filled(shape)
+    ranked = sorted(((_likeness(shape, filled, t, text in PIECES), text) for text, t in _templates().items()),
+                    reverse=True)
+    (best, text), (second, _) = ranked[0], ranked[1]
+    return text if best >= MATCH and best - second >= MARGIN else None
 
 
 def glyphs_in(content: dict, known: dict | None = None) -> list[Glyph]:
@@ -262,21 +296,36 @@ def glyphs_in(content: dict, known: dict | None = None) -> list[Glyph]:
     found = []
     for b in content["blocks"]:
         rect = pymupdf.Rect(b["bbox"])
-        if b["type"] != 1 or not (MIN_SIDE < rect.width < MAX_WIDTH and MIN_SIDE < rect.height < MAX_HEIGHT):
+        if not _sign_sized(b, rect):
             continue
-        image, mask = b.get("image") or b"", b.get("mask") or b""
-        key = hashlib.md5(image + b"/" + mask).hexdigest()
-        if key not in known:
-            ink = _picture_ink(image, mask)
-            known[key] = read_shape(ink) if ink else None
-        if known[key]:
-            text, (left, right) = known[key]
-            ink = rect
-            a, b_, c, _ = b["transform"][:4]
-            if a > 0 and abs(b_) < 1e-6 and abs(c) < 1e-6:  # drawn upright: the ink is where it is in the picture
-                ink = pymupdf.Rect(rect.x0 + left * rect.width, rect.y0, rect.x0 + right * rect.width, rect.y1)
-            found.append(Glyph(ink, text, rect))
+        reading = _reading(b, known)
+        if reading:
+            text, span = reading
+            found.append(Glyph(_ink_rect(b, rect, span), text, rect))
     return found
+
+
+def _sign_sized(block: dict, rect: pymupdf.Rect) -> bool:
+    """Whether the block is a picture the size of a character in a line."""
+    return block["type"] == 1 and MIN_SIDE < rect.width < MAX_WIDTH and MIN_SIDE < rect.height < MAX_HEIGHT
+
+
+def _reading(block: dict, known: dict) -> tuple[str, tuple[float, float]] | None:
+    """``read_shape`` of the picture, read once for all the pictures with the same image and mask."""
+    image, mask = block.get("image") or b"", block.get("mask") or b""
+    key = hashlib.md5(image + b"/" + mask).hexdigest()
+    if key not in known:
+        ink = _picture_ink(image, mask)
+        known[key] = read_shape(ink) if ink else None
+    return known[key]
+
+
+def _ink_rect(block: dict, rect: pymupdf.Rect, span: tuple[float, float]) -> pymupdf.Rect:
+    left, right = span
+    a, b, c, _ = block["transform"][:4]
+    if a > 0 and abs(b) < 1e-6 and abs(c) < 1e-6:  # drawn upright: the ink is where it is in the picture
+        return pymupdf.Rect(rect.x0 + left * rect.width, rect.y0, rect.x0 + right * rect.width, rect.y1)
+    return rect
 
 
 def _union(a, b) -> tuple:
@@ -296,59 +345,92 @@ def put_in_lines(content: dict, glyphs: list[Glyph]) -> int:
     Returns how many characters were put in."""
     put = 0
     for rect, text, picture in sorted(glyphs, key=lambda g: (g.rect.y0, g.rect.x0)):
-        lines = [(b, line) for b in content["blocks"] if b["type"] == 0 for line in b["lines"]
-                 if line["spans"] and _on_line(line["bbox"], rect)]
-        reach = LINE_GAP * rect.height
-        left = max(((b, line) for b, line in lines
-                    if line["bbox"][2] <= rect.x0 + 0.3 * rect.width and rect.x0 - line["bbox"][2] <= reach),
-                   key=lambda bl: bl[1]["bbox"][2], default=None)
-        right = min(((b, line) for b, line in lines
-                     if line["bbox"][0] >= rect.x1 - 0.3 * rect.width and line["bbox"][0] - rect.x1 <= reach),
-                    key=lambda bl: bl[1]["bbox"][0], default=None)
+        left, right = _beside(_lines_on(content, rect), rect)
         if not left and not right:
             continue
-        like = left[1]["spans"][-1] if left else right[1]["spans"][0]
-        size = like["size"]
-        # The character takes the picture's room, up to the text on either side: no gap that reads as a space
-        # (or a column) where the book has none.
-        x0 = max(picture.x0, left[1]["bbox"][2]) if left else rect.x0
-        x1 = min(picture.x1, right[1]["bbox"][0]) if right else rect.x1
-        x0, x1 = min(x0, rect.x0), max(x1, rect.x1)
-        word = text
-        if left and x0 - left[1]["bbox"][2] > SPACE * size and not left[1]["spans"][-1]["text"].endswith(" "):
-            word = " " + word
-        if right and right[1]["bbox"][0] - x1 > SPACE * size and not right[1]["spans"][0]["text"].startswith(" "):
-            word += " "
-        box = (x0, like["bbox"][1], x1, like["bbox"][3])
-        span = {**like, "text": word, "bbox": box, "origin": (x0, like["origin"][1]), "glyph": True}
-        span.pop("chars", None)
+        span = _glyph_span(text, rect, picture, left, right)
         if left:
-            block, line = left
-            line["spans"].append(span)
-            line["bbox"] = _union(line["bbox"], box)
-            if right and right[1] is not line:
-                other_block, other = right
-                line["spans"] += other["spans"]
-                line["bbox"] = _union(line["bbox"], other["bbox"])
-                first = other_block["lines"][0] is other
-                other_block["lines"].remove(other)
-                if other_block is not block:
-                    if block["lines"][-1] is line and first:
-                        block["lines"] += other_block["lines"]  # the rest of the paragraph the picture split off
-                        other_block["lines"] = []
-                    if not other_block["lines"]:
-                        content["blocks"].remove(other_block)
-                    else:
-                        other_block["bbox"] = _lines_box(other_block["lines"])
-            block["bbox"] = _lines_box(block["lines"])
+            _append(content, left, right, span)
         else:
             block, line = right
             line["spans"].insert(0, span)
-            line["bbox"] = _union(line["bbox"], box)
-            block["bbox"] = _union(block["bbox"], box)
+            line["bbox"] = _union(line["bbox"], span["bbox"])
+            block["bbox"] = _union(block["bbox"], span["bbox"])
         content["blocks"] = [b for b in content["blocks"] if b["type"] != 1 or pymupdf.Rect(b["bbox"]) != picture]
         put += 1
     return put
+
+
+def _lines_on(content: dict, rect: pymupdf.Rect) -> list[tuple[dict, dict]]:
+    """The lines of text, with their blocks, on the line where ``rect`` sits."""
+    return [(b, line) for b in content["blocks"] if b["type"] == 0 for line in b["lines"]
+            if line["spans"] and _on_line(line["bbox"], rect)]
+
+
+def _beside(lines: list[tuple[dict, dict]], rect: pymupdf.Rect) -> tuple:
+    """The (block, line) that ends nearest left of ``rect`` and the one that starts nearest right of it, each
+    within reach; None where there is none."""
+    reach = LINE_GAP * rect.height
+    left = max(((b, line) for b, line in lines
+                if line["bbox"][2] <= rect.x0 + 0.3 * rect.width and rect.x0 - line["bbox"][2] <= reach),
+               key=lambda bl: bl[1]["bbox"][2], default=None)
+    right = min(((b, line) for b, line in lines
+                 if line["bbox"][0] >= rect.x1 - 0.3 * rect.width and line["bbox"][0] - rect.x1 <= reach),
+                key=lambda bl: bl[1]["bbox"][0], default=None)
+    return left, right
+
+
+def _glyph_span(text: str, rect: pymupdf.Rect, picture: pymupdf.Rect, left, right) -> dict:
+    """The span of the character, in the style of the text beside it."""
+    like = left[1]["spans"][-1] if left else right[1]["spans"][0]
+    # The character takes the picture's room, up to the text on either side: no gap that reads as a space
+    # (or a column) where the book has none.
+    x0 = max(picture.x0, left[1]["bbox"][2]) if left else rect.x0
+    x1 = min(picture.x1, right[1]["bbox"][0]) if right else rect.x1
+    x0, x1 = min(x0, rect.x0), max(x1, rect.x1)
+    word = _spaced(text, x0, x1, like["size"], left, right)
+    box = (x0, like["bbox"][1], x1, like["bbox"][3])
+    span = {**like, "text": word, "bbox": box, "origin": (x0, like["origin"][1]), "glyph": True}
+    span.pop("chars", None)
+    return span
+
+
+def _spaced(text: str, x0: float, x1: float, size: float, left, right) -> str:
+    """``text`` with a word space on the side where the line leaves room for one and has none."""
+    word = text
+    if left and x0 - left[1]["bbox"][2] > SPACE * size and not left[1]["spans"][-1]["text"].endswith(" "):
+        word = " " + word
+    if right and right[1]["bbox"][0] - x1 > SPACE * size and not right[1]["spans"][0]["text"].startswith(" "):
+        word += " "
+    return word
+
+
+def _append(content: dict, left: tuple[dict, dict], right, span: dict) -> None:
+    """Put the span at the end of the line on its left, and the line on its right after it."""
+    block, line = left
+    line["spans"].append(span)
+    line["bbox"] = _union(line["bbox"], span["bbox"])
+    if right and right[1] is not line:
+        _join(content, block, line, right)
+    block["bbox"] = _lines_box(block["lines"])
+
+
+def _join(content: dict, block: dict, line: dict, right: tuple[dict, dict]) -> None:
+    """The line on the right of the picture follows ``line``; so does the rest of its block, if the picture
+    split a paragraph in two."""
+    other_block, other = right
+    line["spans"] += other["spans"]
+    line["bbox"] = _union(line["bbox"], other["bbox"])
+    first = other_block["lines"][0] is other
+    other_block["lines"].remove(other)
+    if other_block is not block:
+        if block["lines"][-1] is line and first:
+            block["lines"] += other_block["lines"]  # the rest of the paragraph the picture split off
+            other_block["lines"] = []
+        if not other_block["lines"]:
+            content["blocks"].remove(other_block)
+        else:
+            other_block["bbox"] = _lines_box(other_block["lines"])
 
 
 def _lines_box(lines) -> tuple:
