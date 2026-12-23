@@ -68,6 +68,27 @@ def test_a_board_that_does_not_read_true_keeps_its_picture():
     assert positions.read(page, pymupdf.Rect(50, 130, 200, 270)) is None
 
 
+@pytest.mark.parametrize("rows", [
+    BOARD[:1] + ["LoWm+oOo"] + BOARD[2:],  # two black kings
+    BOARD[:7] + ["RpPr+*K*"],  # a white pawn on the first rank
+])
+def test_a_position_that_cannot_be_is_not_read(rows):
+    _, page = _board_page(rows)
+    assert positions.read(page, pymupdf.Rect(50, 130, 200, 270)) is None
+
+
+def test_squares_that_are_no_grid_are_not_read():
+    _, page = _board_page(["*+" * 32], size=8)  # 64 squares in one row
+    assert positions.read(page, pymupdf.Rect(50, 130, 500, 170)) is None
+    width = pymupdf.get_text_length("x", fontname="cour", fontsize=14)
+    _, page = _board_page(BOARD)
+    page.insert_text((72 + width, 150), "*", fontname="cour", fontsize=14)  # over the dark square b8
+    assert positions.read(page, pymupdf.Rect(50, 130, 200, 270)) is None
+    _, page = _board_page(["t+v+lV T"] + BOARD[1:])  # g8 left out, and b8 set twice: still 64 characters
+    page.insert_text((72 + width, 150), "+", fontname="cour", fontsize=14)
+    assert positions.read(page, pymupdf.Rect(50, 130, 200, 270)) is None
+
+
 def test_the_rows_of_a_position_in_a_diagram_font():
     squares = [r.replace("*", " ") for r in BOARD]
     assert boardfonts.rows(FEN, coordinates=False) == ['!""""""""#', *(f"${r}%" for r in squares), "/(((((((()"]
