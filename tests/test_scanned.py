@@ -117,3 +117,9 @@ def test_a_page_chessvisionoff_read_without_diagrams_gets_none(tmp_path):
 def test_a_damaged_diagram_file_falls_back_to_ratica_s_detector(tmp_path):
     book = extract(_scan(tmp_path, diagrams="{not json"))
     assert len([b for b in book.blocks if b.kind == "image"]) == 1
+
+
+def test_a_diagram_above_its_column_comes_before_it_and_one_beside_no_text_after_the_page(tmp_path):
+    top, aside = [50.0, 20.0, 150.0, 80.0], [272.0, 600.0, 312.0, 640.0]  # over the left column, between both
+    book = extract(_scan(tmp_path, diagrams={"0": [{"bbox": top}, {"bbox": aside}]}))
+    assert [b.width if b.kind == "image" else b.text for b in book.blocks] == [100, " ".join(LEFT), " ".join(RIGHT), 40]

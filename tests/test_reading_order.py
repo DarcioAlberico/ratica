@@ -295,3 +295,40 @@ def test_a_subtitle_set_apart_under_a_title_ending_in_a_colon_is_cut_from_it():
     # right under it, the colon still leads on: "Answer:" over the answer in another style
     close = line("El Gambito Schilling-Kostić.", 245.6, 557.8, "Serif-Italic")
     assert len(_split_styles([*title, close])) == 1
+
+
+def test_pictures_stay_where_they_were_and_a_heading_across_the_columns_parts_two_bands(tmp_path):
+    from conftest import png_bytes
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(pymupdf.Rect(250, 40, 345, 70), stream=png_bytes(95, 30))  # before any text
+    page.insert_textbox(pymupdf.Rect(320, 400, 540, 450), "The right column goes on below.", fontname="tiro",
+                        fontsize=10)
+    page.insert_textbox(pymupdf.Rect(50, 80, 270, 130), LEFT_TOP, fontname="tiro", fontsize=10)
+    page.insert_textbox(pymupdf.Rect(320, 80, 540, 130), RIGHT_END, fontname="tiro", fontsize=10)
+    page.insert_image(pymupdf.Rect(60, 140, 160, 200), stream=png_bytes(100, 60))  # under the left column's text
+    page.insert_textbox(pymupdf.Rect(50, 300, 540, 330), "A Heading Across Both Columns Of The Page",
+                        fontname="tiro", fontsize=14)
+    page.insert_textbox(pymupdf.Rect(50, 400, 270, 450), "The left column goes on below.", fontname="tiro",
+                        fontsize=10)
+    doc.save(tmp_path / "bands.pdf")
+    blocks = extract(tmp_path / "bands.pdf").blocks
+    assert [b.width if b.kind == "image" else b.text for b in blocks] == [
+        95, LEFT_TOP, 100, RIGHT_END, "A Heading Across Both Columns Of The Page", "The left column goes on below.",
+        "The right column goes on below."]
+
+
+def test_a_narrow_column_across_the_middle_of_the_page_keeps_its_order(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    texts = [f"Paragraph {n} of a narrow column that stands in the middle of the page." for n in range(3)]
+    for n, text in enumerate(texts):
+        page.insert_textbox(pymupdf.Rect(150, 100 + 60 * n, 450, 140 + 60 * n), text, fontname="tiro", fontsize=10)
+    doc.save(tmp_path / "narrow.pdf")
+    assert [b.text for b in extract(tmp_path / "narrow.pdf").blocks] == texts
+
+
+def test_a_line_without_text_is_no_row():
+    from ratica.extract import _rows
+    (row,) = _rows([{"text": "", "bbox": (62, 0, 100, 13), "spans": []}, _cell("Opening ", 62, 105)])
+    assert row["text"] == "Opening"
