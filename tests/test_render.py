@@ -156,3 +156,18 @@ def test_copies_of_a_font_are_merged_by_their_contents(tmp_path):
     out = pymupdf.open(tmp_path / "out.pdf")
     assert all(n == 1 for n in font_copies(tmp_path / "out.pdf").values())
     assert "Caixa 59: as brancas jogam e ganham." in out[-1].get_text()
+
+
+def test_the_text_after_a_board_that_fills_the_page_to_its_foot_opens_the_next_page(tmp_path):
+    from ratica import boardfonts
+    courier = tmp_path / "courier.otf"
+    courier.write_bytes(pymupdf.Font("cour").buffer)
+    fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R"
+    blocks = [Block(f"f{i}", "paragraph", f"Line {i} of the game.", 1) for i in range(10)]
+    blocks += [Block("d", "diagram", "", 1, width=318, fen=fen), Block("a", "paragraph", "Black resigned.", 1)]
+    doc = pymupdf.open(write_pdf(Book("x.pdf", "t", blocks), {}, tmp_path / "out.pdf", "en",
+                                 board=boardfonts.load(courier)))
+    assert len(doc) == 2
+    assert "Line 9" in doc[0].get_text() and "Black resigned." not in doc[0].get_text()
+    first = doc[1].get_text("blocks")[0]
+    assert first[4].strip() == "Black resigned." and first[1] < 70  # at the top of the page

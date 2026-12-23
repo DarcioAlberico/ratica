@@ -94,8 +94,18 @@ def _block_html(block, text: str, image_dir: str = "", board=None, unit: str = "
     if _is_picture(block):
         width = min(block.width or CONTENT_WIDTH, CONTENT_WIDTH)
         return f'<p><img src="{image_dir}{_image_name(block)}" width="{width:.0f}" alt=""/></p>'
+    return _text_block_html(block, text)
+
+
+def _centred(block) -> bool:
+    """True when the book centres every line of ``block``."""
+    return bool(block.parts) and all(p.centred for p in block.parts)
+
+
+def _text_block_html(block, text: str) -> str:
+    """A block of text (``text``, its translation) as the element of its kind."""
     t = text_html(text, block.parts[0].lead if block.parts else "")
-    centred = bool(block.parts) and all(p.centred for p in block.parts)  # as the book sets it
+    centred = _centred(block)  # as the book sets it
     if block.kind == "heading":
         n = min(max(block.level, 1), 6)
         return f'<h{n} class="centre">{t}</h{n}>' if centred else f"<h{n}>{t}</h{n}>"
@@ -148,51 +158,64 @@ def _lay_out(runs, lang: str, css: str, archive, path: Path):
     text, page). MuPDF cuts any paragraph at the end of a page, a board's ranks too: so each board is laid out
     on its own, and one that does not fit in what is left of the page starts the next page. Mending the cut
     boards afterwards does not work in a long book: each board moved down moves every page after it."""
-    headings = []
-    area = PAGE + (MARGIN, MARGIN, -MARGIN, -MARGIN)
-    writer = pymupdf.DocumentWriter(str(path))
-    state = {"page": 0, "device": None, "top": area.y0}
-
-    def new_page():
-        if state["device"] is not None:
-            writer.end_page()
-        state["page"] += 1
-        state["device"] = writer.begin_page(PAGE)
-        state["top"] = area.y0
-
-    def record(pos):
-        if pos.heading and pos.open_close & 1 and pos.text:
-            headings.append((pos.heading, " ".join(pos.text.split()), pos.page_num))
-
-    def place(story):
-        if area.y1 - state["top"] < 1:
-            new_page()
-        more, filled = story.place(pymupdf.Rect(area.x0, state["top"], area.x1, area.y1))
-        return more, pymupdf.Rect(filled)
-
-    def draw(story, filled):
-        story.element_positions(record, {"page_num": state["page"]})
-        story.draw(state["device"])
-        if not filled.is_empty:
-            state["top"] = filled.y1
-
-    new_page()
+    pages = _Pages(path)
+    pages.new_page()
     for body, whole in runs:
         story = pymupdf.Story(html=f"<html lang='{lang}'><body>{body}</body></html>", user_css=css,
                               archive=archive)
-        more, filled = place(story)
-        if more and whole and state["top"] > area.y0:  # the board does not fit under the text: next page
+        more, filled = pages.place(story)
+        if more and whole and pages.top > pages.area.y0:  # the board does not fit under the text: next page
             story.reset()
-            new_page()
-            more, filled = place(story)
-        draw(story, filled)
+            pages.new_page()
+            more, filled = pages.place(story)
+        pages.draw(story, filled)
         while more:  # text, or a board taller than a whole page
-            new_page()
-            more, filled = place(story)
-            draw(story, filled)
-    writer.end_page()
-    writer.close()
-    return headings
+            pages.new_page()
+            more, filled = pages.place(story)
+            pages.draw(story, filled)
+    pages.close()
+    return pages.headings
+
+
+class _Pages:
+    """The pages ``_lay_out`` fills: the page being filled, how far down it is filled, and the headings met."""
+
+    def __init__(self, path: Path):
+        self.headings = []
+        self.area = PAGE + (MARGIN, MARGIN, -MARGIN, -MARGIN)
+        self.writer = pymupdf.DocumentWriter(str(path))
+        self.page, self.device, self.top = 0, None, self.area.y0
+
+    def new_page(self):
+        if self.device is not None:
+            self.writer.end_page()
+        self.page += 1
+        self.device = self.writer.begin_page(PAGE)
+        self.top = self.area.y0
+
+    def place(self, story):
+        """Place what is left of ``story`` under what the page holds; return (more to place, the area filled)."""
+        if self.area.y1 - self.top < 1:
+            self.new_page()
+        more, filled = story.place(pymupdf.Rect(self.area.x0, self.top, self.area.x1, self.area.y1))
+        return more, pymupdf.Rect(filled)
+
+    def draw(self, story, filled):
+        headings = self.headings  # MuPDF takes a callback of one argument, not a method
+        story.element_positions(lambda pos: _record_heading(headings, pos), {"page_num": self.page})
+        story.draw(self.device)
+        if not filled.is_empty:
+            self.top = filled.y1
+
+    def close(self):
+        self.writer.end_page()
+        self.writer.close()
+
+
+def _record_heading(headings: list, pos):
+    """Add the heading MuPDF placed at ``pos`` to ``headings`` (level, text, page)."""
+    if pos.heading and pos.open_close & 1 and pos.text:
+        headings.append((pos.heading, " ".join(pos.text.split()), pos.page_num))
 
 
 def write_pdf(book: Book, translations: dict[str, str], path, lang: str, board=None) -> Path:
@@ -232,16 +255,7 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str, board=
     ebook.set_identifier(f"ratica-{Path(book.source).stem}-{lang}")
     ebook.set_title(book.title)
     ebook.set_language(lang)
-
-    # One chapter per top-level heading; anything before the first heading opens the book.
-    chapters, current = [], None
-    for b in _reflowable(book, board):
-        if current is None or (b.kind == "heading" and b.level == 1 and current["blocks"]):
-            current = {"title": None, "blocks": []}
-            chapters.append(current)
-        if b.kind == "heading" and b.level == 1 and current["title"] is None:
-            current["title"] = _text(b, translations)
-        current["blocks"].append(b)
+    chapters = _chapters(book, translations, board)
 
     style = epub.EpubItem(uid="style", file_name="style/book.css", media_type="text/css",
                           content="pre { white-space: pre-wrap; font-family: monospace; } "
@@ -275,3 +289,18 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str, board=
     ebook.spine = ["nav", *items]
     epub.write_epub(str(path), ebook)
     return path
+
+
+def _chapters(book: Book, translations: dict[str, str], board) -> list[dict]:
+    """The EPUB's chapters ({"title", "blocks"}): one per top-level heading; anything before the first heading
+    opens the book."""
+    chapters, current = [], None
+    for b in _reflowable(book, board):
+        top = b.kind == "heading" and b.level == 1
+        if current is None or (top and current["blocks"]):
+            current = {"title": None, "blocks": []}
+            chapters.append(current)
+        if top and current["title"] is None:
+            current["title"] = _text(b, translations)
+        current["blocks"].append(b)
+    return chapters

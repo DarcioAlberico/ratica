@@ -64,6 +64,21 @@ def font_table(doc) -> list[dict]:
              for l in b.get("lines", []) for s in l["spans"]]
     symbolic = symbolic_fonts(spans)
     lone = chessfonts.lone_piece_fonts(spans) | chessfonts.chessbase_fonts(spans)
+    chars, odd, sample = _font_counts(spans)
+    rows = []
+    for font, n in chars.most_common():
+        name = re.sub(r"^[A-Z]{6}\+", "", font)
+        kind = _font_kind(font, name, sample[font], lone, symbolic)
+        signs = "\ue300\ue302"  # private-use evaluation signs, which a text font table reads
+        read = chessfonts.decode(font, signs) != signs
+        unknown = odd[font] > 0 and kind not in ("figurinhas", "diagrama") and not read
+        rows.append({"font": name, "chars": n, "kind": kind, "unknown": unknown})
+    return rows
+
+
+def _font_counts(spans) -> tuple[Counter, Counter, dict]:
+    """Per font of ``spans``: the characters it sets, the odd ones among them (private-use or unmapped) and a
+    sample of its text."""
     chars, odd, sample = Counter(), Counter(), {}
     for font, text in spans:
         n = len(text.strip())
@@ -71,22 +86,18 @@ def font_table(doc) -> list[dict]:
         if len(sample.get(font, "")) < 2000:
             sample[font] = sample.get(font, "") + " " + text
         odd[font] += len(PRIVATE_USE.findall(text)) + (n if has_unmapped_chars(text) else 0)
-    rows = []
-    for font, n in chars.most_common():
-        name = re.sub(r"^[A-Z]{6}\+", "", font)
-        if chessfonts.figurine_table(font) or font in lone:
-            kind = "figurinhas"
-        elif chessfonts.is_diagram_font(font) or chessfonts.looks_like_board(sample[font]):
-            kind = "diagrama"  # by its name, or by its rows of eight squares
-        elif name in symbolic:
-            kind = "símbolos / fórmula"
-        else:
-            kind = "texto"
-        signs = "\ue300\ue302"  # private-use evaluation signs, which a text font table reads
-        read = chessfonts.decode(font, signs) != signs
-        unknown = odd[font] > 0 and kind not in ("figurinhas", "diagrama") and not read
-        rows.append({"font": name, "chars": n, "kind": kind, "unknown": unknown})
-    return rows
+    return chars, odd, sample
+
+
+def _font_kind(font: str, name: str, sample: str, lone: set[str], symbolic: set[str]) -> str:
+    """What Ratica took ``font`` (``name`` without its subset prefix) for."""
+    if chessfonts.figurine_table(font) or font in lone:
+        return "figurinhas"
+    if chessfonts.is_diagram_font(font) or chessfonts.looks_like_board(sample):
+        return "diagrama"  # by its name, or by its rows of eight squares
+    if name in symbolic:
+        return "símbolos / fórmula"
+    return "texto"
 
 
 def write_report(book: Book, translations: dict[str, str], statuses: dict[str, str], reasons: dict[str, str],

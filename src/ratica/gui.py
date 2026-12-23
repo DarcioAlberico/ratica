@@ -105,6 +105,25 @@ def _unreadable(pdf: Path, error: Exception) -> str:
     return f"This PDF cannot be read:\n{error}"
 
 
+def _book_info(book, chess: bool) -> str:
+    """The line under the book's name: its pages and words, whether it is a chess book, and the warnings."""
+    pages = max((b.page for b in book.blocks), default=0)
+    words = sum(len(b.text.split()) for b in book.blocks if b.translatable)
+    info = f"{pages} page{'s' if pages != 1 else ''} · {words:,} words to translate"
+    if chess:
+        info += " · chess book: the moves are kept as they are"
+    # What the extraction noticed (scanned pages, a text layer from OCR) is the reader's to know too.
+    info += "".join(f"<br>⚠ {html.escape(w[:1].upper() + w[1:])}" for w in book.warnings)
+    return info
+
+
+def _font_frames(name: str) -> dict | None:
+    """The frames the diagram font ``name`` draws (style: with coordinates); None for pictures or a font that
+    cannot be read."""
+    font = boardfonts.find(name) if name != PICTURES else None
+    return font.frames if font is not None else None
+
+
 class MainWindow(QMainWindow):
     job_done = Signal(object)
     book_opened = Signal(object)  # the Book, or None when the PDF cannot be read
@@ -136,8 +155,25 @@ class MainWindow(QMainWindow):
         title.setObjectName("title")
         outer.addWidget(title)
         outer.addWidget(_muted("Translate PDF books on your own computer. Nothing is uploaded."))
+        outer.addWidget(self._setup_card())
+        outer.addWidget(self._book_card())
+        outer.addWidget(self._run_card())
 
-        # --- first-run setup
+        foot = _muted(f'Ratica {__version__} · runs entirely on this computer · '
+                      f'<a href="{ISSUES_URL}">report a problem</a>')
+        foot.setOpenExternalLinks(True)
+        outer.addWidget(foot)
+        self.storage = _muted()
+        self.storage.linkActivated.connect(lambda _: self.remove_downloads())
+        outer.addWidget(self.storage)
+        outer.addStretch(1)
+        self.setCentralWidget(root)
+
+        self._load_preferences()
+
+    # --- window parts ------------------------------------------------------------------------------------------
+    def _setup_card(self) -> QFrame:
+        """The first-run setup: download the engine and the model."""
         self.setup_box, lay = _card()
         lay.addWidget(QLabel("<b>Get ready</b>"))
         lay.addWidget(_muted("Ratica downloads its translation engine and AI model once (about 5–6 GB) and measures "
@@ -151,9 +187,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.setup_button, alignment=Qt.AlignLeft)
         lay.addWidget(self.setup_progress)
         lay.addWidget(self.setup_status)
-        outer.addWidget(self.setup_box)
+        return self.setup_box
 
-        # --- book
+    def _book_card(self) -> QFrame:
+        """The book chosen and what to make of it: the languages, the names kept, the chess choices, the PDF."""
         book_box, lay = _card()
         row = QHBoxLayout()
         self.book_name = QLabel("<b>No book chosen</b>")
@@ -166,6 +203,20 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.book_info)
 
         grid = QGridLayout()
+        self._language_rows(grid)
+        self._keep_rows(grid)
+        self._chess_rows(grid)
+        self.pdf_kind = QComboBox()
+        for code, label in PDF_CHOICES:
+            self.pdf_kind.addItem(label, code)
+        grid.addWidget(QLabel("PDF"), 6, 0)
+        grid.addWidget(self.pdf_kind, 6, 1)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        return book_box
+
+    def _language_rows(self, grid: QGridLayout):
+        """The languages to translate from and to."""
         self.source_language, self.language = QComboBox(), QComboBox()
         for n, (label, combo) in enumerate((("Translate from", self.source_language), ("Translate to", self.language))):
             for code, name in sorted(LANGUAGES.items(), key=lambda kv: kv[1]):
@@ -173,6 +224,9 @@ class MainWindow(QMainWindow):
             combo.currentIndexChanged.connect(lambda _: self._refresh())
             grid.addWidget(QLabel(label), n, 0)
             grid.addWidget(combo, n, 1)
+
+    def _keep_rows(self, grid: QGridLayout):
+        """The do-not-translate names: typed, and from a list file."""
         self.keep = QLineEdit()
         self.keep.setPlaceholderText("names, separated by commas (optional)")
         self.keep_file: Path | None = None
@@ -194,6 +248,9 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel("Do not translate"), 2, 0)
         grid.addLayout(keep_row, 2, 1)
         grid.addLayout(keep_file_row, 3, 1)  # the list file, once one is chosen
+
+    def _chess_rows(self, grid: QGridLayout):
+        """The notation and the diagrams of a chess book, hidden until one is opened."""
         self.notation = QComboBox()
         for code, label in NOTATION_CHOICES:
             self.notation.addItem(label, code)
@@ -225,16 +282,9 @@ class MainWindow(QMainWindow):
         self.frame.currentIndexChanged.connect(self._offer_diagram_styles)
         for w in self._chess_widgets():
             w.setVisible(False)  # shown for a chess book
-        self.pdf_kind = QComboBox()
-        for code, label in PDF_CHOICES:
-            self.pdf_kind.addItem(label, code)
-        grid.addWidget(QLabel("PDF"), 6, 0)
-        grid.addWidget(self.pdf_kind, 6, 1)
-        grid.setColumnStretch(1, 1)
-        lay.addLayout(grid)
-        outer.addWidget(book_box)
 
-        # --- run
+    def _run_card(self) -> QFrame:
+        """The translation: its estimate, progress and buttons, and what it made."""
         run_box, lay = _card()
         self.estimate = QLabel("")
         lay.addWidget(self.estimate)
@@ -269,18 +319,10 @@ class MainWindow(QMainWindow):
         for b in (self.open_pdf_button, self.open_epub_button, self.open_review_button, self.open_folder_button):
             row.addWidget(b)
         lay.addLayout(row)
-        outer.addWidget(run_box)
+        return run_box
 
-        foot = _muted(f'Ratica {__version__} · runs entirely on this computer · '
-                      f'<a href="{ISSUES_URL}">report a problem</a>')
-        foot.setOpenExternalLinks(True)
-        outer.addWidget(foot)
-        self.storage = _muted()
-        self.storage.linkActivated.connect(lambda _: self.remove_downloads())
-        outer.addWidget(self.storage)
-        outer.addStretch(1)
-        self.setCentralWidget(root)
-
+    def _load_preferences(self):
+        """The choices of the last translation."""
         prefs = QSettings("Ratica", "Ratica")
         default = prefs.value("target", QLocale.system().name().split("_")[0])
         self.set_source("en")
@@ -349,8 +391,7 @@ class MainWindow(QMainWindow):
         """Grey out the frames and the coordinates the chosen diagram font does not draw (all of them while the
         diagrams stay pictures). A font that cannot be read is given the benefit of the doubt."""
         name = self.diagrams.currentData()
-        font = boardfonts.find(name) if name != PICTURES else None
-        frames = font.frames if font is not None else None
+        frames = _font_frames(name)
         for i in range(self.frame.count()):
             self.frame.model().item(i).setEnabled(frames is None or self.frame.itemData(i) in frames)
         if frames is not None and self.frame.currentData() not in frames:
@@ -382,14 +423,22 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _refresh(self):
-        size = 0 if self.busy or self.server_url else downloads_size()
-        self.storage.setText(f'Downloaded engine and model: {size / 1e9:.1f} GB · <a href="remove">delete</a>'
-                             if size else "")
+        self._refresh_storage()
         self.setup_box.setVisible(not self.ready())
         same = self.source() == self.target()
         empty = self.book is not None and not any(b.translatable for b in self.book.blocks)
         can_start = self.ready() and self.book is not None and not self.busy and not same and not empty
         self.start_button.setEnabled(can_start)
+        self._refresh_estimate(same, empty)
+
+    def _refresh_storage(self):
+        """The size of the downloads, with a link to delete them (nothing while they are in use)."""
+        size = 0 if self.busy or self.server_url else downloads_size()
+        self.storage.setText(f'Downloaded engine and model: {size / 1e9:.1f} GB · <a href="remove">delete</a>'
+                             if size else "")
+
+    def _refresh_estimate(self, same: bool, empty: bool):
+        """The time the book takes, or why it cannot be translated; ``same``: both languages are one."""
         if self.book is None:
             self.estimate.setText("")
             return
@@ -400,14 +449,18 @@ class MainWindow(QMainWindow):
             self.estimate.setText("Choose two different languages.")
             return
         done = self._done_ids()
+        self._refresh_start_text(done)
+        if self.settings and self.settings.words_per_second:
+            left = book_estimate(self.book, self.settings, done)
+            self.estimate.setText(f"<b>{_fmt_minutes(left).capitalize()}</b> on this computer")
+
+    def _refresh_start_text(self, done: set[str]):
+        """Translate, Resume or Translate again, by the blocks already translated (``done``)."""
         todo = {b.id for b in self.book.blocks if b.translatable}
         if self.busy or not done:
             self.start_button.setText("Translate")
         else:
             self.start_button.setText("Translate again" if todo <= done else "Resume")
-        if self.settings and self.settings.words_per_second:
-            left = book_estimate(self.book, self.settings, done)
-            self.estimate.setText(f"<b>{_fmt_minutes(left).capitalize()}</b> on this computer")
 
     # --- actions -----------------------------------------------------------------------------------------------
     def choose_pdf(self):
@@ -474,15 +527,8 @@ class MainWindow(QMainWindow):
 
     def _show_book(self, book):
         self.book = book
-        pages = max((b.page for b in self.book.blocks), default=0)
-        words = sum(len(b.text.split()) for b in self.book.blocks if b.translatable)
-        info = f"{pages} page{'s' if pages != 1 else ''} · {words:,} words to translate"
         chess = is_chess_book(self.book)
-        if chess:
-            info += " · chess book: the moves are kept as they are"
-        # What the extraction noticed (scanned pages, a text layer from OCR) is the reader's to know too.
-        info += "".join(f"<br>⚠ {html.escape(w[:1].upper() + w[1:])}" for w in self.book.warnings)
-        self.book_info.setText(info)
+        self.book_info.setText(_book_info(self.book, chess))
         for w in self._chess_widgets():
             w.setVisible(chess)
         sample = " ".join(b.text for b in self.book.blocks if b.translatable)[:20000]

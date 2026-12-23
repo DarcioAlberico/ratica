@@ -114,3 +114,29 @@ def test_unreadable_files_say_why(tmp_path):
         read_file(bad)
     with pytest.raises(KeepListError, match=".xlsx or .csv"):
         read_file(tmp_path / "old.xls")
+
+
+def test_xlsx_with_inline_strings_and_no_workbook_reads_the_first_sheet(tmp_path):
+    f = tmp_path / "nomes.xlsx"
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rows = "".join(f'<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>{name}</t></is></c></row>'
+                   for r, name in enumerate(["Termo", "Zugzwang", "Zwischenzug"], 1))
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData>{rows}</sheetData></worksheet>')
+    assert read_file(f) == ["Zugzwang", "Zwischenzug"]
+
+
+def test_json_text_is_read_as_typed_and_a_number_is_not_a_list(tmp_path):
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps("Tal, Petrosian\nSmyslov"), encoding="utf-8")
+    assert read_file(f) == ["Tal", "Petrosian", "Smyslov"]
+    f.write_text("42", encoding="utf-8")
+    with pytest.raises(KeepListError, match="not a list of names"):
+        read_file(f)
+
+
+def test_a_folder_chosen_for_a_list_says_it_cannot_be_opened(tmp_path):
+    folder = tmp_path / "nomes.txt"
+    folder.mkdir()
+    with pytest.raises(KeepListError, match="nomes.txt cannot be opened"):
+        read_file(folder)

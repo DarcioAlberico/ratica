@@ -58,3 +58,16 @@ def test_a_translation_the_page_could_not_take_is_listed(tmp_path):
     assert "Páginas para olhar (1)" in html
     plain = write_report(_book(tmp_path), tr, statuses, {}, tmp_path / "p.html", "pt").read_text(encoding="utf-8")
     assert "no original na página (" not in plain
+
+
+def test_the_font_table_tells_figurines_diagrams_and_symbols_from_text(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 100), "Plain words in a plain font.", fontname="helv", fontsize=11)
+    for n, piece in enumerate("QNB"):  # a font with no telling name that sets only lone pieces
+        page.insert_text((72, 130 + 20 * n), piece, fontname="cour", fontsize=11)
+    page.insert_text((72, 220), "t+v+lV*T IiI_.iIi", fontname="tiro", fontsize=11)  # rows of eight squares
+    page.insert_text((72, 250), "= + ( )", fontname="symb", fontsize=11)
+    kinds = {r["font"]: r["kind"] for r in font_table(doc)}
+    assert kinds == {"Helvetica": "texto", "Courier": "figurinhas", "Times-Roman": "diagrama",
+                     "Symbol": "símbolos / fórmula"}

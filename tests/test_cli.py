@@ -167,3 +167,17 @@ def test_the_diagram_frame_and_coordinates_are_passed_on(book_pdf, tmp_path, mon
     assert seen["diagram_frame"] == "double" and seen["diagram_coordinates"] is True
     assert main([*args, "--diagram-frame", "single", "--no-diagram-coordinates"]) == 0
     assert seen["diagram_frame"] == "single" and seen["diagram_coordinates"] is False
+
+
+def test_fonts_says_what_is_missing_and_what_reads_the_pictures_of_diagrams(tmp_path, monkeypatch, capsys):
+    from ratica import boardfonts, diagram_ocr, textocr
+    model = tmp_path / "pieces.onnx"
+    model.write_bytes(b"weights")
+    monkeypatch.setattr(boardfonts, "installed", lambda: {})
+    monkeypatch.setattr(textocr, "find_tesseract", lambda: None)
+    monkeypatch.setattr(diagram_ocr, "model_path", lambda: model)
+    assert main(["fonts"]) == 0
+    out = capsys.readouterr().out
+    assert "No chess diagram font found" in out
+    assert "cannot be read: Tesseract is not installed" in out
+    assert f"Diagrams printed as pictures are read with {model}" in out

@@ -78,6 +78,18 @@ def info_command(a) -> int:
 
 
 def fonts_command(a) -> int:
+    _print_board_fonts()
+    _print_scan_readers()
+    model = diagram_ocr.model_path()
+    if model.is_file():
+        print(f"Diagrams printed as pictures are read with {model}")
+    else:
+        print(f"Diagrams printed as pictures stay pictures: no piece model at {model} (see ChessVisionOFF)")
+    return 0
+
+
+def _print_board_fonts():
+    """The diagram fonts installed, each with the frames it draws."""
     found = boardfonts.installed()
     if not found:
         print("No chess diagram font found. Install one (Chess Merida, for example) or give a font file with "
@@ -87,6 +99,10 @@ def fonts_command(a) -> int:
         styles = ", ".join(f"{style} frame" + (" with coordinates" if coords else "")
                            for style, coords in font.frames.items() if style != boardfonts.NO_FRAME)
         print(f"{name}  ({path}): {styles}, or no frame")
+
+
+def _print_scan_readers():
+    """Whether scanned pages can be read, and their figurines."""
     tesseract = textocr.find_tesseract()
     if tesseract:
         print(f"Scanned pages without a text layer are read with {tesseract}")
@@ -99,12 +115,6 @@ def fonts_command(a) -> int:
     else:
         print("Scanned pages without a text layer cannot be read: Tesseract is not installed "
               "(set RATICA_TESSERACT to its program if it is)")
-    model = diagram_ocr.model_path()
-    if model.is_file():
-        print(f"Diagrams printed as pictures are read with {model}")
-    else:
-        print(f"Diagrams printed as pictures stay pictures: no piece model at {model} (see ChessVisionOFF)")
-    return 0
 
 
 def translate_command(a) -> int:
