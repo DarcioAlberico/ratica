@@ -338,7 +338,7 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
         return _no_invented_opening(ask, system, text, out, openings, target, limit)
 
     translate.accepts_context = translate.accepts_tight = True
-    translate.target = target
+    translate.target, translate.source = target, source
     return translate
 
 

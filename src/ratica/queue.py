@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import contents
+from .captions import STARS, caption
 from .docmodel import LABEL, Book, text_hash
 from .notation import is_notation_only, leading
 from .postedit import postedit
@@ -310,6 +311,30 @@ def _wrapped(src: str, before: str, after: str, result: tuple[str, str, str]) ->
     return (before + out + after, status, why) if status == "done" else (src, status, why)
 
 
+def _starred(src, translate, keep_terms, context, split_moves):
+    """"White to move **": the difficulty stars stay where they are, the model dropped them."""
+    marks = list(STARS.finditer(src))
+    if not marks:
+        return None
+    start = marks[0].end() if marks[0].start() == 0 else 0
+    end = marks[-1].start() if marks[-1].end() == len(src) and marks[-1].start() else len(src)
+    if start >= end:
+        return None
+    return _wrapped(src, src[:start], src[end:], _translate(src[start:end], translate, keep_terms, context,
+                                                           split_moves=split_moves))
+
+
+def _captioned(src, translate, keep_terms, context, split_moves):
+    """"White to move Hint: Teamwork…": the caption from its table, the rest by the model on its own."""
+    found = caption(src, getattr(translate, "source", None), getattr(translate, "target", None))
+    if not found:
+        return None
+    head, rest = found
+    if not _WORD.search(src[rest:]):
+        return head + src[rest:], "done", ""
+    return _wrapped(src, head, "", _translate(src[rest:], translate, keep_terms, context, split_moves=split_moves))
+
+
 def _noted(src, translate, keep_terms, context, split_moves):
     mark = NOTE_MARK.match(src)
     if not mark:
@@ -387,7 +412,7 @@ def _after_moves(src, translate, keep_terms, context, split_moves):
     return whole if whole[1] == "done" else (src, status, why)
 
 
-FORMS = (_noted, _with_eco, _numbered_title, _labelled, _only_notation, _bracketed, _after_moves)  # in this order
+FORMS = (_starred, _captioned, _noted, _with_eco, _numbered_title, _labelled, _only_notation, _bracketed, _after_moves)  # in this order
 
 
 def _ask(src: str, translate, keep_terms, context: str | None) -> tuple[str, str, str]:
@@ -452,6 +477,7 @@ def _without_limit(translate):
         return translate(text, context=context, tight=False)
 
     ask.accepts_context, ask.target = True, getattr(translate, "target", None)
+    ask.source = getattr(translate, "source", None)
     return ask
 
 
