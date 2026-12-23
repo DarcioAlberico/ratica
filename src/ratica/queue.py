@@ -12,9 +12,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import contents
+from . import pairs
 from .captions import STARS, caption
 from .docmodel import LABEL, Book, text_hash
-from .notation import is_notation_only, leading
+from .notation import is_notation_only, leading, localise
 from .postedit import postedit
 from .protect import (book_players, fill_placeholders, is_intact, kept_terms, protect, unprotect,
                       with_placeholders)
@@ -26,7 +27,7 @@ CREATE TABLE IF NOT EXISTS blocks (
     src TEXT NOT NULL,
     translatable INTEGER NOT NULL,
     out TEXT,
-    status TEXT NOT NULL DEFAULT 'pending'  -- pending | done | kept_source
+    status TEXT NOT NULL DEFAULT 'pending'  -- pending | done | kept_source | reviewed (from a reviewer)
 );
 CREATE INDEX IF NOT EXISTS blocks_hash ON blocks(hash);
 -- Every finished translation by source-text hash, so it survives blocks being renumbered.
@@ -81,9 +82,10 @@ class JobStore:
         job did not record (a job saved before its settings were recorded keeps its translations)."""
         known = {k: v for k, v in made_with.items() if v}
         saved = dict(self.db.execute("SELECT key, value FROM job").fetchall())
-        if any(saved.get(k, v) != v for k, v in known.items()):
-            self.db.execute("DELETE FROM cache")
-            self.db.execute("UPDATE blocks SET out = NULL, status = 'pending', reason = '' WHERE translatable = 1")
+        if any(saved.get(k, v) != v for k, v in known.items()):  # a reviewer's translation stays
+            self.db.execute("DELETE FROM cache WHERE status != 'reviewed'")
+            self.db.execute("UPDATE blocks SET out = NULL, status = 'pending', reason = '' "
+                            "WHERE translatable = 1 AND status != 'reviewed'")
         self.db.executemany("INSERT OR REPLACE INTO job (key, value) VALUES (?, ?)", known.items())
 
     def pending(self) -> list[tuple[str, str, str]]:
@@ -98,6 +100,43 @@ class JobStore:
         self.db.execute("INSERT OR REPLACE INTO cache (hash, out, status, reason) SELECT hash, ?, ?, ? FROM blocks "
                         "WHERE id = ?", (out, status, reason, ids[0]))
         self.db.commit()
+
+    def apply_review(self, reviewed: dict[str, str], source: str, target: str) -> int:
+        """Put the translations of a review (``pairs.read_reviewed``) in place of the model's, for every block whose
+        text is a reviewed original; how many blocks changed. They are saved as 'reviewed': translating the book
+        again, with another model or glossary, keeps them."""
+        changed = 0
+        for block_id, h, src, out in self.db.execute(
+                "SELECT id, hash, src, out FROM blocks WHERE translatable = 1").fetchall():
+            translation = reviewed.get(pairs.original_key(src, source))
+            if translation is None:
+                continue
+            text = localise(translation, "letters", target, source)  # the moves as the job keeps them
+            if text != out:
+                changed += 1
+            self.db.execute("UPDATE blocks SET out = ?, status = 'reviewed', reason = '' WHERE id = ?", (text, block_id))
+            self.db.execute("INSERT OR REPLACE INTO cache (hash, out, status, reason) VALUES (?, ?, 'reviewed', '')",
+                            (h, text))
+        self.db.commit()
+        return changed
+
+    def redo_where(self, pattern: str) -> int:
+        """Translate again the blocks whose source text or translation matches the regular expression ``pattern``
+        (a wrong form the model used, a notation it did not know): they go back to pending and out of the cache.
+        A reviewer's translation stays. How many blocks were sent back."""
+        found = re.compile(pattern)
+        rows = self.db.execute("SELECT id, hash, src, out FROM blocks WHERE translatable = 1 "
+                               "AND status IN ('done', 'kept_source')").fetchall()
+        redo = [(i, h) for i, h, src, out in rows if found.search(src) or (out and found.search(out))]
+        self.db.executemany("UPDATE blocks SET out = NULL, status = 'pending', reason = '' WHERE id = ?",
+                            [(i,) for i, _ in redo])
+        self.db.executemany("DELETE FROM cache WHERE hash = ? AND status != 'reviewed'", [(h,) for _, h in redo])
+        self.db.commit()
+        return len(redo)
+
+    def reviewed(self) -> set[str]:
+        """The blocks whose translation came from a review."""
+        return {i for (i,) in self.db.execute("SELECT id FROM blocks WHERE status = 'reviewed'")}
 
     def statuses(self) -> dict[str, str]:
         return dict(self.db.execute("SELECT id, status FROM blocks").fetchall())

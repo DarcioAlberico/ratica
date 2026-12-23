@@ -181,3 +181,11 @@ def test_fonts_says_what_is_missing_and_what_reads_the_pictures_of_diagrams(tmp_
     assert "No chess diagram font found" in out
     assert "cannot be read: Tesseract is not installed" in out
     assert f"Diagrams printed as pictures are read with {model}" in out
+
+
+def test_a_missing_review_or_a_broken_pattern_is_a_clear_error(book_pdf, tmp_path, capsys):
+    assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x",
+                 "--review", str(tmp_path / "nope.csv")]) == 2
+    assert "nope.csv not found" in capsys.readouterr().err
+    assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x", "--redo-where", "(bispo"]) == 2
+    assert "--redo-where: not a regular expression" in capsys.readouterr().err
