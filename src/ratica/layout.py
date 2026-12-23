@@ -83,7 +83,7 @@ def _css(part: Part, block: Block, scale: float = 1.0, align: str = "") -> str:
     if not align:
         justify = block.kind == "paragraph" and part.lines >= 3 and part.justified
         align = "center" if part.centred else "justify" if justify else "left"
-    return (f"{figurines.CSS} {MOVE_CSS} * {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
+    return (f"{figurines.CSS} {MOVE_CSS} {STYLE_CSS} * {{ font-family: {family}; font-size: {part.size * scale:.2f}px; "
             f"line-height: {_leading(part) * scale:.2f}px; color: {rgb}; "
             f"font-weight: {'bold' if part.bold else 'normal'}; font-style: {'italic' if part.italic else 'normal'}; "
             f"text-indent: {part.indent:.2f}px; text-align: {align}; margin: 0; padding: 0; }}")
@@ -308,6 +308,7 @@ class Placement:
     scale: float
     align: str = ""
     given: Part | None = None  # the part as the caller gave it; ``part`` may be a moved copy (``_inline_labels``)
+    joined: tuple = ()  # the parts written with it as one text (``_join_flowing``), as the caller gave them
 
 
 def _to_line_end(box: pymupdf.Rect, size: float, stays: list[pymupdf.Rect]) -> pymupdf.Rect:
@@ -369,6 +370,102 @@ def _inline_labels(items):
             items[j] = (par, par_text, par_block)
             break
     return labels, items
+
+
+ENDS_SENTENCE = re.compile(r"[.:;!?\]\)»”\"]\s*$")
+
+
+def _flows_on(a: Part, b: Part, a_text: str, label: bool = False, stays=()) -> str:
+    """How ``b`` goes on from ``a`` as one text: "line" when it starts on ``a``'s last line, right after it (the
+    moves in bold after a comment, "… es completamente ganadora. 26...Txe1"); "next" when ``a`` stops mid-sentence
+    and ``b`` starts the line below at its margin (a title in two lines, "El sacrificio" / "Axh6"); "" when not.
+    Written apart, each takes its whole box: the translation of the one runs over the other. ``label``: ``a`` is a
+    whole text of one line, which may be a label with its text beside it (``_inline_labels``). ``stays``: the
+    boxes of the text that is not rewritten; one between them or inside one ("… largo.] 9.0-0 [Generalmente …")
+    parts them."""
+    if (a.page != b.page or a.fill is not None or b.fill is not None or a.leader or b.leader or a.centred
+            or b.centred or abs(a.size - b.size) > 0.15 * max(a.size, b.size)):
+        return ""
+    if any(_inside(u, a) or _inside(u, b, head=False) for u in stays):
+        return ""  # text that stays inside one: the two written as one would have to make room around it
+    last, first, size = _boxes(a)[-1], _boxes(b)[0], a.size
+    # Beside the lines, within the two (the column beside them is another text).
+    left, right = min(a.rect[0], b.rect[0]), max(a.rect[2], b.rect[2])
+    after = [u for u in stays if _on_line(u, last) and last.x1 - 1 <= u.x0 < right]
+    if not label and _same_line(last, pymupdf.Rect(first.x0 - 3 * size, first.y0, first.x1, first.y1)) \
+            and last.x1 - 1 <= first.x0 < last.x1 + 3 * size:
+        return "" if any(u.x0 < first.x0 for u in after) else "line"
+    # A line of one text over the next (cells of a table, one under the other) is no line that wraps on: that one
+    # is wide, and the line it wraps onto starts with what did not fit, in the same style, at the margin or under
+    # the words after a label ("Título: El sacrificio" / "Axh6"). The box of a line in a tall font reaches into the
+    # next: lines go by their tops.
+    wraps = last.width > 3 * first.width if label else last.x1 > right - 4 * size
+    before = [u for u in stays if _on_line(u, first) and left < u.x1 <= first.x0 + 1]
+    if (wraps and not after and not before and (a.bold, a.italic) == (b.bold, b.italic)
+            and not ENDS_SENTENCE.search(a_text)
+            and 0.7 * size <= first.y0 - last.y0 < 1.9 * size
+            and -1.5 * size < first.x0 - a.rect[0] < max(1.5 * size, 0.25 * last.width)):
+        return "next"
+    return ""
+
+
+# The style of a text written inside another (``_styled``): a class outweighs the ``*`` of ``_css``, for the element
+# and all those inside it (a move's span).
+STYLE_CSS = (".sb, .sb * { font-weight: bold; } .sn, .sn * { font-weight: normal; } "
+             ".si, .si * { font-style: italic; } .sr, .sr * { font-style: normal; }")
+
+
+def _inside(u: pymupdf.Rect, part: Part, head: bool = True) -> bool:
+    """Does ``u`` lie among the lines of ``part``: in its box, not after its last line, nor before its first if it
+    is the ``head`` of the joined text? The joined text is written from the left of its box: what stands before
+    the first line of a piece that follows would be written over."""
+    if (u & pymupdf.Rect(part.rect)).get_area() <= 0.5 * u.get_area():
+        return False
+    first, last = _boxes(part)[0], _boxes(part)[-1]
+    return not ((head and _on_line(u, first) and u.x1 <= first.x0 + 1) or (_on_line(u, last) and u.x0 >= last.x1 - 1))
+
+
+def _on_line(u: pymupdf.Rect, box: pymupdf.Rect) -> bool:
+    """Is ``u`` on the line of ``box``, wherever along it?"""
+    return _same_line(u, pymupdf.Rect(min(u.x0, box.x0), box.y0, max(u.x1, box.x1), box.y1))
+
+
+def _styled(body: str, a: Part, b: Part) -> str:
+    """``b``'s text as it looks, inside a text set in ``a``'s style."""
+    if b.bold != a.bold:
+        body = f'<span class="{"sb" if b.bold else "sn"}">{body}</span>'
+    if b.italic != a.italic:
+        body = f'<span class="{"si" if b.italic else "sr"}">{body}</span>'
+    return body
+
+
+def _join_flowing(items, stays=()) -> tuple[list, list[tuple], dict[int, str]]:
+    """Join the pieces of a page that are one text in the book into one, written together in their boxes: the
+    comment and the moves that go on from it on its last line, a title and the line it wraps onto. Returns the new
+    items, the parts joined into each (as given) and the HTML of each joined text."""
+    out, joined, bodies = [], [], {}
+    for part, text, block in items:
+        if out:
+            a, a_text, a_block = out[-1]
+            # The other pieces of the page are in the way as the text that stays is: one inside the two would cut
+            # the place of the joined text short.
+            group = {id(p) for p in (*joined[-1], part)}
+            others = [*stays, *(box for p, _, _ in items if id(p) not in group for box in _boxes(p))]
+            how = _flows_on(a, part, a_text, a.lines == 1 and len(a_block.parts) == 1 and len(joined[-1]) == 1,
+                            others)
+            if how:
+                lead = a.lead if a_block.parts and joined[-1][0] is a_block.parts[0] else ""
+                head = bodies.get(len(out) - 1) or text_html(a_text, lead)
+                bodies[len(out) - 1] = f"{head} {_styled(text_html(text), a, part)}"
+                merged = replace(a, rect=tuple(pymupdf.Rect(a.rect) | pymupdf.Rect(part.rect)),
+                                 boxes=[*_boxes(a), *_boxes(part)], chars=a.chars + part.chars,
+                                 lines=a.lines + part.lines - (how == "line"))
+                out[-1] = (merged, f"{a_text} {text}", a_block)
+                joined[-1] = (*joined[-1], part)
+                continue
+        out.append((part, text, block))
+        joined.append((part,))
+    return out, joined, bodies
 
 
 def _own_box(part: Part) -> pymupdf.Rect:
@@ -501,11 +598,11 @@ def _plan_page(page, items: list[tuple[Part, str, Block]], stays: list[pymupdf.R
     ``entries``: a page of contents or an index, whose titles are set in one size."""
     obs = _page_obstacles(page, items, stays)
     # The titles of a page of contents keep to their column, whatever stands before them.
-    given = [part for part, _, _ in items]
+    items, joined, bodies = (items, [(p,) for p, _, _ in items], {}) if entries else _join_flowing(items, stays)
     labels, items = ({}, items) if entries else _inline_labels(items)
-    plans = [_plan_item(page, obs, items, i, labels, stays, entries) for i in range(len(items))]
-    for plan, part in zip(plans, given, strict=True):
-        plan.given = part
+    plans = [_plan_item(page, obs, items, i, labels, stays, entries, bodies.get(i)) for i in range(len(items))]
+    for plan, (part, *rest) in zip(plans, joined, strict=True):
+        plan.given, plan.joined = part, tuple(rest)
     if entries:
         _even_entries(plans)
     _even_paragraphs(plans, labels, entries)
@@ -521,9 +618,10 @@ def _page_obstacles(page, items, stays):
     return obs
 
 
-def _plan_item(page, obs, items, i: int, labels: dict, stays, entries: bool) -> Placement:
+def _plan_item(page, obs, items, i: int, labels: dict, stays, entries: bool, body: str | None = None) -> Placement:
+    """``body``: the HTML of a text joined from several pieces (``_join_flowing``)."""
     part, text, block = items[i]
-    body = text_html(text, part.lead if block.parts and part is block.parts[0] else "")
+    body = body or text_html(text, part.lead if block.parts and part is block.parts[0] else "")
     if part.fill is not None:
         return _plan_picture(part, block, body)
     if i in labels:  # written whole on its line; the text beside it moves over
@@ -1017,7 +1115,7 @@ class _Writer:
     def write_page(self, pno: int, items: list, known: dict):
         page = self.doc[pno - 1]
         s = self.settle(pno, list(items))
-        placed = {id(p.given) for p in s.plans}
+        placed = {id(part) for p in s.plans for part in (p.given, *p.joined)}
         for part, _, b in s.items:
             if id(part) not in placed:
                 self.unplaced.setdefault(b.id, TOO_SMALL)
