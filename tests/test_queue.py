@@ -504,3 +504,39 @@ def test_spanish_captions_and_other_languages():
     # no table for these languages: the model translates the caption
     assert _translate_one("White to move", _model(seen, target="de"), ()) == ("<White to move>", "done")
     assert seen == ["el alfil", "White to move"]
+
+
+def test_a_translation_that_leaves_much_out_is_asked_again():
+    """"8.Be3 is the main move here, and Black has to be careful…" came back as the moves alone."""
+    from ratica.queue import LEFT_OUT, _translate
+    src = "Here the bishop is the main piece, and Black has to be careful about the long diagonal."
+    seen = []
+    answers = iter(["O bispo.", "Aqui o bispo é a peça principal, e as pretas devem ter cuidado com a diagonal longa."])
+    out, status, _ = _translate(src, _model(seen, lambda t: next(answers)), ())
+    assert status == "done" and out.startswith("Aqui o bispo")
+    assert seen == [src, f"“{src}”"]  # asked again as a passage in quotation marks
+    # short on both tries: the text stays as it is, with the reason in the review report
+    out, status, why = _translate(src, _model([], lambda t: "O bispo."), ())
+    assert (out, status, why) == (src, "kept_source", LEFT_OUT)
+
+
+def test_a_refusal_is_asked_again_and_never_kept():
+    from ratica.queue import DECLINED, _translate
+    seen = []
+    answers = iter(["Nenhuma tradução.", "Pense no cavalo."])
+    assert _translate("think about the knight.", _model(seen, lambda t: next(answers)), ())[:2] == (
+        "Pense no cavalo.", "done")
+    assert len(seen) == 2
+    assert _translate("think about the knight.", _model([], lambda t: "Não há tradução para este texto."), ()) == (
+        "think about the knight.", "kept_source", DECLINED)
+    # the book itself says it
+    assert _translate("No translation was ever made.", _model([], lambda t: "No translation was ever made."), ())[1] \
+        == "done"
+
+
+def test_short_answers_are_not_counted_in_scripts_without_spaces():
+    from ratica.queue import _left_out
+    src = "Here the bishop is the main piece, and Black has to be careful about the long diagonal."
+    assert not _left_out(src, "ここではビショップが主な駒です", "ja")
+    assert _left_out(src, "O bispo.", "pt")
+    assert not _left_out("Only three words", "Só", "pt")  # too short to tell
