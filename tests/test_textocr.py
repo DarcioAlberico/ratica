@@ -417,3 +417,43 @@ def test_tesseract_is_looked_for_as_named_then_on_the_path_then_where_its_instal
     monkeypatch.delenv("TESSERACT_CMD")
     installed.unlink()
     assert textocr.find_tesseract() is None
+
+
+@pytest.mark.parametrize("turn", [90, 180, 270])
+def test_the_diagrams_of_a_turned_page_are_hidden_where_they_are(tmp_path, turn):
+    """The boxes were turned twice: the diagram was cut from another part of the page."""
+    straight = _printed_page()
+    picture = pymupdf.open("pdf", pymupdf.open("png", straight.tobytes("png")).convert_to_pdf())
+    doc = pymupdf.open()
+    size = (595, 842) if turn == 180 else (842, 595)
+    page = doc.new_page(width=size[0], height=size[1])
+    page.show_pdf_page(page.rect, picture, rotate=turn)  # stored turned, as the scanner left it
+    page.set_rotation(turn)  # and shown upright
+    upright = pymupdf.open(_scanned_book(tmp_path))[0]
+    for p, name in ((upright, "a.png"), (page, "b.png")):
+        textocr._page_image(p, textocr.board_regions(p), tmp_path / name)
+    (box,), (turned,) = textocr.board_regions(upright), textocr.board_regions(page)
+    assert max(abs(p - q) for p, q in zip(box, turned)) < 3
+    a, b = (textocr._png_gray(tmp_path / n) for n in ("a.png", "b.png"))
+    assert a.shape == b.shape and (abs(a.astype(int) - b.astype(int)) > 128).mean() < 0.005
+
+
+def test_reading_the_pages_stops_while_tesseract_reads(tmp_path, home, monkeypatch):
+    """Asked to stop after the pages were drawn, it went on until the last of them was read."""
+    import time
+    read = []
+
+    def slow(exe, tmp, lang, i):
+        time.sleep(0.05)
+        read.append(i)
+        return pymupdf.open("png", pymupdf.Pixmap(pymupdf.csGRAY, (0, 0, 9, 9)).tobytes()).convert_to_pdf(), ""
+    monkeypatch.setattr(textocr, "installed_languages", lambda exe: {"eng"})
+    monkeypatch.setattr(textocr, "_tesseract_page", slow)
+    monkeypatch.setattr(textocr, "board_regions", lambda page: [])
+    monkeypatch.setattr(textocr, "_page_image", lambda page, boards, path: None)  # drawn at once, read slowly
+    monkeypatch.setattr(textocr.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(glyph_ocr, "load", lambda: None)
+    pages, done = 12, []
+    out = textocr.searchable(_scanned_book(tmp_path, pages), "en", exe="tesseract",
+                             on_progress=lambda n, total: done.append(n), should_stop=lambda: bool(done))
+    assert out is None and len(done) == 1 and len(read) < pages

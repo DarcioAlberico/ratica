@@ -175,3 +175,14 @@ def test_a_line_left_as_it_is_keeps_its_picture(tmp_path):
     prose = next(b for b in book.blocks if b.text.startswith("Black"))
     out = write_layout_pdf(book, {prose.id: "As pretas ganham um peão e a partida."}, tmp_path / "o.pdf")
     assert len(pymupdf.open(out)[0].get_image_info()) == 2
+
+
+def test_a_figurine_drawn_as_a_stencil_is_read():
+    """A one-bit stencil paints where it is 1: read as a picture it is the negative of the figurine."""
+    pix = _drawn("♘")
+    stencil = pymupdf.Pixmap(pix)
+    stencil.invert_irect(stencil.irect)
+    block = {"image": stencil.tobytes("png"), "mask": None, "colorspace": 0}
+    known = {}
+    assert gi._reading(block, known)[0] == "♘"
+    assert gi._reading({**block, "image": pix.tobytes("png"), "colorspace": 1}, known)[0] == "♘"

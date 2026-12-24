@@ -393,8 +393,12 @@ def cells(board: np.ndarray, size: int = BOARD) -> np.ndarray:
 
 
 class Reading(NamedTuple):
-    placement: str
-    worst: float  # the lowest probability among the 64 squares
+    squares: list[str]  # 64 letters ("" when empty), as they stand in the picture, whichever side it is seen from
+    sure: float  # the least sure of them
+
+    @property
+    def placement(self) -> str:
+        return _placement(self.squares)
 
 
 def _placement(squares: list[str]) -> str:
@@ -462,20 +466,18 @@ def _squares(probs: np.ndarray) -> tuple[list[str], float]:
 def read_gray(gray: np.ndarray, model: PieceClassifier) -> Reading | None:
     """The board in the picture ``gray`` (floats, white = 1), or None when it is not read for sure: a square read
     below ``MIN_PROBABILITY``, a second look at another scale that reads otherwise, an impossible position, an
-    empty board, one seen from black's side (which way round it is would be a guess), or a mark on an empty square
-    (``marked``)."""
+    empty board, or a mark on an empty square (``marked``)."""
     found = board(gray)
     if found is None:
         return None
     seen = cells(found)
     squares, worst = _squares(model.probabilities(seen))
-    if (worst < MIN_PROBABILITY or not any(squares) or not plausible(squares) or upside_down(squares)
-            or marked(seen, squares)):
+    if worst < MIN_PROBABILITY or not any(squares) or not plausible(squares) or marked(seen, squares):
         return None
     again, worst_again = _squares(model.probabilities(cells(found, SECOND_LOOK)))
     if again != squares or worst_again < MIN_PROBABILITY:
         return None
-    return Reading(_placement(squares), min(worst, worst_again))
+    return Reading(squares, min(worst, worst_again))
 
 
 def gray_image(data: bytes) -> np.ndarray | None:
@@ -500,15 +502,18 @@ def read_image(data: bytes, model: PieceClassifier) -> Reading | None:
 
 def read_book(book, model: PieceClassifier | None = None) -> int:
     """Read the position of each picture of ``book`` that is a board; how many were read. Diagrams set in a font
-    are left alone: one whose position ``positions`` refused carries marks (arrows, crosses) a font would lose."""
+    are left alone: one whose position ``positions`` refused carries marks (arrows, crosses) a font would lose.
+
+    A board seen from black's side stays a picture; and in a book that prints some so, one without pawns of both
+    colours too: nothing tells which way round it is."""
     model = model or load()
     if model is None:
         return 0
-    read = 0
-    for b in book.blocks:
-        if b.kind == "image" and b.image and not b.fen:
-            reading = read_image(b.image, model)
-            if reading:
-                b.fen, read = reading.placement, read + 1
-    return read
-
+    boards = [(b, read_image(b.image, model)) for b in book.blocks if b.kind == "image" and b.image and not b.fen]
+    boards = [(b, reading) for b, reading in boards if reading]
+    turned = any(upside_down(reading.squares) for _, reading in boards)
+    sure = [(b, reading) for b, reading in boards if not upside_down(reading.squares)
+            and (not turned or {"P", "p"} <= set(reading.squares))]
+    for b, reading in sure:
+        b.fen = reading.placement
+    return len(sure)

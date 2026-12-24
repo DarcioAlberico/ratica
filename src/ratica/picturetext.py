@@ -406,16 +406,23 @@ class _PictureReader:
 
     def _lines(self, cached: Path, png_bytes: bytes) -> list[Line] | None:
         """The lines Tesseract reads in the picture, kept in ``cached``; None when it failed."""
-        if cached.exists():
+        try:
             return [Line(l["words"], tuple(l["box"]), l["conf"], tuple(l["key"]))
                     for l in json.loads(cached.read_text(encoding="utf-8"))]
+        except (OSError, ValueError):  # not read yet, or left half written
+            pass
         with tempfile.TemporaryDirectory() as tmp:
             png = Path(tmp) / "picture.png"
             png.write_bytes(png_bytes)
             lines = _read(self.exe, png, self.lang)
         if lines is not None:
             cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps([l.__dict__ for l in lines]), encoding="utf-8")
+            part = cached.with_suffix(f".{threading.get_ident()}.part")
+            part.write_text(json.dumps([l.__dict__ for l in lines]), encoding="utf-8")
+            try:
+                part.replace(cached)
+            except OSError:  # Windows: another thread is reading its copy of the same picture's lines
+                part.unlink(missing_ok=True)
         return lines
 
 

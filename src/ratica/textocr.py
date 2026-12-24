@@ -38,7 +38,7 @@ BOARD_CONTRAST = 0.03  # a board's squares alternate; prose in a dense block doe
 MIN_PAGES = 2  # a picture over a page or two (a cover, a photograph) does not make the book a scan …
 MIN_SHARE = 0.1  # … nor pictures over less than this share of its pages
 SAMPLE_PAGES = 3  # pages read in English first, to tell the book's language
-VERSION = 7  # of the copy: a new version reads the books again
+VERSION = 8  # of the copy: a new version reads the books again
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Ratica's language codes and Tesseract's names for their trained data.
@@ -156,7 +156,7 @@ def framed_boards(page) -> list[pymupdf.Rect]:
     # Anything darker than the paper is ink here, on tinted paper too.
     ink, paper = gray < FRAME_INK, gray < min(PAPER_INK, float(np.median(gray)) - PAPER_TINT)
     boards = _outermost(_frames(ink, paper))
-    to_page = ~(page.rotation_matrix * pymupdf.Matrix(FRAME_DPI / 72, FRAME_DPI / 72))
+    to_page = ~pymupdf.Matrix(FRAME_DPI / 72, FRAME_DPI / 72)
     return [_with_coordinates(gray, board) * to_page for board in boards]
 
 
@@ -232,7 +232,7 @@ def _png_gray(path: Path) -> np.ndarray:
 def _page_image(page, boards, path: Path) -> None:
     """The page drawn in grey at DPI, its diagrams painted white, saved as PNG."""
     pix = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY)
-    to_pixels = page.rotation_matrix * pymupdf.Matrix(DPI / 72, DPI / 72)
+    to_pixels = pymupdf.Matrix(DPI / 72, DPI / 72)
     for rect in boards:
         pix.set_rect((rect * to_pixels).irect & pix.irect, (255,))
     pix.save(path)
@@ -340,14 +340,21 @@ def _read_pages(exe, doc, pages: list[int], lang: str, on_progress, should_stop)
     workers = max(1, min(len(pages), (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(workers) as pool:
         futures = {}
-        for i in pages:  # pymupdf draws the pages here, one at a time; Tesseract reads them side by side
+
+        def stopped() -> bool:
             if should_stop and should_stop():
                 pool.shutdown(cancel_futures=True)
+                return True
+            return False
+        for i in pages:  # pymupdf draws the pages here, one at a time; Tesseract reads them side by side
+            if stopped():
                 return None
             boards[i] = board_regions(doc[i])
             _page_image(doc[i], boards[i], Path(tmp) / f"p{i}.png")
             futures[i] = pool.submit(_tesseract_page, exe, tmp, lang, i)
         for n, i in enumerate(pages, start=1):
+            if stopped():
+                return None
             layers[i], hocr = futures[i].result()
             if glyphs is not None:  # the figurines Tesseract cannot read, from ChessVisionOFF's glyph model
                 layers[i], changed = glyph_ocr.fix_figurines(layers[i], hocr, _png_gray(Path(tmp) / f"p{i}.png"),
