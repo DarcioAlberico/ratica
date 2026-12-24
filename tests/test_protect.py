@@ -1,4 +1,4 @@
-from ratica.protect import is_intact, protect, unprotect, book_players
+from ratica.protect import book_players, is_intact, protect, same_spans, unprotect
 
 
 def test_urls_are_kept():
@@ -200,6 +200,13 @@ def test_a_move_inside_another_move_does_not_count_for_it():
     assert not is_intact("O lance <keep>Nd5</keep> é bom.", ["d5"])
     assert is_intact("Depois de <keep>exd5</keep> vem <keep>d5</keep>.", ["d5", "exd5"])
     assert is_intact("Kasparovs Zug", ["Kasparov"])  # a name takes the endings of its language
+    assert is_intact("Kasparova und Kasparov", ["Kasparov", "Kasparova"])
+    assert is_intact("o lance♘f3, e Nf3+e o rei", ["♘f3", "Nf3+"])  # glued to a word, but not part of it
+
+
+def test_a_correction_that_rewrites_a_kept_name_is_seen():
+    assert not same_spans("Prag ganha.", "Praga ganha.", ["Prag"])
+    assert same_spans("Prag em Praga joga.", "Prag em Praga jogou.", ["Prag"])
 
 
 def test_a_name_is_kept_with_either_apostrophe():

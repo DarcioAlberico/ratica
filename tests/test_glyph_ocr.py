@@ -474,7 +474,9 @@ def test_the_number_of_a_move_stays_one():
     assert glyph_ocr._spelled_anew(_read("12.e5"), "12.e4", 60) == "12.e5"
     assert glyph_ocr._spelled_anew(_read("⌓8...♗e7)"), "8...2€7)", 60) == "⌓8...♗e7)"  # a sign before the number
     assert glyph_ocr._spelled_anew(_read("4♕h6+"), "4.Wh6+", 60) == "4.♕h6+"  # the dot was too faint to be read
+    assert glyph_ocr._spelled_anew(_read("4Nf3+"), "4.Wf3+", 60) == "4.Nf3+"
     assert glyph_ocr._spelled_anew(_read("1]...c5!"), "11...c5!", 60) is None
+    assert glyph_ocr._spelled_anew(_read("e4"), "64", 60) == "e4"  # a number with no dot is a square misread
     assert glyph_ocr._spelled_anew(_read("...e5."), "...¢5.", 60) == "...e5."  # no number
 
 

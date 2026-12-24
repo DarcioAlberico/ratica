@@ -12,6 +12,7 @@ from ratica.contractions import contract, contract_all
     ("às brancas a as pretas de as torres", "às brancas às pretas das torres"),
     ("é a vez de as brancas.", "é a vez das brancas."),
     ("O ATAQUE DE AS BRANCAS", "O ATAQUE DAS BRANCAS"),
+    ("A as brancas resta esperar", "Às brancas resta esperar"),
 ])
 def test_preposition_and_article_are_joined(text, expected):
     assert contract(text, "pt") == expected
@@ -29,6 +30,7 @@ def test_preposition_and_article_are_joined(text, expected):
     "(Karpov.A as brancas)",
     "com o peão a as brancas ganham",  # the a-pawn, the a-file, line a
     "na coluna a as torres dominam",
+    "Coluna a as torres dominam",
     "na variante a o rei escapa",
 ])
 def test_what_the_grammar_keeps_apart_stays(text):
