@@ -365,11 +365,6 @@ CUT_OFF = "the translation reached the engine's length limit and was cut off"
 REFUSED = "the engine refused the text"
 
 
-def _translate_one(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str]:
-    out, status, _ = _translate(src, translate, keep_terms, context)
-    return out, status
-
-
 def _translate(src: str, translate, keep_terms, context: str | None = None, *,
                split_moves: bool = True) -> tuple[str, str, str]:
     """(text, status, why it is the source text) for one text. A text in one of the FORMS is translated in its

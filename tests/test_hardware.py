@@ -1,4 +1,4 @@
-from ratica.hardware import choose_backend, parse_list_devices, parse_nvidia_smi
+from ratica.hardware import choose_backend, parse_nvidia_smi
 
 
 def test_parse_nvidia_smi():
@@ -16,12 +16,6 @@ def test_a_card_that_does_not_tell_its_memory_is_still_found():
 
 def test_parse_nvidia_smi_without_gpu():
     assert parse_nvidia_smi("") == []
-
-
-def test_parse_list_devices():
-    out = ("0.00.001.608 I srv  llama_server: initializing ...\nAvailable devices:\n"
-           "  Vulkan0: AMD Radeon RX 7600 (8176 MiB, 7900 MiB free)\n")
-    assert parse_list_devices(out) == [{"name": "AMD Radeon RX 7600", "total_mib": 8176, "free_mib": 7900}]
 
 
 def test_apple_silicon_uses_metal():

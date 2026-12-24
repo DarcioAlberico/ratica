@@ -235,10 +235,15 @@ def localise(text: str, style: str, source: str = "en", target: str = "en") -> s
     return "".join(out)
 
 
+def _first_letter(text: str, start: int, end: int) -> int | None:
+    """Where the move ``start:end`` has its first letter or figurine, after its number or its dots."""
+    return next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
+
+
 def _localise_move(text: str, start: int, end: int, table: dict[str, str], out: list[str]) -> None:
     """The piece that opens the move ``start:end`` of ``text``, or a pawn's promotion, written from ``table``
     into ``out`` (the characters of ``text``)."""
-    first = next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
+    first = _first_letter(text, start, end)
     if first is None or _CASTLING.match(text, start, end):
         return  # castling: its letters are no piece, and a novelty after it ("0-0N") stays an "N"
     if "Кр" in table and text.startswith("Кр", first):

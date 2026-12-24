@@ -104,6 +104,13 @@ def _book_info(book, chess: bool) -> str:
     return info
 
 
+def _choose(combo: QComboBox, value: str) -> None:
+    """Select the entry of ``combo`` that stands for ``value``, if it has one."""
+    idx = combo.findData(value)
+    if idx >= 0:
+        combo.setCurrentIndex(idx)
+
+
 def _font_frames(name: str) -> dict | None:
     """The frames the diagram font ``name`` draws (style: with coordinates); None for pictures or a font that
     cannot be read."""
@@ -333,30 +340,22 @@ class MainWindow(QMainWindow):
         return self.source_language.currentData()
 
     def set_source(self, code: str):
-        idx = self.source_language.findData(code)
-        if idx >= 0:
-            self.source_language.setCurrentIndex(idx)
+        _choose(self.source_language, code)
 
     def set_target(self, code: str):
-        idx = self.language.findData(code)
-        if idx >= 0:
-            self.language.setCurrentIndex(idx)
+        _choose(self.language, code)
 
     def notation_style(self) -> str:
         return self.notation.currentData() if self.notation.isVisibleTo(self) else "original"
 
     def set_notation(self, code: str):
-        idx = self.notation.findData(code)
-        if idx >= 0:
-            self.notation.setCurrentIndex(idx)
+        _choose(self.notation, code)
 
     def diagram_font(self) -> str:
         return self.diagrams.currentData() if self.diagrams.isVisibleTo(self) else PICTURES
 
     def set_diagrams(self, name: str):
-        idx = self.diagrams.findData(name)
-        if idx >= 0:
-            self.diagrams.setCurrentIndex(idx)
+        _choose(self.diagrams, name)
 
     def diagram_frame(self) -> str:
         return self.frame.currentData()
@@ -365,9 +364,7 @@ class MainWindow(QMainWindow):
         return self.coordinates.isChecked() and self.coordinates.isEnabled()
 
     def set_diagram_style(self, frame: str, coordinates: bool):
-        idx = self.frame.findData(frame)
-        if idx >= 0:
-            self.frame.setCurrentIndex(idx)
+        _choose(self.frame, frame)
         self.coordinates.setChecked(coordinates)
         self._offer_diagram_styles()
 

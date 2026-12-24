@@ -1,13 +1,17 @@
 import pytest
 
 from ratica.docmodel import Block, Book
-from ratica.queue import JobStore, translate_book
+from ratica.queue import JobStore, _translate, translate_book
 
 
 def make_book(*texts, kinds=None):
     kinds = kinds or ["paragraph"] * len(texts)
     return Book(source="x.pdf", title="x",
                 blocks=[Block(id=f"b{i}", kind=k, text=t, page=1) for i, (t, k) in enumerate(zip(texts, kinds))])
+
+
+def _translate_one(*args) -> tuple[str, str]:
+    return _translate(*args)[:2]
 
 
 class Recorder:
@@ -224,7 +228,6 @@ def test_a_lost_full_stop_or_brackets_around_the_source_are_put_back():
 
 def test_brackets_that_hold_comments_come_back_where_they_were():
     """ZGZ: the model dropped the brackets of the comments, made them quotation marks or moved them."""
-    from ratica.queue import _translate_one
     seen = []
 
     def translate(text):
@@ -249,7 +252,6 @@ def test_a_short_bracket_is_left_to_the_model():
 
 
 def test_a_section_number_before_a_short_title_is_kept_as_it_is():
-    from ratica.queue import _translate_one
     seen = []
 
     def translate(text):
@@ -438,7 +440,6 @@ def test_a_question_mark_glued_to_a_kept_move_is_dropped(tmp_path):
 
 def test_a_label_whose_context_is_translated_instead_goes_again_in_quotation_marks():
     """"Example" with its page as context: the model translated the page."""
-    from ratica.queue import _translate_one
     page = "Black wins. In fact, White had already resigned on the previous move, and the fork follows."
 
     def translate(text, context=None):
@@ -489,14 +490,12 @@ def _model(seen, answer=lambda t: f"<{t}>", source="en", target="pt"):
 ])
 def test_puzzle_captions_and_their_stars_are_written_without_the_model(src, expected, sent):
     """The model dropped the stars and the hint after "White to move", and left "Hint:" in English."""
-    from ratica.queue import _translate_one
     seen = []
     assert _translate_one(src, _model(seen), ()) == (expected, "done")
     assert seen == sent
 
 
 def test_spanish_captions_and_other_languages():
-    from ratica.queue import _translate_one
     seen = []
     assert _translate_one("Juegan las blancas y ganan", _model(seen, source="es"), ()) == (
         "As brancas jogam e ganham", "done")
@@ -545,7 +544,6 @@ def test_short_answers_are_not_counted_in_scripts_without_spaces():
 def test_a_translation_from_chinese_may_be_much_longer():
     """204 Chinese characters are some 850 in Portuguese: more than three times as many, it was taken for an answer
     and the paragraph stayed in Chinese."""
-    from ratica.queue import _translate_one
     src = "残局是许多业余棋手最薄弱的环节" * 14
     assert _translate_one(src, lambda text: "O final é a parte mais fraca de muitos amadores. " * 18, ()) == \
         (("O final é a parte mais fraca de muitos amadores. " * 18).strip(), "done")

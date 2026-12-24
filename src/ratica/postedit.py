@@ -14,8 +14,6 @@ do:
 
 A translation whose moves would change is left as it was: a rule fixes words, never notation.
 """
-from __future__ import annotations
-
 import csv
 import re
 from functools import lru_cache

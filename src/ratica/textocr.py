@@ -340,20 +340,14 @@ def _read_pages(exe, doc, pages: list[int], lang: str, on_progress, should_stop)
     workers = max(1, min(len(pages), (os.cpu_count() or 2) // 2))
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(workers) as pool:
         futures = {}
-
-        def stopped() -> bool:
-            if should_stop and should_stop():
-                pool.shutdown(cancel_futures=True)
-                return True
-            return False
         for i in pages:  # pymupdf draws the pages here, one at a time; Tesseract reads them side by side
-            if stopped():
+            if _stopped(pool, should_stop):
                 return None
             boards[i] = board_regions(doc[i])
             _page_image(doc[i], boards[i], Path(tmp) / f"p{i}.png")
             futures[i] = pool.submit(_tesseract_page, exe, tmp, lang, i)
         for n, i in enumerate(pages, start=1):
-            if stopped():
+            if _stopped(pool, should_stop):
                 return None
             layers[i], hocr = futures[i].result()
             if glyphs is not None:  # the figurines Tesseract cannot read, from ChessVisionOFF's glyph model
@@ -363,6 +357,14 @@ def _read_pages(exe, doc, pages: list[int], lang: str, on_progress, should_stop)
             if on_progress:
                 on_progress(n, len(pages))
     return layers, boards, glyphs is not None, figurines
+
+
+def _stopped(pool: ThreadPoolExecutor, should_stop) -> bool:
+    """Whether the reading was asked to stop; the pages not begun yet are left out of ``pool`` then."""
+    stop = bool(should_stop and should_stop())
+    if stop:
+        pool.shutdown(cancel_futures=True)
+    return stop
 
 
 def _tesseract_page(exe, tmp: str, lang: str, i: int) -> tuple[bytes, str]:

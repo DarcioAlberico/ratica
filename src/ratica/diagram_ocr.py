@@ -509,11 +509,16 @@ def read_book(book, model: PieceClassifier | None = None) -> int:
     model = model or load()
     if model is None:
         return 0
-    boards = [(b, read_image(b.image, model)) for b in book.blocks if b.kind == "image" and b.image and not b.fen]
-    boards = [(b, reading) for b, reading in boards if reading]
-    turned = any(upside_down(reading.squares) for _, reading in boards)
-    sure = [(b, reading) for b, reading in boards if not upside_down(reading.squares)
-            and (not turned or {"P", "p"} <= set(reading.squares))]
-    for b, reading in sure:
+    pictures = [b for b in book.blocks if b.kind == "image" and b.image and not b.fen]
+    boards = _upright([(b, reading) for b in pictures if (reading := read_image(b.image, model))])
+    for b, reading in boards:
         b.fen = reading.placement
-    return len(sure)
+    return len(boards)
+
+
+def _upright(boards: list[tuple]) -> list[tuple]:
+    """The (block, reading) of ``boards`` known to be seen from white's side."""
+    upright = [(b, reading) for b, reading in boards if not upside_down(reading.squares)]
+    if len(upright) == len(boards):
+        return boards
+    return [(b, reading) for b, reading in upright if {"P", "p"} <= set(reading.squares)]

@@ -35,13 +35,14 @@ NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor"
               "exterior", "interior", "qualquer"}  # words that look like infinitives
 
 
+def _infinitive(word: str | None) -> bool:
+    return bool(word and INFINITIVE.search(word) and word.lower() not in NOUNS_IN_R)
+
+
 def _join(m: re.Match) -> str:
-    prep, art, word, after = m.group(1), m.group(2), m.group(3), m.group(4)
-    if INFINITIVE.search(word) and word.lower() not in NOUNS_IN_R:
-        return m.group(0)  # "de o capturar": a pronoun and its infinitive
-    if after and INFINITIVE.search(after) and after.lower() not in NOUNS_IN_R:
-        return m.group(0)  # "de as brancas moverem": the subject of an infinitive
-    if prep.lower() == "a" and NAMED_A.search(m.string, 0, m.start()):
+    prep, art, word, after = m.groups()
+    # "de o capturar": a pronoun and its infinitive; "de as brancas moverem": the subject of an infinitive.
+    if _infinitive(word) or _infinitive(after) or prep.lower() == "a" and NAMED_A.search(m.string, 0, m.start()):
         return m.group(0)
     joined = JOIN[(prep.lower(), art.lower())]
     if prep.isupper() and word.isupper():
