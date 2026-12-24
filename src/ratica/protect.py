@@ -115,8 +115,9 @@ def _trim_url(url: str) -> str:
 def _terms_pattern(terms: tuple[str, ...]) -> re.Pattern:
     """One pattern for the whole do-not-translate list (a list read from a file may hold hundreds of names,
     and every paragraph is searched): at each place a term may start, the longest term that ends there as a
-    whole word. Terms never start or end inside a word ("x" must not match the x in "index")."""
-    alternatives = "|".join(re.escape(t) for t in sorted({t for t in terms if t}, key=len, reverse=True))
+    whole word. Terms never start or end inside a word ("x" must not match the x in "index"). The straight apostrophe
+    and the typographic one are the same ("O'Kelly")."""
+    alternatives = "|".join(re.sub("['’]", "['’]", re.escape(t)) for t in sorted({t for t in terms if t}, key=len, reverse=True))
     if not alternatives:
         return re.compile(r"(?!)()")
     return re.compile(r"(?<!\w)(?=((?:" + alternatives + r")(?!\w)))")
@@ -185,8 +186,27 @@ def fill_placeholders(translation: str, spans: list[str]) -> str | None:
 def is_intact(translation: str, spans: list[str]) -> bool:
     """True when ``translation`` has every kept span. A move given more than once must come back as many times (the
     model drops a repeated one); a name may come back once ("Tal won because he played well")."""
-    return all(translation.count(span) >= (times if notation.is_notation_only(span) else 1)
-               for span, times in Counter(spans).items())
+    rest = translation
+    for span, times in sorted(Counter(spans).items(), key=lambda s: -len(s[0])):  # "exd5" before the "d5" in it
+        moves = notation.is_notation_only(span)
+        rest, found = _whole(span, moves).subn("\0", rest)
+        if found < (times if moves else 1):
+            return False
+    return True
+
+
+def same_spans(before: str, after: str, spans: list[str]) -> bool:
+    """A correction that made ``before`` into ``after`` left the kept spans as they were ("Prag" the player did not
+    become the city, "Praga")."""
+    return all(len(_whole(s, True).findall(before)) == len(_whole(s, True).findall(after)) for s in set(spans))
+
+
+def _whole(span: str, alone: bool) -> re.Pattern:
+    """``span``, where it stands on its own if so asked ("d5" is not alone in "Nd5"). A name in a translation need
+    not: it may take an ending ("Kasparovs Zug")."""
+    before = r"(?<![A-Za-z0-9])" if alone and span[0].isalnum() else ""
+    after = r"(?![A-Za-z0-9])" if alone and span[-1].isalnum() else ""
+    return re.compile(before + re.escape(span) + after)
 
 
 def unprotect(text: str) -> str:

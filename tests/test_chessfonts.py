@@ -351,3 +351,8 @@ def test_a_line_of_a_merida_board_is_not_read_as_figurines():
 ])
 def test_squares_typed_in_cyrillic_letters_are_written_in_latin_ones(text, expected):
     assert chessfonts.latin_squares(text) == expected
+
+
+def test_a_cyrillic_piece_with_a_cyrillic_file_is_a_move():
+    from ratica.chessfonts import latin_squares
+    assert latin_squares("Лс1 Крс2 Сс4") == "Лc1 Крc2 Сc4"

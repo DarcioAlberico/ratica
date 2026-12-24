@@ -549,3 +549,39 @@ def test_a_translation_from_chinese_may_be_much_longer():
     src = "残局是许多业余棋手最薄弱的环节" * 14
     assert _translate_one(src, lambda text: "O final é a parte mais fraca de muitos amadores. " * 18, ()) == \
         (("O final é a parte mais fraca de muitos amadores. " * 18).strip(), "done")
+
+
+def test_a_reviewed_text_stays_reviewed_when_a_name_is_added_to_the_list(tmp_path):
+    store = JobStore(tmp_path / "job.db")
+    book = make_book("Tal wins the game.", "Tal won because he played well.")
+    store.load(book)
+    translate_book(book, store, lambda text: f"<{text}>")
+    store.apply_review({"Tal wins the game.": "Tal ganha a partida."}, "en", "pt")
+    store.load(book, keep_terms=["Tal"])
+    assert list(store.statuses().values()) == ["reviewed", "pending"]
+    again = make_book("A new first line.", "Tal wins the game.")  # the text moves: found by what it says
+    store.load(again, keep_terms=["Tal"])
+    translate_book(again, store, lambda text: f"<{text}>", keep_terms=["Tal"])
+    assert store.translations()["b1"] == "Tal ganha a partida."
+
+
+def test_a_review_writes_the_moves_as_the_book_prints_them(tmp_path):
+    store = JobStore(tmp_path / "job.db")
+    book = make_book("Then ♘f3 wins.", "Then Nf3 wins.")
+    store.load(book)
+    translate_book(book, store, lambda text: text.replace("Then", "Então").replace("wins", "ganha"))
+    store.apply_review({"Then Nf3 wins.": "Assim Cf3 ganha."}, "en", "pt")  # one row for both: the same text
+    assert list(store.translations().values()) == ["Assim ♘f3 ganha.", "Assim Nf3 ganha."]
+
+
+def test_a_fixed_correction_never_touches_a_kept_name(tmp_path):
+    """"Prag" is a city to the rules and a player in this book's list."""
+    store = JobStore(tmp_path / "job.db")
+    book = make_book("Prag wins the game.")
+
+    def translate(text):
+        return text.replace("wins the game", "ganha a partida")
+    translate.target = "pt"
+    store.load(book, keep_terms=["Prag"])
+    translate_book(book, store, translate, keep_terms=["Prag"])
+    assert list(store.translations().values()) == ["Prag ganha a partida."]

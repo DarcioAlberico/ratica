@@ -9,7 +9,8 @@ do:
   ("Peão de e" → "Peão e"); a rule with a capital matches only as written;
 - a rule never matches part of a word;
 - ``@casa@`` stands for any of the 64 squares;
-- the longest rule goes first, and what a rule wrote is not touched by the rules after it.
+- the longest rule goes first, and what a rule wrote is not touched by the rules after it: a rule that writes what it
+  found keeps it from the shorter ones ("desistiram de" is not "abandonaram de").
 
 A translation whose moves would change is left as it was: a rule fixes words, never notation.
 """
@@ -26,8 +27,9 @@ POSTEDIT_DIR = Path(__file__).parent / "assets" / "postedit"
 SQUARE = "@casa@"
 SQUARES = tuple(f + r for f in "abcdefgh" for r in "12345678")
 
-# The number of a game or problem: "Partida No. 5", "N. 12", "Não. 3", "#7" → "nº 5" (Brazilian form).
-_NUMBER = re.compile(r"(?<![\w#])(?:N[oº]\.|[Nn]\.|Não\.|n\.º|nº\.)\s?(?=\d)")
+# The number of a game or problem: "Partida No. 5", "N. 12", "Partida Não. 3", "#7" → "nº 5" (Brazilian form). After
+# the end of a sentence "Não." is an answer ("14...d5? Não. 15.Cxd5").
+_NUMBER = re.compile(r"(?<![\w#])(?:N[oº]\.|[Nn]\.|(?<=[a-zí] )Não\.|n\.º|nº\.)\s?(?=\d)")
 _OPENS = re.compile(r"(?:^|[.!?)]\s+)$")  # a sentence starts here: "Nº", else "nº"
 _GAME_HASH = re.compile(r"\b(Partida|Problema|Exercício|Diagrama|Estudo)\s?#\s?(?=\d)")
 
