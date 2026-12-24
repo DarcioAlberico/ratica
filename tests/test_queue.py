@@ -540,3 +540,12 @@ def test_short_answers_are_not_counted_in_scripts_without_spaces():
     assert not _left_out(src, "ここではビショップが主な駒です", "ja")
     assert _left_out(src, "O bispo.", "pt")
     assert not _left_out("Only three words", "Só", "pt")  # too short to tell
+
+
+def test_a_translation_from_chinese_may_be_much_longer():
+    """204 Chinese characters are some 850 in Portuguese: more than three times as many, it was taken for an answer
+    and the paragraph stayed in Chinese."""
+    from ratica.queue import _translate_one
+    src = "残局是许多业余棋手最薄弱的环节" * 14
+    assert _translate_one(src, lambda text: "O final é a parte mais fraca de muitos amadores. " * 18, ()) == \
+        (("O final é a parte mais fraca de muitos amadores. " * 18).strip(), "done")

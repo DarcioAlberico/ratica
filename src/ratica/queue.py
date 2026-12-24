@@ -14,7 +14,7 @@ from pathlib import Path
 from . import contents
 from . import pairs
 from .captions import STARS, caption
-from .docmodel import LABEL, Book, text_hash
+from .docmodel import LABEL, Book, letters, text_hash
 from .notation import is_notation_only, leading, localise
 from .postedit import postedit
 from .protect import (book_players, fill_placeholders, is_intact, kept_terms, protect, unprotect,
@@ -167,7 +167,7 @@ MAX_GROWTH = 3  # a translation longer than 3x its source (+ slack) is an answer
 
 def looks_like_translation(src: str, out: str) -> bool:
     """Reject outputs where the model answered or explained the text instead of translating it."""
-    return len(out) <= MAX_GROWTH * len(src) + 40
+    return len(out) <= MAX_GROWTH * letters(src) + 40
 
 
 OPENING_QUOTES, CLOSING_QUOTES = "“\"‘«„", "”\"’»“"

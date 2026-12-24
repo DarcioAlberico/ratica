@@ -20,18 +20,20 @@ def text_hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
 
-_UNSPACED = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")  # kana and Chinese characters
+UNSPACED = r"\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"  # kana and Chinese characters, written without spaces
+_UNSPACED = re.compile(f"[{UNSPACED}]")
 
 
-def unspaced(text: str) -> int:
-    """How many characters of ``text`` belong to a script written without spaces (Chinese, Japanese)."""
-    return len(_UNSPACED.findall(text))
+def letters(text: str) -> int:
+    """The length of ``text`` as an alphabet would write it: a Chinese or Japanese character is about four letters
+    (measured: 204 Chinese characters are some 850 in Portuguese)."""
+    return len(text) + 3 * len(_UNSPACED.findall(text))
 
 
 def count_words(text: str) -> int:
     """The words of ``text``; two characters of a script written without spaces make about one (measured on
     Chinese and Japanese paragraphs put into English)."""
-    characters = unspaced(text)
+    characters = len(_UNSPACED.findall(text))
     if not characters:
         return len(text.split())
     return characters // 2 + len(re.findall(r"\w+", _UNSPACED.sub(" ", text)))

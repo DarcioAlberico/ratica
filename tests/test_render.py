@@ -1,6 +1,7 @@
 import zipfile
 
 import pymupdf
+import pytest
 from conftest import font_copies, png_bytes
 
 from ratica.docmodel import Block, Book
@@ -171,3 +172,55 @@ def test_the_text_after_a_board_that_fills_the_page_to_its_foot_opens_the_next_p
     assert "Line 9" in doc[0].get_text() and "Black resigned." not in doc[0].get_text()
     first = doc[1].get_text("blocks")[0]
     assert first[4].strip() == "Black resigned." and first[1] < 70  # at the top of the page
+
+
+def test_an_epub_that_cannot_be_written_says_so(tmp_path):
+    """The EPUB library passed over a file it could not write: an old one stayed, reported as the new."""
+    (tmp_path / "out.epub").mkdir()  # in the way, as a file open in a reader is on Windows
+    with pytest.raises(OSError):
+        write_epub(BOOK, TR, tmp_path / "out.epub", lang="tr")
+
+
+def _corners(image: bytes):
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(image))
+    return [pix.pixel(int(pix.width * x), int(pix.height * y)) for y in (.2, .8) for x in (.2, .8)]
+
+
+@pytest.mark.parametrize("how", ["transparent", "upside down", "turned", "on a turned page", "plain"])
+def test_a_picture_looks_as_it_does_on_the_page(tmp_path, how):
+    """The picture was taken from the file as stored: without its transparency (black squares on black) and without
+    the turn the page gives it."""
+    from ratica.extract import extract
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 100, 100), how == "transparent")
+    pix.clear_with() if how == "transparent" else pix.clear_with(255)
+    pix.set_rect(pymupdf.IRect(0, 0, 50, 50), (0, 0, 0, 255) if how == "transparent" else (0, 0, 0))
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox((72, 72, 400, 130), "The board below shows the position after the exchange.")
+    page.insert_image((72, 200, 272, 400), stream=pix.tobytes("png"), rotate=90 if how == "turned" else 0)
+    if how == "upside down":
+        import re
+        xref = page.get_contents()[-1]
+        doc.update_stream(xref, re.sub(rb"200 0 0 200 72 (\S+) cm", lambda m: b"200 0 0 -200 72 %f cm"
+                                       % (float(m[1]) + 200), doc.xref_stream(xref)))
+    if how == "on a turned page":
+        page.set_rotation(90)
+    doc.save(tmp_path / "b.pdf")
+    page = pymupdf.open(tmp_path / "b.pdf")[0]
+    shown = _corners(page.get_pixmap(clip=pymupdf.Rect(72, 200, 272, 400) * page.rotation_matrix).tobytes("png"))
+    assert shown.count((0, 0, 0)) == 1
+    image = next(b for b in extract(tmp_path / "b.pdf").blocks if b.kind == "image")
+    assert _corners(image.image) == shown
+
+
+def test_a_title_padded_with_control_characters_makes_an_epub(tmp_path):
+    from ratica.extract import extract
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "A line of text.")
+    doc.set_metadata({"title": "x"})
+    info = int(doc.xref_get_key(-1, "Info")[1].split()[0])
+    doc.xref_set_key(info, "Title", f"<{(chr(0xfeff) + 'Chess' + chr(0) * 2).encode('utf-16-be').hex()}>")
+    doc.save(tmp_path / "b.pdf")
+    book = extract(tmp_path / "b.pdf")
+    assert book.title == "Chess"
+    assert write_epub(book, {}, tmp_path / "out.epub", lang="pt").exists()

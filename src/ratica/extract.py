@@ -1346,12 +1346,26 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
                 yield from _text_entries(b, at, symbolic, shapes, figurines, chessbase, words)
 
 
+PICTURE_DPI = 200
+
+
+def _picture(b, at: _Page) -> tuple[bytes, str]:
+    """The picture as the page shows it: the file's own, unless it is transparent, turned or mirrored on the page, or
+    of a kind e-readers do not show (JPEG 2000); then drawn from the page."""
+    turn = pymupdf.Matrix(b["transform"]) * at.page.rotation_matrix
+    upright = turn.a > 0 and turn.d > 0 and max(abs(turn.b), abs(turn.c)) < 0.01 * min(turn.a, turn.d)
+    if upright and not b.get("mask") and b["ext"] in ("png", "jpeg", "jpg", "gif"):
+        return b["image"], b["ext"]
+    return pictures.png(at.page, pymupdf.Rect(b["bbox"]) * at.page.rotation_matrix, PICTURE_DPI), "png"
+
+
 def _image_entry(b, at: _Page):
     x0, y0, x1, y1 = b["bbox"]
     if at.scanned and (x1 - x0) * (y1 - y0) >= scanned.SCAN_COVER * abs(at.page.rect):
         return  # the scanned page itself: its diagrams are cut out of it later
     if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
-        yield {"image": b["image"], "ext": b["ext"], "width": x1 - x0, "page": at.number, "in_margin": False,
+        image, ext = _picture(b, at)
+        yield {"image": image, "ext": ext, "width": x1 - x0, "page": at.number, "in_margin": False,
                "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
                "text": "", "size": 0,
                "keep": [], "marker": "", "part": None}
@@ -2183,8 +2197,12 @@ def _arranged(doc, blocks, page_dicts, scans, listed, words, picture_text: bool)
     return blocks
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
 def _title(doc, blocks: list[Block], path: Path) -> str:
-    return doc.metadata.get("title") or next((b.text for b in blocks if b.kind == "heading"), path.stem)
+    title = _CONTROL.sub("", doc.metadata.get("title") or "").strip()  # some are padded with NULs, no XML takes them
+    return title or next((b.text for b in blocks if b.kind == "heading"), path.stem)
 
 
 def _scan_warnings(blocks: list[Block], scans) -> list[str]:
