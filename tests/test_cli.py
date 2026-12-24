@@ -189,3 +189,49 @@ def test_a_missing_review_or_a_broken_pattern_is_a_clear_error(book_pdf, tmp_pat
     assert "nope.csv not found" in capsys.readouterr().err
     assert main(["translate", str(book_pdf), "--to", "pt", "--server-url", "http://x", "--redo-where", "(bispo"]) == 2
     assert "--redo-where: not a regular expression" in capsys.readouterr().err
+
+
+def test_a_book_already_in_the_target_language_is_refused(book_pdf, fake_llama, tmp_path, capsys):
+    """An English book asked for in English took its hours to come back in English; the window does not start it."""
+    url, seen = fake_llama
+    assert main(["translate", str(book_pdf), "--to", "en", "--server-url", url, "--out", str(tmp_path / "o")]) == 2
+    assert "already in English" in capsys.readouterr().err
+    assert not seen and not (tmp_path / "o").exists()
+
+
+@pytest.mark.parametrize("kind", ["damaged", "with a password"])
+def test_a_pdf_that_cannot_be_read_is_a_clear_error(tmp_path, capsys, kind):
+    import pymupdf
+    path = tmp_path / "bad.pdf"
+    if kind == "damaged":
+        path.write_bytes(b"%PDF-1.7 this is not a PDF")
+    else:
+        doc = pymupdf.open()
+        doc.new_page().insert_text((72, 72), "Secret text of the book.")
+        doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw")
+    assert main(["translate", str(path), "--to", "tr"]) == 2
+    err = capsys.readouterr().err
+    assert "error: This PDF cannot be read" in err
+    assert ("password" in err) == (kind == "with a password")
+
+
+def test_an_output_open_in_another_program_is_a_clear_error(book_pdf, monkeypatch, capsys):
+    from ratica import cli
+    from ratica.service import OutputNotWritten
+
+    def translate(*a, **k):
+        raise OutputNotWritten("could not write book.tr.pdf. If another program has it open, close it")
+
+    monkeypatch.setattr(cli, "translate_pdf", translate)
+    assert main(["translate", str(book_pdf), "--to", "tr", "--server-url", "http://x"]) == 1
+    assert "error: could not write book.tr.pdf" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("alone", ["--llama-server", "--model"])
+def test_an_engine_of_one_s_own_needs_its_program_and_its_model(book_pdf, monkeypatch, capsys, alone):
+    """One without the other was dropped without a word, and Ratica's own engine downloaded (5 GB) and used."""
+    from ratica import cli
+    monkeypatch.setattr(cli, "prepare", lambda **k: pytest.fail("downloads Ratica's engine"))
+    monkeypatch.setattr(cli, "load_settings", lambda: None)
+    assert main(["translate", str(book_pdf), "--to", "tr", alone, str(book_pdf)]) == 2
+    assert "--llama-server and --model" in capsys.readouterr().err

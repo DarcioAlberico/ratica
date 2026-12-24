@@ -12,8 +12,10 @@ import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+import pymupdf
+
 from . import boardfonts, diagram_ocr, hardware, install, paths, textocr
-from .docmodel import Book
+from .docmodel import Book, count_words
 from .engine import Engine, EngineConfig, made_with, make_translator
 from .extract import extract
 from .layout import write_layout_pdf
@@ -61,7 +63,7 @@ def save_settings(s: Settings, path=None):
 def estimate_seconds(book: Book, words_per_second: float, done_ids=frozenset(), seconds_per_block: float = 0) -> float:
     """Words over measured speed, plus a fixed cost per paragraph (books have many short ones)."""
     todo = [b for b in book.blocks if b.translatable and b.id not in done_ids]
-    return sum(len(b.text.split()) for b in todo) / words_per_second + len(todo) * seconds_per_block
+    return sum(count_words(b.text) for b in todo) / words_per_second + len(todo) * seconds_per_block
 
 
 ENGINE_START_SECONDS = 45  # loading the model before the first paragraph
@@ -155,6 +157,18 @@ class OutputNotWritten(OSError):
     written, and the translation stays saved."""
 
 
+def unreadable(pdf: Path, error: Exception | None = None) -> str | None:
+    """What to tell of a PDF that cannot be opened, or not read (``error``); None when it opens."""
+    try:
+        with pymupdf.open(pdf) as doc:
+            if doc.needs_pass:
+                return ("This PDF cannot be read: it is protected by a password. Open it in a PDF reader, save a "
+                        "copy without the password, and choose that copy.")
+    except Exception as e:
+        error = error or e
+    return f"This PDF cannot be read:\n{error}" if error else None
+
+
 OWNER_FILE = "source.json"  # in a job's folder: the book it belongs to
 
 
@@ -163,21 +177,26 @@ def _book_id(pdf: Path) -> dict:
             "sha1": hashlib.sha1(pdf.read_bytes()).hexdigest()}
 
 
+def _owner(job: Path) -> dict:
+    """The book a job's folder belongs to; {} when it does not say (no record, or one cut off by a crash)."""
+    try:
+        return json.loads((job / OWNER_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def job_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
     """The folder of ``pdf``'s job in ``out_dir``, which may not be there yet: ``<name>.<lang>.ratica``, or
     ``<name> (2).<lang>.ratica`` and so on when another book of that name has it (one output folder for books of
-    many folders). A job belongs to the book at the same path, or to the same file moved elsewhere; a folder saved
-    before jobs knew their book is taken as it is. The book's output files are named like its folder (see
+    many folders). A job belongs to the book at the same path, or to the same file moved elsewhere; a folder that
+    does not say its book is taken as it is. The book's output files are named like its folder (see
     ``translate_pdf``). Nothing is written: see ``work_dir``."""
     pdf = Path(pdf)
     me = None
     for n in itertools.count(1):
         d = Path(out_dir) / f"{pdf.stem if n == 1 else f'{pdf.stem} ({n})'}.{lang}.ratica"
-        record = d / OWNER_FILE
-        if not record.is_file():
-            return d
-        owner = json.loads(record.read_text(encoding="utf-8"))
-        if owner.get("path") == os.path.normcase(str(pdf.resolve())):
+        owner = _owner(d)
+        if not owner or owner.get("path") == os.path.normcase(str(pdf.resolve())):
             return d
         me = me or _book_id(pdf)
         if owner.get("sha1") == me["sha1"]:
@@ -187,10 +206,9 @@ def job_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
 def work_dir(pdf: Path, out_dir: Path, lang: str) -> Path:
     """``job_dir``, made and marked as the book's."""
     d = job_dir(pdf, out_dir, lang)
-    record = d / OWNER_FILE
-    if not record.is_file():
+    if not _owner(d):
         d.mkdir(parents=True, exist_ok=True)
-        record.write_text(json.dumps(_book_id(Path(pdf))), encoding="utf-8")
+        (d / OWNER_FILE).write_text(json.dumps(_book_id(Path(pdf))), encoding="utf-8")
     return d
 
 
@@ -245,7 +263,7 @@ def translate_pdf(pdf, lang: str, settings: Settings | None = None, out_dir=None
     result = {"finished": finished, "pdf": None, "epub": None, "report": None, "pairs": None,
               "seconds": time.monotonic() - t0}
     if finished:
-        _learn(settings, sum(len(src.split()) for src in to_ask), result["seconds"])
+        _learn(settings, sum(count_words(src) for src in to_ask), result["seconds"])
         _write_outputs(book, store, result, out_dir / f"{name}.{lang}", source, lang, notation_style,
                        reflow_pdf or book.scanned, board)
     return result

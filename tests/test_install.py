@@ -200,3 +200,12 @@ def test_a_download_stopped_midway_keeps_what_it_has_for_later(file_server, tmp_
         download(url, tmp_path / "f.bin", SHA, should_stop=lambda: True)
     assert not (tmp_path / "f.bin").exists()
     assert (tmp_path / "f.bin.part").exists()  # resumed by the next download
+
+
+def test_an_installed_engine_that_lost_its_server_is_installed_again(engine_release, tmp_path):
+    """An antivirus took llama-server.exe away, or a deletion stopped halfway: the new engine could not take the
+    place of the folder left, and every setup failed after its download."""
+    engine_release({"engine.zip": _zip({"llama-server.exe": b"exe", "ggml.dll": b"d"})})
+    server = install_engine("Windows", "cpu")
+    server.unlink()
+    assert install_engine("Windows", "cpu").read_bytes() == b"exe"

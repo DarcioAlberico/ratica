@@ -94,6 +94,14 @@ def test_output_length_is_capped_relative_to_the_input(fake_llama):
     assert long >= 1000  # long paragraphs still have room
 
 
+def test_a_long_chinese_paragraph_has_room_for_its_translation(fake_llama):
+    """A character is most of a word: 480 of them (more than 368 tokens in Portuguese) came back cut off, and the
+    paragraph stayed in Chinese."""
+    url, seen = fake_llama
+    make_translator(url, "zh", "pt")("残局是许多业余棋手最薄弱的环节" * 32)
+    assert seen[0][1]["max_tokens"] >= 480 * 1.5
+
+
 def test_translator_prompt_names_the_languages_and_keep_rule(fake_llama):
     url, seen = fake_llama
     make_translator(url, "en", "tr")("Hello world.")

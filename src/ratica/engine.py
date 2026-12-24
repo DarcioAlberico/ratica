@@ -15,6 +15,7 @@ import psutil
 import requests
 
 from . import lifeline
+from .docmodel import unspaced
 from .queue import CUT_OFF, REFUSED, TextRefused
 
 LANGUAGES = {
@@ -322,8 +323,9 @@ def make_translator(url: str, source: str, target: str, max_tokens: int = 4096):
         return _ask_model(session, url, system, text, limit)
 
     def translate(text: str, context: str | None = None, tight: bool = True) -> str:
-        # A translation is rarely more than ~1.5x its source; the cap stops a model stuck in a loop early.
-        limit = min(max_tokens, len(text) // 2 + 128)
+        # A translation is rarely more than ~1.5x its source; the cap stops a model stuck in a loop early. A
+        # Chinese or Japanese character is most of a word: 480 of them took more than 368 tokens in Portuguese.
+        limit = min(max_tokens, (len(text) + 3 * unspaced(text)) // 2 + 128)
         system = _instructions(prompt, text, context, tight)
         out = ask(system, text, limit)
         if echoes(text, NEVER_ANSWER) or echoes_inside(text, NEVER_ANSWER):  # the book says it: so may its translation

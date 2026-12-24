@@ -170,6 +170,7 @@ def install_engine(system: str, backend: str, on_progress=None, should_stop=None
         raise RuntimeError("llama-server was not found in the downloaded engine")
     if system != "Windows":
         server.chmod(0o755)
+    shutil.rmtree(folder, ignore_errors=True)  # an engine that lost its server (to an antivirus, say)
     tmp.replace(folder)
     shutil.rmtree(downloads, ignore_errors=True)
     return find_server(folder)
