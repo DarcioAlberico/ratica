@@ -60,6 +60,10 @@ WORD_SURE = 0.9  # every glyph of a word read again must be at least this sure
 # ("l" or "I" for 1, "S" for 5, "é" for 6) where a move's square ends ("Rxfl", "bS.", "dé", "Bal" for ♖a1).
 SHORT = 8
 DOUBTED = 80
+BATCH = 256  # glyphs the network reads at a time
+# Words whose "l" a font draws like its "1", so that they spell a move ("el" -> "e1", "Tal" -> "Ta1").
+SPELL_MOVES = frozenset("el El al Al del Del dal Dal bel Bel gel Hal Cal Tal".split())
+MOVE_NUMBER = re.compile(r"[(\[⌓□∆△]*\d+(?!\d)(\.(?!\d))?")  # with its dot or without: "(12.", "⌓8...", "4♕h6"
 RANK_LOOKALIKES = "lIi|ZzSsé"
 LOOKS_LIKE_MOVE = re.compile(r"^(?:\d+\.+)?[^\sa-z]{0,2}[a-h]?x?[a-h][" + re.escape(RANK_LOOKALIKES)
                              + r"][+#†!?.,;:)]*$")
@@ -164,7 +168,11 @@ class GlyphClassifier:
         return [self.classes[int(j)] for j in best], p[np.arange(len(p)), best]
 
     def probabilities(self, glyphs: list[np.ndarray]) -> np.ndarray:
-        """Gray pictures of glyphs (0-255, any size, dark ink on light paper) -> (n, classes) probabilities."""
+        """Gray pictures of glyphs (0-255, any size, dark ink on light paper) -> (n, classes) probabilities. They are
+        read ``BATCH`` at a time: a dense page holds thousands, which together take gigabytes."""
+        return np.concatenate([self._batch(glyphs[k:k + BATCH]) for k in range(0, len(glyphs), BATCH)])
+
+    def _batch(self, glyphs: list[np.ndarray]) -> np.ndarray:
         x = np.stack([np.round(_bilinear(g, SIDE, SIDE)) for g in glyphs])[:, None].astype(np.float32) / 255
         for w, b in self.convs:
             x = np.maximum(PieceClassifier._conv(x, w, b), 0)
@@ -625,13 +633,19 @@ def _first_reads(model: GlyphClassifier, flat: list[np.ndarray], words: list[lis
     reads, unsure, stacked, k = [], [], [], 0
     for n, glyphs in enumerate(words):
         row = []
-        for picture, shape, _, _ in glyphs:
+        for picture, shape, top, height in glyphs:
+            shape = shape or _low_comma(picture, top, height, chars[k])
             row.append(_glyph_read(picture, shape, chars[k], sure[k], zero[k]))
             k += 1
         row = _number(row)
         _second_looks(n, row, glyphs, unsure, stacked)
         reads.append([[read] for read in row])
     return reads, unsure, stacked
+
+
+def _low_comma(picture: np.ndarray, top: int, height: int, char: str) -> str:
+    """A straight comma, stretched to the network's square, looks like a slash; but a slash is as tall as its word."""
+    return "," if char == "/" and len(picture) <= 0.5 * height and top >= 0.5 * height else ""
 
 
 def _glyph_read(picture: np.ndarray, shape: str, char: str, sure: float, zero: float) -> tuple[str, float, float]:
@@ -784,17 +798,34 @@ def _read_anew(words: list[Word], new_text: dict[int, str], gray: np.ndarray, mo
             tries.setdefault(i, []).append(read)
             if min(p for _, p in read) >= WORD_SURE:
                 del pending[i]
-                reading = _spelled_anew(read, new_text.get(i, words[i].text))
+                reading = _spelled_anew(read, new_text.get(i, words[i].text), words[i].sure)
                 if reading is not None:
                     new_text[i] = reading
                     whole.add(i)
     return tries, whole
 
 
-def _spelled_anew(read: list[tuple[str, float]], current: str) -> str | None:
-    """The notation the glyphs read spell, if it is not the word's ``current`` text."""
+def _spelled_anew(read: list[tuple[str, float]], current: str, sure: int = 0) -> str | None:
+    """The notation the glyphs read spell, if it is not the word's ``current`` text, which Tesseract was ``sure`` of
+    (0 to 100). A word it is sure of stays a word (``SPELL_MOVES``), and the number of a move a number, with its dot."""
+    if sure >= DOUBTED and current.strip(CLOSING + "!?") in SPELL_MOVES:
+        return None
     reading = _marks_kept(_notation_reading([c for c, _ in read], current), current)
+    numbered = MOVE_NUMBER.match(current)
+    if numbered and numbered.group(1):
+        reading = _with_number(reading)
     return reading if reading != current and notation.is_notation_only(reading) else None
+
+
+def _with_number(reading: str) -> str:
+    """``reading`` with the number that opens it, its dot put back when that was too faint to be read; "" when it opens
+    with none, or what follows is no move ("1]...c5")."""
+    number = MOVE_NUMBER.match(reading)
+    if number is None or number.group(1):
+        return reading if number else ""
+    move = reading[number.end():]
+    opens = move[:1].isalpha() or move[:1] in tuple(FIGURINES)
+    return f"{number.group()}.{move}" if opens and notation.is_notation_only(move) else ""
 
 
 def _put_signs(words: list[Word], new_text: dict[int, str], tries: dict[int, list], whole: set[int]) -> None:

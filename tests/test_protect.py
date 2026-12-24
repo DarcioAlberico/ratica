@@ -1,4 +1,4 @@
-from ratica.protect import is_intact, protect, unprotect, book_players
+from ratica.protect import book_players, is_intact, protect, same_spans, unprotect
 
 
 def test_urls_are_kept():
@@ -192,3 +192,23 @@ def test_the_players_of_a_game_line_without_its_code_are_kept(text, kept):
 def test_a_sentence_with_a_dash_is_no_game_line():
     from ratica.protect import protect
     assert protect("White wins - Black is lost, A short game.")[1] == []
+
+
+def test_a_move_inside_another_move_does_not_count_for_it():
+    """"d5" was found in "exd5" and in "Nd5": a move the model dropped or changed passed as kept."""
+    assert not is_intact("Depois de <keep>exd5</keep> as pretas jogam.", ["exd5", "d5"])
+    assert not is_intact("O lance <keep>Nd5</keep> é bom.", ["d5"])
+    assert is_intact("Depois de <keep>exd5</keep> vem <keep>d5</keep>.", ["d5", "exd5"])
+    assert is_intact("Kasparovs Zug", ["Kasparov"])  # a name takes the endings of its language
+    assert is_intact("Kasparova und Kasparov", ["Kasparov", "Kasparova"])
+    assert is_intact("o lance♘f3, e Nf3+e o rei", ["♘f3", "Nf3+"])  # glued to a word, but not part of it
+
+
+def test_a_correction_that_rewrites_a_kept_name_is_seen():
+    assert not same_spans("Prag ganha.", "Praga ganha.", ["Prag"])
+    assert same_spans("Prag em Praga joga.", "Prag em Praga jogou.", ["Prag"])
+
+
+def test_a_name_is_kept_with_either_apostrophe():
+    for name in ("O'Kelly", "O’Kelly"):
+        assert protect("Then O'Kelly and O’Kelly play.", [name])[1] == ["O'Kelly", "O’Kelly"]

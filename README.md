@@ -115,7 +115,7 @@ This fork translates chess books without touching a single move.
   "Gambito do Rei"); a book in another language gets the English list, whose terms name the meaning. In
   Portuguese, prepositions are joined with their articles after translation ("de as brancas" → "das brancas").
 - **Notation in the output** is as in the book by default; `--notation letters` writes the target language's
-  letters (`Nf3` → `Cf3` in Portuguese) and `--notation figurine` writes figurines (`♘f3`). The conversion is done
+  letters (`Nf3` → `Cf3` in Portuguese, `Кf3` in Russian) and `--notation figurine` writes figurines (`♘f3`). The conversion is done
   without the model. In the app, the same choice is the *Chess moves* row, shown when the book has moves or
   diagrams; the window also shows what was noticed about the PDF (scanned pages, an OCR text layer) and, after the
   translation, opens the review.
@@ -130,8 +130,9 @@ This fork translates chess books without touching a single move.
   `models/piece_classifier.pt` from ChessVisionOFF into Ratica's data folder, under `models/`
   (`%LOCALAPPDATA%\Ratica\models` on Windows); Ratica does not ship it. Ratica runs it with numpy alone, reads
   each board twice at two scales, and keeps a position only when both readings agree, every square is read with at
-  least 99% certainty and the position is possible; any other board stays a picture. `ratica fonts` says whether
-  the model is installed. In the app, these are the *Diagrams* and *PDF* rows.
+  least 99% certainty and the position is possible; any other board stays a picture. So does a board seen from
+  black's side and, in a book that prints some so, one without pawns of both colours: nothing tells which way
+  round it is. `ratica fonts` says whether the model is installed. In the app, these are the *Diagrams* and *PDF* rows.
 - **Scanned books**: a scan with no text layer is read by Ratica itself with
   [Tesseract](https://github.com/tesseract-ocr/tesseract), the free OCR program, when it is installed (on Windows,
   the UB Mannheim installer, with the data of the book's language; elsewhere the `tesseract-ocr` package, or name

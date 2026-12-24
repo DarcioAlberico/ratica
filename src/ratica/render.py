@@ -287,7 +287,7 @@ def write_epub(book: Book, translations: dict[str, str], path, lang: str, board=
     ebook.add_item(epub.EpubNcx())
     ebook.add_item(epub.EpubNav())
     ebook.spine = ["nav", *items]
-    epub.write_epub(str(path), ebook)
+    epub.write_epub(str(path), ebook, {"raise_exceptions": True})  # else a file in use is passed over in silence
     return path
 
 

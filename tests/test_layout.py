@@ -994,3 +994,63 @@ def test_the_dots_already_on_the_page_are_not_written_again():
     assert [c for c, *_ in _characters(page)] == ["."] * 3
     _write_dots(page, row, [*dots, dots[-1] + row.pitch])
     assert [c for c, *_ in _characters(page)] == ["."] * 4
+
+
+def test_bookmarks_to_named_places_and_other_files_keep_where_they_go(tmp_path):
+    """Writing the whole outline again lost the named destinations (as LaTeX writes them), and a bookmark to another
+    file stopped the PDF from being written at all."""
+    doc = pymupdf.open(make_source(tmp_path / "src.pdf"))
+    names, tree, root, first, second = (doc.get_new_xref() for _ in range(5))
+    doc.update_object(names, f"<</Names[(sec1)[{doc[1].xref} 0 R/XYZ 72 500 null]]>>")
+    doc.update_object(tree, f"<</Dests {names} 0 R>>")
+    doc.xref_set_key(doc.pdf_catalog(), "Names", f"{tree} 0 R")
+    doc.update_object(root, f"<</Type/Outlines/First {first} 0 R/Last {second} 0 R/Count 2>>")
+    doc.update_object(first, f"<</Title(Chapter 1: Hash Tables)/Parent {root} 0 R/Next {second} 0 R"
+                             "/A<</S/GoTo/D(sec1)>>>>")
+    doc.update_object(second, f"<</Title(Answers)/Parent {root} 0 R/Prev {first} 0 R"
+                              "/A<</S/GoToR/F(answers.pdf)/D[1/XYZ 0 700 0]>>>>")
+    doc.xref_set_key(doc.pdf_catalog(), "Outlines", f"{root} 0 R")
+    doc.save(tmp_path / "marked.pdf")
+    book = extract(tmp_path / "marked.pdf")
+    out = write_layout_pdf(book, translate_all(book, {"Chapter 1: Hash Tables": "Bölüm 1: Hash Tabloları"}),
+                           tmp_path / "out.pdf")
+    before, after = (pymupdf.open(p).get_toc(simple=False) for p in (tmp_path / "marked.pdf", out))
+    assert [e[1] for e in after] == ["Bölüm 1: Hash Tabloları", "Answers"]
+    assert [e[2] for e in after] == [e[2] for e in before] == [2, -1]
+    assert after[1][3]["file"] == "answers.pdf"
+
+
+def test_a_translation_without_spaces_is_shared_between_its_boxes():
+    """Chinese has no blanks to split at: all of it went into the first box, and the second page stayed empty."""
+    from ratica.docmodel import Part
+    from ratica.layout import split_for_parts
+    box = (0, 0, 100, 10)
+    text = "白方的车控制着开放线，黑方的兵无法前进。因此白方有充足的时间走12.Nf3来加强进攻。"
+    first, second = split_for_parts(text, [Part(1, box, chars=100), Part(2, box, chars=100)])
+    assert first + second == text
+    assert 0.35 < len(first) / len(text) < 0.65
+    for share in range(5, 100, 5):  # no line starts with a closing sign, no move is cut in two
+        first, second = split_for_parts(text, [Part(1, box, chars=share), Part(2, box, chars=100 - share)])
+        assert second[0] not in "，。" and ("12.Nf3" in first or "12.Nf3" in second)
+
+
+def test_text_that_reads_back_with_fewer_letters_still_fits():
+    """Hindi is shaped, and a soft hyphen or a zero-width space draws nothing: read back, the text had fewer letters
+    than were written, and was taken for one that did not fit however large its box."""
+    from ratica.layout import _fit
+    box = pymupdf.Rect(50, 50, 500, 500)
+    css = "* { font-size: 11px; }"
+    for text in ("स्थिति बोर्ड पर प्यादा", "As tabelas de disper\u200bsão guardam pa\u00adres."):
+        assert _fit(text, css, box)[0] == 1.0
+    assert _fit("स्थिति बोर्ड पर प्यादा " * 60, css, pymupdf.Rect(50, 50, 90, 60))[0] < 0.5
+
+
+def test_a_label_in_another_script_is_as_large_as_a_latin_one(tmp_path):
+    """The width of a label beside its text was measured with a font without Cyrillic or Greek: its box came out so
+    narrow that "Понедельник" was written at 2.8 points."""
+    book = _label_page(tmp_path)
+    label = book.blocks[0]
+    out = write_layout_pdf(book, {label.id: "Понедельник", book.blocks[1].id: "Библиотека открыла новый читальный зал."},
+                           tmp_path / "out.pdf")
+    sizes = _sizes(pymupdf.open(out)[0], "Понедельник")
+    assert sizes and min(sizes) > 0.9 * label.parts[0].size

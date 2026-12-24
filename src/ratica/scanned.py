@@ -12,13 +12,15 @@ boxes into the PDF it makes (``annotated_diagrams``). Ratica uses those, and loo
 """
 import json
 from collections import deque
+from itertools import product
 from typing import NamedTuple
 
 import pymupdf
 
 from . import pictures
 
-SCAN_COVER = 0.6  # a picture over this share of the page makes it a scanned page …
+SCAN_COVER = 0.6  # pictures over this share of the page make it a scanned page …
+COVER_GRID = 20  # points looked at across and down the page, to tell how much of it is covered
 INVISIBLE_SHARE = 0.9  # … when nearly all its text is invisible (or it has none)
 CHESSVISIONOFF = "ChessVisionOFF"  # the start of the producer of every PDF ChessVisionOFF writes
 CHESSVISIONOFF_DIAGRAMS = "chessvisionoff-diagramas.json"  # the file in the PDF with its diagram boxes
@@ -37,13 +39,21 @@ CROP_DPI = 200
 
 
 def picture_cover(page) -> float:
-    """The share of the page under its largest picture."""
-    area = abs(page.rect)
-    best = 0.0
+    """The share of the page under pictures, together: some scanners store a page in strips."""
+    if page.rect.is_empty:
+        return 0.0
+    covered = set()
     for img in page.get_images(full=True):
         for r in page.get_image_rects(img[0]):
-            best = max(best, abs(r & page.rect) / area if area else 0)
-    return best
+            covered.update(product(_grid_points(r.x0, r.x1, page.rect.width),
+                                   _grid_points(r.y0, r.y1, page.rect.height)))
+    return len(covered) / COVER_GRID ** 2
+
+
+def _grid_points(start: float, end: float, length: float) -> range:
+    """Which of the ``COVER_GRID`` points along ``length`` are between ``start`` and ``end``."""
+    first, last = (round(v / length * COVER_GRID) for v in (start, end))
+    return range(max(first, 0), min(last, COVER_GRID))
 
 
 def invisible_share(page) -> float:

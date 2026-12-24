@@ -129,3 +129,87 @@ def test_boxes_in_another_unit_than_points_fall_back_to_ratica_s_detector(tmp_pa
     pdf = _scan(tmp_path, diagrams=json.dumps({"unidade": "px", "paginas": {"0": []}}))
     assert scanned.annotated_diagrams(pymupdf.open(pdf)) == {}
     assert len([b for b in extract(pdf).blocks if b.kind == "image"]) == 1
+
+
+def test_a_page_scanned_in_strips_is_a_scan(tmp_path):
+    """Some scanners store a page as several pictures: none covered the page, and the translation was printed over the
+    picture's words."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    grey = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 60, 20), False)
+    grey.clear_with(230)
+    for k in range(4):
+        page.insert_image((0, k * 210.5, 595, (k + 1) * 210.5), pixmap=grey, keep_proportion=False)
+    page.insert_textbox((72, 80, 520, 180), "White keeps the better game after the exchange of the queens.",
+                        render_mode=3)
+    doc.save(tmp_path / "strips.pdf")
+    book = extract(tmp_path / "strips.pdf")
+    assert book.scanned_pages == {1}
+    assert [b.kind for b in book.blocks] == ["paragraph"]  # the strips are the page, not pictures of the book
+
+
+def _scanned_page(doc, boards, texts):
+    picture = pymupdf.open()
+    drawn = picture.new_page(width=595, height=842)
+    for x, y in boards:
+        _board(drawn, x, y)
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=drawn.get_pixmap(dpi=100).tobytes("png"))
+    for y, text in texts:
+        page.insert_textbox((72, y, 520, y + 90), text, render_mode=3)
+
+
+def test_two_diagrams_after_one_text_keep_their_order(tmp_path):
+    doc = pymupdf.open()
+    _scanned_page(doc, [(200, 200), (200, 420)], [(80, "White wins in both of these positions."),
+                                                  (640, "The second one is by far the harder.")])
+    doc.save(tmp_path / "two.pdf")
+    ids = [b.id for b in extract(tmp_path / "two.pdf").blocks if b.kind == "image"]
+    assert ids == ["s00001d0", "s00001d1"]
+
+
+def test_a_diagram_on_a_page_with_only_the_end_of_a_paragraph_stays(tmp_path):
+    doc = pymupdf.open()
+    _scanned_page(doc, [], [(600, "The paragraph begins on this page and it goes on over to the")])
+    _scanned_page(doc, [(200, 300)], [(80, "next page where White wins the game in the diagram.")])
+    doc.save(tmp_path / "tail.pdf")
+    book = extract(tmp_path / "tail.pdf")
+    assert [(b.kind, b.page) for b in book.blocks] == [("paragraph", 1), ("image", 2)]
+    assert not any("no text layer" in w for w in book.warnings)
+
+
+def _page_with_a_picture_apart(doc, board):
+    """A page some scanners make: its words in one picture, a diagram in another over it."""
+    page = doc.new_page(width=595, height=842)
+    page.insert_image(page.rect, stream=pymupdf.open().new_page(width=595, height=842).get_pixmap().tobytes("png"))
+    drawn = pymupdf.open().new_page(width=180, height=180)
+    if board:
+        _board(drawn, 10, 10)
+    else:
+        drawn.draw_rect((10, 60, 170, 90), color=None, fill=(0.93, 0.93, 0.93))
+    page.insert_image((200, 200, 380, 380), stream=drawn.get_pixmap(dpi=150).tobytes("png"))
+    page.insert_textbox((72, 80, 520, 180), "White keeps the better game after the exchange of the queens.",
+                        render_mode=3)
+
+
+def test_a_picture_apart_from_the_scanned_page_is_in_the_book_once(tmp_path):
+    """The board is cut out of the page as its diagram, so its own picture would show it again; a picture that is no
+    diagram, or a board the detector does not see, has only its own."""
+    doc = pymupdf.open()
+    _page_with_a_picture_apart(doc, board=True)
+    _page_with_a_picture_apart(doc, board=False)
+    doc.save(tmp_path / "apart.pdf")
+    pictures = [(b.page, b.id[0]) for b in extract(tmp_path / "apart.pdf").blocks if b.kind == "image"]
+    assert pictures == [(1, "s"), (2, "b")]
+
+
+def test_the_cover_of_many_small_pictures(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    grey = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 8, 8), False)
+    grey.clear_with(200)
+    assert scanned.picture_cover(page) == 0
+    for k in range(4):  # the left half, and twice over in part
+        page.insert_image((0, 100 * k, 200, 100 * k + 100), pixmap=grey, keep_proportion=False)
+    page.insert_image((-50, -50, 100, 100), pixmap=grey)
+    assert scanned.picture_cover(page) == 0.5

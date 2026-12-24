@@ -332,3 +332,17 @@ def test_a_line_without_text_is_no_row():
     from ratica.extract import _rows
     (row,) = _rows([{"text": "", "bbox": (62, 0, 100, 13), "spans": []}, _cell("Opening ", 62, 105)])
     assert row["text"] == "Opening"
+
+
+def test_a_picture_stands_in_its_own_column(tmp_path):
+    """A picture followed whichever text was printed at its height, often the other column's."""
+    from conftest import png_bytes
+    text = "The knight goes to the square in front of the pawn and White keeps a small advantage in the endgame."
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for x, y, name in ((50, 80, "One"), (50, 300, "Two"), (50, 470, "Three"), (320, 80, "Four"), (320, 560, "Five")):
+        page.insert_textbox((x, y, x + 220, y + 120), f"{name}. {text}", fontname="tiro", fontsize=10)
+    page.insert_image((360, 400, 500, 540), stream=png_bytes(300, 300))
+    doc.save(tmp_path / "b.pdf")
+    assert [b.text.split(".")[0] or b.kind for b in extract(tmp_path / "b.pdf").blocks] == \
+        ["One", "Two", "Three", "Four", "image", "Five"]

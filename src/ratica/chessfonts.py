@@ -272,7 +272,7 @@ def _inline_piece(span: dict, after: dict | None) -> str | None:
 # Russian books type some squares with the Cyrillic letters that look like a, c and e ("1. е4 с5 21. а3"): one
 # move in twenty in the Fischer book. Next to a rank and outside a word they are the file letters.
 _CYRILLIC_FILES = str.maketrans("асех", "acex")  # and х, the Cyrillic kha, for the x of a capture ("♘хе7")
-_CYRILLIC_SQUARE = re.compile(r"(?<![^\W\d_])([♔-♟KQRBN]?[a-hасе]?[x×:х]?[a-hасе][1-8])(?!\w)")
+_CYRILLIC_SQUARE = re.compile(r"(?<![^\W\d_])((?:Кр|[♔-♟KQRBNФЛСКЦДТО])?[a-hасе]?[x×:х]?[a-hасе][1-8])(?!\w)")
 # A pawn's capture named by its two files ("bа", "dс"): one of them Latin, the files side by side.
 _CYRILLIC_PAWN_CAPTURE = re.compile(r"(?<![^\W\d_])([a-hасе])([a-hасе])(?![^\W\d_])")
 

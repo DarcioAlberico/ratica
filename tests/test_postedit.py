@@ -54,3 +54,24 @@ def test_the_book_gets_the_corrections_as_it_is_translated():
     translate.target = "pt"
     assert _translate("The e-pawn falls and Black resigned.", translate, (), None) == (
         "O peão e cai e as pretas abandonaram.", "done", "")
+
+
+def test_a_rule_for_a_result_leaves_the_same_word_with_another_sense():
+    """"desistiram" is resigning on its own, giving up something with a complement; the same with the other verbs."""
+    for text in ("As pretas desistiram de atacar.", "As brancas renunciaram ao roque.", "Ele abdica do centro.",
+                 "A torre ocupa a primeira coluna aberta.", "É uma segunda coluna de ataque."):
+        assert postedit(text, "pt") == text
+    assert postedit("As pretas desistiram.", "pt") == "As pretas abandonaram."
+    assert postedit("A dama na primeira coluna.", "pt") == "A dama na primeira fileira."
+
+
+def test_correct_portuguese_is_not_corrected():
+    for text in ("Isso dá uma impressão errada da posição.", "Igualar é difícil aqui.", "Ele jogou no evento de Linares."):
+        assert postedit(text, "pt") == text
+    assert postedit("No evento de um empate, joga-se de novo.", "pt") == "No caso de um empate, joga-se de novo."
+    assert postedit("Igualar é 12.Bxe4", "pt") == "Igual é 12.Bxe4"
+
+
+def test_a_no_before_a_move_is_not_the_number_of_a_game():
+    assert postedit("E se 14...d5? Não. 15.Cxd5 ganha.", "pt") == "E se 14...d5? Não. 15.Cxd5 ganha."
+    assert postedit("Partida Não. 5", "pt") == "Partida nº 5"

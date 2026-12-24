@@ -454,3 +454,44 @@ def test_a_bracket_is_told_by_its_shape_and_the_move_after_it_is_read():
 ])
 def test_which_glyphs_are_brackets(picture, shape):
     assert glyph_ocr._shape(picture, 0, 24) == shape
+
+
+def _read(text, sure=0.99):
+    return [(c, sure) for c in text]
+
+
+def test_a_word_tesseract_is_sure_of_is_not_made_a_move():
+    """The font's "l" and "1" are one shape: "el" was written "e1" all over Spanish books, and "Tal" "Ta1"."""
+    assert glyph_ocr._spelled_anew(_read("e1"), "el", 95) is None
+    assert glyph_ocr._spelled_anew(_read("Ta1"), "Tal,", 92) is None
+    assert glyph_ocr._spelled_anew(_read("e1"), "el", 40) == "e1"  # it doubted the word
+    assert glyph_ocr._spelled_anew(_read("Rel"), "Rel", 95) is None
+
+
+def test_the_number_of_a_move_stays_one():
+    assert glyph_ocr._spelled_anew(_read("Q2.e4"), "12.e4", 90) is None
+    assert glyph_ocr._spelled_anew(_read("♕2.e4"), "12.e4", 90) is None
+    assert glyph_ocr._spelled_anew(_read("12.e5"), "12.e4", 60) == "12.e5"
+    assert glyph_ocr._spelled_anew(_read("⌓8...♗e7)"), "8...2€7)", 60) == "⌓8...♗e7)"  # a sign before the number
+    assert glyph_ocr._spelled_anew(_read("4♕h6+"), "4.Wh6+", 60) == "4.♕h6+"  # the dot was too faint to be read
+    assert glyph_ocr._spelled_anew(_read("4Nf3+"), "4.Wf3+", 60) == "4.Nf3+"
+    assert glyph_ocr._spelled_anew(_read("1]...c5!"), "11...c5!", 60) is None
+    assert glyph_ocr._spelled_anew(_read("e4"), "64", 60) == "e4"  # a number with no dot is a square misread
+    assert glyph_ocr._spelled_anew(_read("...e5."), "...¢5.", 60) == "...e5."  # no number
+
+
+def test_a_low_short_slash_is_a_comma():
+    comma, slash = np.zeros((9, 4)), np.zeros((30, 12))
+    assert glyph_ocr._low_comma(comma, 24, 33, "/") == ","
+    assert glyph_ocr._low_comma(slash, 0, 33, "/") == "" and glyph_ocr._low_comma(comma, 24, 33, "a") == ""
+
+
+def test_a_page_of_many_glyphs_is_read_in_parts(tmp_path):
+    """All the glyphs of a dense page at once took gigabytes."""
+    _, model, meta = _model_files(tmp_path)
+    classifier = glyph_ocr.load(model, meta)
+    glyphs = [np.random.default_rng(k).integers(0, 256, (32, 32)).astype(np.uint8) for k in range(glyph_ocr.BATCH + 3)]
+    sizes, part = [], classifier._batch
+    classifier._batch = lambda g: sizes.append(len(g)) or part(g)
+    whole = classifier.probabilities(glyphs)
+    assert sizes == [glyph_ocr.BATCH, 3] and np.allclose(whole[-3:], part(glyphs[-3:]), atol=1e-6)

@@ -394,3 +394,20 @@ def test_a_reviewed_paragraph_is_not_translated_again(tmp_path):
     assert store.apply_review({"The bishop pair.": "O par dos bispos."}, "en", "pt") == 1
     assert store.redo_where("bispos") == 0
     assert store.translations() == {"p1-0": "O par dos bispos."}
+
+
+def test_text_written_without_spaces_counts_its_words():
+    """A Chinese paragraph is one "word" between spaces: a book of hours was announced in minutes, and its speed
+    (one word a paragraph) learned for the next books."""
+    zh = "在国际象棋的开局阶段，双方首先应当争夺中心，因为控制中心的一方能够更自由地调动自己的棋子。"  # 25 to 30 in English
+    book = Book("x.pdf", "x", [Block("b0", "paragraph", zh, 1)])
+    assert 15 <= estimate_seconds(book, words_per_second=1.0) <= 35
+
+
+def test_a_job_whose_record_was_cut_off_is_taken_up_again(tmp_path):
+    from ratica.service import OWNER_FILE, job_dir, work_dir
+    pdf = tmp_path / "book.pdf"
+    pdf.write_bytes(b"%PDF")
+    d = work_dir(pdf, tmp_path, "pt")
+    (d / OWNER_FILE).write_text("", encoding="utf-8")  # the computer went off while it was written
+    assert job_dir(pdf, tmp_path, "pt") == d

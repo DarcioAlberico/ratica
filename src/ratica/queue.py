@@ -14,11 +14,11 @@ from pathlib import Path
 from . import contents
 from . import pairs
 from .captions import STARS, caption
-from .docmodel import LABEL, Book, text_hash
-from .notation import is_notation_only, leading, localise
+from .docmodel import LABEL, Book, letters, text_hash
+from .notation import FIGURINES, is_notation_only, leading, localise
 from .postedit import postedit
-from .protect import (book_players, fill_placeholders, is_intact, kept_terms, protect, unprotect,
-                      with_placeholders)
+from .protect import (book_players, fill_placeholders, is_intact, kept_terms, protect, same_spans,
+                      unprotect, with_placeholders)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS blocks (
@@ -63,12 +63,18 @@ class JobStore:
         self._settings(made_with or {})
         rows = [(b.id, block_key(b.text, keep_terms), b.text, int(b.translatable)) for b in book.blocks]
         # A block whose text changed (new PDF, or improved extraction) starts over; text that
-        # was already translated elsewhere is still reused through its hash.
+        # was already translated elsewhere is still reused through its hash. A reviewer's translation of the same
+        # text stays when only the names to keep changed, and is saved under the new hash.
         self.db.executemany("""
             INSERT INTO blocks (id, hash, src, translatable) VALUES (?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET hash = excluded.hash, src = excluded.src,
-                translatable = excluded.translatable, out = NULL, status = 'pending'
+                translatable = excluded.translatable,
+                out = CASE WHEN blocks.status = 'reviewed' AND blocks.src = excluded.src THEN blocks.out END,
+                status = CASE WHEN blocks.status = 'reviewed' AND blocks.src = excluded.src THEN 'reviewed'
+                    ELSE 'pending' END
             WHERE blocks.hash != excluded.hash OR blocks.translatable != excluded.translatable""", rows)
+        self.db.execute("INSERT OR REPLACE INTO cache (hash, out, status, reason) "
+                        "SELECT hash, out, status, reason FROM blocks WHERE status = 'reviewed'")
         current = {b.id for b in book.blocks}
         stale = [(i,) for (i,) in self.db.execute("SELECT id FROM blocks") if i not in current]
         self.db.executemany("DELETE FROM blocks WHERE id = ?", stale)
@@ -111,7 +117,8 @@ class JobStore:
             translation = reviewed.get(pairs.original_key(src, source))
             if translation is None:
                 continue
-            text = localise(translation, "letters", target, source)  # the moves as the job keeps them
+            style = "figurine" if any(c in FIGURINES for c in src) else "letters"
+            text = localise(translation, style, target, source)  # the moves as the book prints them
             if text != out:
                 changed += 1
             self.db.execute("UPDATE blocks SET out = ?, status = 'reviewed', reason = '' WHERE id = ?", (text, block_id))
@@ -167,7 +174,7 @@ MAX_GROWTH = 3  # a translation longer than 3x its source (+ slack) is an answer
 
 def looks_like_translation(src: str, out: str) -> bool:
     """Reject outputs where the model answered or explained the text instead of translating it."""
-    return len(out) <= MAX_GROWTH * len(src) + 40
+    return len(out) <= MAX_GROWTH * letters(src) + 40
 
 
 OPENING_QUOTES, CLOSING_QUOTES = "“\"‘«„", "”\"’»“"
@@ -358,11 +365,6 @@ CUT_OFF = "the translation reached the engine's length limit and was cut off"
 REFUSED = "the engine refused the text"
 
 
-def _translate_one(src: str, translate, keep_terms, context: str | None = None) -> tuple[str, str]:
-    out, status, _ = _translate(src, translate, keep_terms, context)
-    return out, status
-
-
 def _translate(src: str, translate, keep_terms, context: str | None = None, *,
                split_moves: bool = True) -> tuple[str, str, str]:
     """(text, status, why it is the source text) for one text. A text in one of the FORMS is translated in its
@@ -504,7 +506,9 @@ def _ask(src: str, translate, keep_terms, context: str | None) -> tuple[str, str
             out = _unglue(tagged, out)
         why = _fault(out, tagged, spans, target)
         if not why:
-            return postedit(unprotect(out), target), "done", ""
+            plain = unprotect(out)
+            edited = postedit(plain, target)
+            return edited if same_spans(plain, edited, spans) else plain, "done", ""
     return src, "kept_source", why
 
 

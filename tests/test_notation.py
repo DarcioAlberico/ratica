@@ -208,3 +208,20 @@ def test_the_dots_are_part_of_the_move():
     tagged, spans_kept = protect("Threatening ...f6-f5.")
     assert spans_kept == ["...f6-f5"] and "<keep>...f6-f5</keep>" in tagged
     assert notation.localise("then ...Rb1 and ...Nc8", "letters", "en", "pt") == "then ...Tb1 and ...Cc8"
+
+
+@pytest.mark.parametrize("text, source, expected", [
+    ("Крe2 и Фd4, затем Лxf7", "ru", "Ke2 и Qd4, затем Rxf7"),
+    ("Сg5 Кf3 e8Ф", "ru", "Bg5 Nf3 e8Q"),
+    ("Тad1", "uk", "Rad1"),
+    ("Цe2 Дd4 Тf7 Оg5 Кf3", "bg", "Ke2 Qd4 Rf7 Bg5 Nf3"),
+    ("Lg5 Sf3 Dd4 Td1", "sv", "Bg5 Nf3 Qd4 Rd1"),
+    ("Mf3 Gg5 Bd1", "id", "Qf3 Bg5 Rd1"),
+])
+def test_the_letters_of_other_languages_are_pieces(text, source, expected):
+    assert notation.localise(text, "letters", source, "en") == expected
+
+
+def test_a_russian_reader_gets_russian_letters():
+    assert notation.localise("Kf1 Nf3", "letters", "en", "ru") == "Крf1 Кf3"
+    assert kept("После Крe2 ферзь на d4") == ["Крe2", "d4"]

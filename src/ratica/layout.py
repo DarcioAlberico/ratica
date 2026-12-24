@@ -26,7 +26,7 @@ import pymupdf
 
 from . import figurines, glyph_images
 from .htmltext import CSS as MOVE_CSS, text_html
-from .docmodel import Block, Book, Part
+from .docmodel import UNSPACED, Block, Book, Part
 from .pdfsave import save_compact
 
 MIN_SCALE = 0.6  # below this the text would be too small to read: keep the original instead
@@ -49,19 +49,24 @@ MEASURES, SHORTER = 8, 0.5  # tries, and points taken off the box each time, whe
 BODY_KINDS = {"paragraph", "item"}
 
 
+# Where a line may be broken: after a word, or after any character of a script without spaces, but not before the
+# signs that close or after those that open.
+_BREAKABLE = re.compile(rf"[「『（《“]*(?:[{UNSPACED}]|[^\s{UNSPACED}、。，．！？：；）」』》”]+)?[、。，．！？：；）」』》”]*\s*")
+
+
 def split_for_parts(text: str, parts: list[Part]) -> list[str]:
     """Split a translation over the boxes a paragraph originally spanned, in proportion to their length."""
     if len(parts) <= 1:
         return [text]
-    words = text.split()
+    words = [w for w in _BREAKABLE.findall(" ".join(text.split())) if w]
     total = sum(max(p.chars, 1) for p in parts)
     pieces, start, seen = [], 0, 0
     for p in parts[:-1]:
         seen += max(p.chars, 1)
         end = max(start + 1, min(len(words) - 1, round(len(words) * seen / total)))
-        pieces.append(" ".join(words[start:end]))
+        pieces.append("".join(words[start:end]).strip())
         start = end
-    pieces.append(" ".join(words[start:]))
+    pieces.append("".join(words[start:]).strip())
     return pieces
 
 
@@ -115,6 +120,14 @@ def _chars(text: str) -> int:
     return len("".join(unicodedata.normalize("NFKC", text).split()))
 
 
+def _read_back(body: str, css: str) -> int:
+    """The letters of the text that are read back when it has all the room it needs: fewer than were written for a
+    shaped script (Hindi) or characters that draw nothing (a soft hyphen, a zero-width space)."""
+    with _scratch_page(2010, 2010) as page:
+        page.insert_htmlbox(pymupdf.Rect(0, 0, 2000, 2000), body, css=css, archive=_fonts)
+        return _chars(page.get_text())
+
+
 def _fit(body: str, css: str, rect: pymupdf.Rect) -> tuple[float, pymupdf.Rect]:
     """How much the text must shrink to fit ``rect`` (1.0 = not at all, 0.0 = it does not fit), and the box to
     write it in.
@@ -125,16 +138,20 @@ def _fit(body: str, css: str, rect: pymupdf.Rect) -> tuple[float, pymupdf.Rect]:
     of them are written.
     """
     want = _chars(html.unescape(re.sub(r"<[^>]+>", "", body)))
+    readable = None  # measured only for a text that seems cut off
     rect = pymupdf.Rect(rect)
     for _ in range(MEASURES):
         if rect.is_empty or rect.height < 1:
             break
         with _scratch_page(rect.x1 + 10, rect.y1 + 10) as page:
             spare, scale = page.insert_htmlbox(rect, body, css=css, scale_low=0, archive=_fonts)
-            whole = _chars(page.get_text()) >= want
+            written = _chars(page.get_text())
         if spare < 0:
             break
-        if whole:
+        if written < want and readable is None:
+            readable = _read_back(body, css)
+            want = min(want, readable)
+        if written >= want:
             return scale, rect
         rect.y1 -= SHORTER
     return 0.0, rect
@@ -391,9 +408,12 @@ def _boxes(part: Part) -> list[pymupdf.Rect]:
     return [pymupdf.Rect(b) for b in part.boxes] or [pymupdf.Rect(part.rect)]
 
 
-def _text_width(text: str, part: Part) -> float:
-    font = ("tibo" if part.bold else "tiro") if part.serif else ("hebo" if part.bold else "helv")
-    return pymupdf.get_text_length(text, fontname=font, fontsize=part.size)
+def _text_width(body: str, part: Part, block: Block) -> float:
+    """The width of ``body`` (HTML) on one line at full size, as it is written: in whatever font has its script."""
+    with _scratch_page(4010, 210) as page:
+        page.insert_htmlbox(pymupdf.Rect(0, 0, 4000, 200), body, css=_css(part, block, align="left"), archive=_fonts)
+        words = page.get_text("words")
+    return max((w[2] for w in words), default=0) - min((w[0] for w in words), default=0)
 
 
 def _inline_labels(items):
@@ -401,12 +421,12 @@ def _inline_labels(items):
     ("Monday  The library opened…"). The label is written at full size, and the text's first line starts
     after the translated label, however long it got. Returns {label item index: rect} and new items."""
     labels, items = {}, list(items)
-    for i, (lab, lab_text, _) in enumerate(items):
+    for i, (lab, lab_text, lab_block) in enumerate(items):
         j = _beside(items, i, lab) if lab.lines == 1 else None
         if j is None:
             continue
         par, par_text, par_block = items[j]
-        labels[i], par = _moved_over(lab, lab_text, par)
+        labels[i], par = _moved_over(lab, _text_width(html.escape(lab_text), lab, lab_block) + 1, par)
         items[j] = (par, par_text, par_block)
     return labels, items
 
@@ -422,10 +442,9 @@ def _beside(items, i: int, lab: Part) -> int | None:
     return None
 
 
-def _moved_over(lab: Part, lab_text: str, par: Part) -> tuple[pymupdf.Rect, Part]:
-    """The box of the label ``lab`` at full size, and ``par``, the text beside it, starting after it."""
+def _moved_over(lab: Part, width: float, par: Part) -> tuple[pymupdf.Rect, Part]:
+    """The box of the label ``lab`` at full size (``width``), and ``par``, the text beside it, starting after it."""
     first = _boxes(par)[0]
-    width = _text_width(lab_text, lab) + 1
     gap = max(first.x0 - lab.rect[2], 0.3 * par.size)
     label = pymupdf.Rect(lab.rect[0], lab.rect[1], lab.rect[0] + width, lab.rect[3] + 2)
     start = lab.rect[0] + width + gap  # where the text's first line may begin now
@@ -639,9 +658,7 @@ def _plan_picture(part: Part, block: Block, body: str) -> Placement:
     css = _css(part, block)
     need = _needed_scale(body, css, rect)
     if part.lines == 1:  # one line stays one line: no second line runs into the picture below
-        width = pymupdf.get_text_length(html.unescape(re.sub(r"<[^>]+>", "", body)),
-                                        fontname=("tibo" if part.bold else "tiro") if part.serif else
-                                        ("hebo" if part.bold else "helv"), fontsize=part.size)
+        width = _text_width(body, part, block)
         need = min(need, (rect.width - 2) / width if width else 1.0)
     return Placement(part, block, body, rect, min(need, 1.0))
 
@@ -1205,17 +1222,14 @@ def _put_back_links(page, links: list[dict]):
 
 def _translate_outline(doc, book: Book, translations: dict[str, str]):
     """The book's outline (the bookmarks beside its pages) with the titles its translated blocks have, translated.
-    A title that is no block's text (one the outline words its own way) stays as it is."""
-    toc = doc.get_toc(simple=False)
+    A title that is no block's text (one the outline words its own way) stays as it is, and so does where each
+    entry goes: ``set_toc`` cannot write back every destination ``get_toc`` reads."""
     titles = {" ".join(b.text.split()): translations[b.id] for b in book.blocks
               if b.translatable and translations.get(b.id) not in (None, b.text)}
-    changed = False
-    for entry in toc:
-        title = titles.get(" ".join(entry[1].split()))
-        if title:
-            entry[1], changed = title, True
-    if changed:
-        doc.set_toc(toc)
+    for _, title, _, place in doc.get_toc(simple=False):
+        translated = titles.get(" ".join(title.split()))
+        if translated:
+            doc.xref_set_key(place["xref"], "Title", pymupdf.get_pdf_str(translated))
 
 
 def write_layout_pdf(book: Book, translations: dict[str, str], path, unplaced: dict[str, str] | None = None) -> Path:

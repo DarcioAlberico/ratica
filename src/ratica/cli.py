@@ -19,7 +19,8 @@ from .detect import detect_language
 from .engine import LANGUAGES, language_name
 from .extract import extract
 from .notation import NOTATION_STYLES
-from .service import Settings, book_estimate, load_settings, prepare, translate_pdf
+from .service import (OutputNotWritten, Settings, book_estimate, load_settings, prepare, translate_pdf,
+                      unreadable)
 
 
 def _err(msg, end="\n"):
@@ -134,24 +135,37 @@ def translate_command(a) -> int:
         _err("error: there is no text to translate in this PDF")
         return 2
     source = _source(a, book)
+    if source == a.to:
+        _err(f"error: the book is already in {language_name(source)} (if it is not, give its language with --source)")
+        return 2
     settings = _settings(a, book)
-    result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
-                           keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
-                           notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
-                           diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates,
-                           book=book, review=a.review, redo_where=a.redo_where or "")
+    try:
+        result = translate_pdf(pdf, a.to, settings, out_dir=a.out, source=source, server_url=a.server_url,
+                               keep_terms=keep, on_progress=_progress_printer(), reflow_pdf=a.reflow,
+                               notation_style=a.notation, diagram_font=a.diagram_font or "", ocr=not a.no_ocr,
+                               diagram_frame=a.diagram_frame, diagram_coordinates=not a.no_diagram_coordinates,
+                               book=book, review=a.review, redo_where=a.redo_where or "")
+    except OutputNotWritten as e:
+        _err(f"\nerror: {e}")
+        return 1
     _err("")
     _say_written(result)
     return 0
 
 
 def _problem(a, pdf: Path) -> str | None:
-    """What stops the translation before it starts: no such PDF, no such diagram font."""
+    """What stops the translation before it starts: a PDF or an option that cannot be used."""
     if not pdf.exists():
         return f"{pdf} not found"
-    if getattr(a, "review", None) and not Path(a.review).exists():
+    return unreadable(pdf) or _option_problem(a)
+
+
+def _option_problem(a) -> str | None:
+    if bool(a.llama_server) != bool(a.model):
+        return "--llama-server and --model go together: the engine's program and the model it runs"
+    if a.review and not Path(a.review).exists():
         return f"{a.review} not found"
-    if getattr(a, "redo_where", None):
+    if a.redo_where:
         try:
             re.compile(a.redo_where)
         except re.error as e:

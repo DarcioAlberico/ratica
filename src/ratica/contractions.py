@@ -24,6 +24,9 @@ JOIN = {
 # Right after a comma or a full stop, "A" is a player's initial ("Shirov,A as pretas"), not the preposition.
 PAIR = re.compile(r"(?<![,.])\b(de|em|por|a)\s+(o|a|os|as)\s+([^\W\d_]{3,})\b(?=(?:\s+([^\W\d_]+))?)", re.I)
 INFINITIVE = re.compile(r"(?:ar|er|ir|or|arem|erem|irem|orem|armos|ermos|irmos)$", re.I)
+# The "a" of the a-file is no preposition: "o peão a as brancas ganham".
+NAMED_A = re.compile(r"\b(?:colunas?|pe(?:ão|ões)(?: [^\W\d_]+d[oa]s?)?|variantes?|linha|plano|diagrama|grupo)\s+$",
+                     re.I)
 INVERTED = re.compile("[¡¿]")  # only Spanish opens an exclamation or a question
 NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor", "calor", "ar", "humor",
               "jogadores", "lugares", "pares", "valores",
@@ -32,14 +35,19 @@ NOUNS_IN_R = {"lugar", "par", "valor", "jogador", "mar", "bar", "colar", "favor"
               "exterior", "interior", "qualquer"}  # words that look like infinitives
 
 
+def _infinitive(word: str | None) -> bool:
+    return bool(word and INFINITIVE.search(word) and word.lower() not in NOUNS_IN_R)
+
+
 def _join(m: re.Match) -> str:
-    prep, art, word, after = m.group(1), m.group(2), m.group(3), m.group(4)
-    if INFINITIVE.search(word) and word.lower() not in NOUNS_IN_R:
-        return m.group(0)  # "de o capturar": a pronoun and its infinitive
-    if after and INFINITIVE.search(after) and after.lower() not in NOUNS_IN_R:
-        return m.group(0)  # "de as brancas moverem": the subject of an infinitive
+    prep, art, word, after = m.groups()
+    # "de o capturar": a pronoun and its infinitive; "de as brancas moverem": the subject of an infinitive.
+    if _infinitive(word) or _infinitive(after) or prep.lower() == "a" and NAMED_A.search(m.string, 0, m.start()):
+        return m.group(0)
     joined = JOIN[(prep.lower(), art.lower())]
-    if prep[0].isupper():
+    if prep.isupper() and word.isupper():
+        joined = joined.upper()
+    elif prep[0].isupper():
         joined = joined[0].upper() + joined[1:]
     return f"{joined} {word}"
 

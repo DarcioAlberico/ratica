@@ -466,3 +466,131 @@ def test_an_unreadable_list_file_is_refused(qtbot, ready, tmp_path, monkeypatch)
     empty.write_text("# nothing yet\n", encoding="utf-8")
     assert not w.set_keep_file(empty)
     assert "no names" in warnings[1]
+
+
+def test_a_scan_opened_after_a_pause_is_still_read_to_its_end(qtbot, ready, book_pdf, tmp_path, monkeypatch):
+    """The pause of the last translation stopped the reading of the next scan at its first page: the rest was read
+    while the book "opened", with no progress shown."""
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(book_pdf.read_bytes())
+    stopped = []
+
+    def readable(pdf, on_progress=None, should_stop=None):
+        if on_progress:
+            stopped.append(should_stop())
+        return book_pdf
+
+    monkeypatch.setattr(gui.textocr, "pending", lambda pdf: 3)
+    monkeypatch.setattr(gui.textocr, "readable", readable)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.pause_button.click()
+    _open(qtbot, w, scan)
+    assert stopped == [False]
+
+
+def test_the_speed_learned_from_a_book_counts_for_the_next_one(qtbot, monkeypatch, book_pdf, fake_llama):
+    from dataclasses import replace
+    url, _ = fake_llama
+    saved = [replace(READY, words_per_second=1.0)]
+    monkeypatch.setattr(gui, "load_settings", lambda: saved[0])
+    monkeypatch.setattr(Settings, "is_current", lambda self: True)
+
+    def translate(*a, **k):
+        saved[0] = replace(READY, real_words_per_second=0.01)  # as ``service._learn`` saves it
+        return {"finished": True, "pdf": None, "epub": None, "report": None, "pairs": None, "seconds": 60.0}
+
+    monkeypatch.setattr(gui, "translate_pdf", translate)
+    w = gui.MainWindow(server_url=url)
+    qtbot.addWidget(w)
+    _open(qtbot, w, book_pdf)
+    w.set_target("tr")
+    assert "hours" not in w.estimate.text()
+    with qtbot.waitSignal(w.job_done, timeout=20000):
+        w.start_button.click()
+    assert "hours" in w.estimate.text()
+
+
+def test_a_setup_that_fails_stops_showing_progress(qtbot, monkeypatch):
+    def prepare(on_progress, log):
+        on_progress("speed test", 0, 1)
+        raise RuntimeError("no engine could start")
+
+    warned = []
+    monkeypatch.setattr(gui, "load_settings", lambda: None)
+    monkeypatch.setattr(gui, "prepare", prepare)
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda parent, title, text: warned.append(text))
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    with qtbot.waitSignal(w.job_done, timeout=5000):
+        w.setup_button.click()
+    assert "no engine could start" in warned[0] and "no engine could start" in w.setup_status.text()
+    assert w.setup_button.isEnabled() and not w.setup_progress.isVisibleTo(w)
+
+
+def test_the_downloads_cannot_be_deleted_while_setup_writes_them(qtbot, monkeypatch):
+    go_on = threading.Event()
+    monkeypatch.setattr(gui, "load_settings", lambda: None)
+    monkeypatch.setattr(gui, "downloads_size", lambda: 2_000_000_000)  # what an earlier, stopped setup left
+    monkeypatch.setattr(gui, "prepare", lambda **k: go_on.wait(10) and READY)
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    assert "delete" in w.storage.text()
+    with qtbot.waitSignal(w.job_done, timeout=10000):
+        w.setup_button.click()
+        assert w.storage.text() == ""
+        go_on.set()
+    assert "delete" in w.storage.text()
+
+
+def test_closing_the_window_while_translating_shows_no_error(qtbot, ready, book_pdf, monkeypatch, tmp_path):
+    """Closing stops the engine; the translation then "failed", and said so in a message over the closed window."""
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    engine_stopped, warned = threading.Event(), []
+
+    def translate(*a, **k):
+        engine_stopped.wait(10)
+        raise ConnectionError("the engine is gone")
+
+    monkeypatch.setattr(gui, "translate_pdf", translate)
+    monkeypatch.setattr(gui.lifeline, "stop_all", engine_stopped.set)
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda parent, title, text: warned.append(text))
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    w.show()
+    _open(qtbot, w, book_pdf)
+    w.set_target("tr")
+    w.start_button.click()
+    w.close()
+    qtbot.waitUntil(lambda: (tmp_path / "home" / "logs" / "last-error.txt").exists(), timeout=5000)
+    qtbot.wait(100)
+    assert warned == []
+
+
+def test_another_book_does_not_keep_the_last_one_s_result(qtbot, ready, book_pdf, fake_llama):
+    url, _ = fake_llama
+    w = gui.MainWindow(server_url=url)
+    qtbot.addWidget(w)
+    _open(qtbot, w, book_pdf)
+    w.set_target("tr")
+    with qtbot.waitSignal(w.job_done, timeout=20000):
+        w.start_button.click()
+    assert "Done" in w.status.text()
+    _open(qtbot, w, book_pdf)
+    assert w.status.text() == "" and not w.progress.isVisibleTo(w)
+
+
+def test_a_scan_that_cannot_be_read_is_no_longer_being_read(qtbot, ready, book_pdf, monkeypatch, tmp_path):
+    def readable(pdf, on_progress=None, should_stop=None):
+        raise RuntimeError("Tesseract stopped")
+
+    monkeypatch.setenv("RATICA_HOME", str(tmp_path / "home"))
+    warned = []
+    monkeypatch.setattr(gui.textocr, "pending", lambda pdf: 3)
+    monkeypatch.setattr(gui.textocr, "readable", readable)
+    monkeypatch.setattr(gui.QMessageBox, "warning", lambda parent, title, text: warned.append(text))
+    w = gui.MainWindow()
+    qtbot.addWidget(w)
+    with qtbot.waitSignal(w.job_done, timeout=5000):
+        w.open_pdf(book_pdf)
+    assert "Tesseract stopped" in warned[0] and "reading" not in w.book_info.text()

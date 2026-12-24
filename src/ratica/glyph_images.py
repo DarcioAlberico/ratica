@@ -313,9 +313,12 @@ def _sign_sized(block: dict, rect: pymupdf.Rect) -> bool:
 def _reading(block: dict, known: dict) -> tuple[str, tuple[float, float]] | None:
     """``read_shape`` of the picture, read once for all the pictures with the same image and mask."""
     image, mask = block.get("image") or b"", block.get("mask") or b""
-    key = hashlib.md5(image + b"/" + mask).hexdigest()
+    stencil = not mask and block.get("colorspace") == 0  # one bit a pixel, painted where it is 1
+    key = hashlib.md5(image + b"/" + mask + b"/stencil" * stencil).hexdigest()
     if key not in known:
         ink = _picture_ink(image, mask)
+        if ink and stencil:
+            ink.ink = [1 - v for v in ink.ink]
         known[key] = read_shape(ink) if ink else None
     return known[key]
 

@@ -224,7 +224,7 @@ def _page_figure(doc, pno: int, blocks, states, translations) -> str:
         for p in b.parts:
             if p.page != pno:
                 continue
-            x0, y0, x1, y1 = p.rect
+            x0, y0, x1, y1 = pymupdf.Rect(p.rect) * page.rotation_matrix  # the page as it is shown
             boxes.append(f"<rect x='{x0:.1f}' y='{y0:.1f}' width='{x1 - x0:.1f}' height='{y1 - y0:.1f}' "
                          f"style='stroke:{colour};fill:{colour}'><title>{html.escape(tip)}</title></rect>")
     return (f"<figure><figcaption>página {pno}</figcaption><svg viewBox='0 0 {w:.0f} {h:.0f}' "

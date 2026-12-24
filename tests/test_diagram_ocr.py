@@ -197,7 +197,6 @@ def test_a_sure_and_plausible_reading_is_kept():
     FakeModel(_squares("k7/8/8/8/8/8/8/K6k")),  # two black kings
     FakeModel(_squares("P7/8/8/8/8/8/8/K6k")),  # a pawn on the last rank
     FakeModel(_squares("8/8/8/8/8/8/8/8")),  # nothing on the board: a picture that is no diagram
-    FakeModel(_squares("k7/PPP5/8/8/8/8/ppp5/K7")),  # white's pawns above black's: seen from black's side
 ])
 def test_a_doubtful_reading_keeps_the_picture(model):
     assert diagram_ocr.read_gray(_board_picture(), model) is None
@@ -338,3 +337,29 @@ def _double_frame(margin=30, side=320, band_below=False):
 def test_a_double_frame_run_into_one_band_on_a_side_is_cut_there_as_deep_as_across():
     assert diagram_ocr._frame(_double_frame()) == (26, 26, 354, 354)  # inside the thin line, all round
     assert diagram_ocr._frame(_double_frame(band_below=True)) == (26, 26, 354, 354)
+
+
+class OneAfterAnother:
+    """Answers each board (looked at twice) with the next of the positions."""
+
+    def __init__(self, *placements):
+        self.models = [FakeModel(_squares(p)) for p in placements]
+        self.calls = 0
+
+    def probabilities(self, cells):
+        self.calls += 1
+        return self.models[(self.calls - 1) // 2].probabilities(cells)
+
+
+def test_an_ending_without_pawns_stays_a_picture_in_a_book_with_boards_seen_from_black(tmp_path):
+    """Nothing tells which way round such a board is, and a turned one was drawn as another position."""
+    gray = (_board_picture() * 255).astype(np.uint8)
+    png = pymupdf.Pixmap(pymupdf.csGRAY, gray.shape[1], gray.shape[0], gray.tobytes(), False).tobytes("png")
+    ending, turned = "8/8/8/3k4/8/3K4/3R4/8", "k7/PPP5/8/8/8/8/ppp5/K7"
+
+    def fens(*placements):
+        blocks = [Block(f"b{i}", "image", "", 1, image=png, image_ext="png", width=180) for i in range(len(placements))]
+        diagram_ocr.read_book(Book("b.pdf", "Book", blocks), OneAfterAnother(*placements))
+        return [b.fen for b in blocks]
+    assert fens(ending, FEN) == [ending, FEN]
+    assert fens(ending, turned, FEN) == ["", "", FEN]

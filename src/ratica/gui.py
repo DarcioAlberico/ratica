@@ -6,7 +6,6 @@ import time
 import traceback
 from pathlib import Path
 
-import pymupdf
 from PySide6.QtCore import QLocale, QObject, QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
@@ -15,12 +14,13 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
 
 from . import __version__, boardfonts, lifeline, notation, paths, textocr
 from .detect import detect_language
+from .docmodel import count_words
 from .engine import LANGUAGES
 from .extract import extract
 from .keeplist import FILE_FILTER, FILE_TYPES, KeepListError, parse_text, read_file, unique
 from .queue import JobStore
 from .service import (book_estimate, downloads_size, job_dir, load_settings, prepare, remove_downloads,
-                      translate_pdf)
+                      translate_pdf, unreadable)
 
 ISSUES_URL = "https://github.com/kaanncavdar/ratica/issues"
 
@@ -92,29 +92,23 @@ def _muted(text=""):
     return lbl
 
 
-def _unreadable(pdf: Path, error: Exception) -> str:
-    """What to tell of a PDF that cannot be opened."""
-    try:
-        with pymupdf.open(pdf) as doc:
-            locked = doc.needs_pass
-    except Exception:
-        locked = False
-    if locked:
-        return ("This PDF cannot be read: it is protected by a password. Open it in a PDF reader, save a copy "
-                "without the password, and choose that copy.")
-    return f"This PDF cannot be read:\n{error}"
-
-
 def _book_info(book, chess: bool) -> str:
     """The line under the book's name: its pages and words, whether it is a chess book, and the warnings."""
     pages = max((b.page for b in book.blocks), default=0)
-    words = sum(len(b.text.split()) for b in book.blocks if b.translatable)
+    words = sum(count_words(b.text) for b in book.blocks if b.translatable)
     info = f"{pages} page{'s' if pages != 1 else ''} · {words:,} words to translate"
     if chess:
         info += " · chess book: the moves are kept as they are"
     # What the extraction noticed (scanned pages, a text layer from OCR) is the reader's to know too.
     info += "".join(f"<br>⚠ {html.escape(w[:1].upper() + w[1:])}" for w in book.warnings)
     return info
+
+
+def _choose(combo: QComboBox, value: str) -> None:
+    """Select the entry of ``combo`` that stands for ``value``, if it has one."""
+    idx = combo.findData(value)
+    if idx >= 0:
+        combo.setCurrentIndex(idx)
 
 
 def _font_frames(name: str) -> dict | None:
@@ -346,30 +340,22 @@ class MainWindow(QMainWindow):
         return self.source_language.currentData()
 
     def set_source(self, code: str):
-        idx = self.source_language.findData(code)
-        if idx >= 0:
-            self.source_language.setCurrentIndex(idx)
+        _choose(self.source_language, code)
 
     def set_target(self, code: str):
-        idx = self.language.findData(code)
-        if idx >= 0:
-            self.language.setCurrentIndex(idx)
+        _choose(self.language, code)
 
     def notation_style(self) -> str:
         return self.notation.currentData() if self.notation.isVisibleTo(self) else "original"
 
     def set_notation(self, code: str):
-        idx = self.notation.findData(code)
-        if idx >= 0:
-            self.notation.setCurrentIndex(idx)
+        _choose(self.notation, code)
 
     def diagram_font(self) -> str:
         return self.diagrams.currentData() if self.diagrams.isVisibleTo(self) else PICTURES
 
     def set_diagrams(self, name: str):
-        idx = self.diagrams.findData(name)
-        if idx >= 0:
-            self.diagrams.setCurrentIndex(idx)
+        _choose(self.diagrams, name)
 
     def diagram_frame(self) -> str:
         return self.frame.currentData()
@@ -378,9 +364,7 @@ class MainWindow(QMainWindow):
         return self.coordinates.isChecked() and self.coordinates.isEnabled()
 
     def set_diagram_style(self, frame: str, coordinates: bool):
-        idx = self.frame.findData(frame)
-        if idx >= 0:
-            self.frame.setCurrentIndex(idx)
+        _choose(self.frame, frame)
         self.coordinates.setChecked(coordinates)
         self._offer_diagram_styles()
 
@@ -433,7 +417,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_storage(self):
         """The size of the downloads, with a link to delete them (nothing while they are in use)."""
-        size = 0 if self.busy or self.server_url else downloads_size()
+        in_use = self.busy or not self.setup_button.isEnabled()  # translating, or setup downloads them
+        size = 0 if in_use or self.server_url else downloads_size()
         self.storage.setText(f'Downloaded engine and model: {size / 1e9:.1f} GB · <a href="remove">delete</a>'
                              if size else "")
 
@@ -514,6 +499,8 @@ class MainWindow(QMainWindow):
             b.setEnabled(False)
         self.book_name.setText(f"<b>{html.escape(pdf.name)}</b>")
         self.book_info.setText("Reading the book…")
+        self.status.setText("")  # it was the last book's
+        self.progress.setVisible(False)
         self._refresh()
 
         def work():
@@ -521,11 +508,12 @@ class MainWindow(QMainWindow):
                 pages = textocr.pending(pdf) if read_scan else 0
                 self.bridge.done.emit(("scan needed", pages) if pages else ("book", extract(textocr.readable(pdf))))
             except Exception as e:  # a damaged PDF, or one with a password
-                self.bridge.done.emit(("unreadable", _unreadable(pdf, e)))
+                self.bridge.done.emit(("unreadable", unreadable(pdf, e)))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _show_book(self, book):
+        self.busy = False
         self.book = book
         chess = is_chess_book(self.book)
         self.book_info.setText(_book_info(self.book, chess))
@@ -541,8 +529,7 @@ class MainWindow(QMainWindow):
     def read_scan(self, pages: int):
         """Read a scanned book's pages with Tesseract in the background, then open the copy with their text."""
         self.busy = True
-        self.book = None
-        self.book_name.setText(f"<b>{self.pdf.name}</b>")
+        self.pause_requested = False  # a pause was of the last translation
         self.book_info.setText(f"A scanned book with no text layer: reading its {pages} pages with Tesseract "
                                "(only this once; the result is kept)…")
         self._refresh()
@@ -562,6 +549,7 @@ class MainWindow(QMainWindow):
     def run_setup(self):
         self.setup_button.setEnabled(False)
         self.setup_progress.setVisible(True)
+        self._refresh_storage()
 
         def work():
             try:
@@ -569,7 +557,7 @@ class MainWindow(QMainWindow):
                             log=lambda m: self.bridge.stage.emit(m, 0, 0))
                 self.bridge.done.emit(("setup", s))
             except Exception as e:
-                self.bridge.failed.emit(f"Setup failed: {e}")
+                self.bridge.done.emit(("setup failed", f"Setup failed: {e}"))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -653,51 +641,63 @@ class MainWindow(QMainWindow):
 
     def _on_done(self, payload):
         kind, value = payload
-        if kind in ("book", "unreadable", "scan needed"):  # the book opened by ``open_pdf``
-            self.busy = False
-            if kind == "book":
-                self._show_book(value)
-            elif kind == "scan needed":
-                self.read_scan(value)
-            else:
-                self.book_info.setText("")
-                self._refresh()
-                QMessageBox.warning(self, "Ratica", value)
-                self.book_opened.emit(None)
-            return
-        if kind == "scan":
-            self.busy = False
-            self.status.setText("")
-            self.open_pdf(value, read_scan=False)
-            return
-        if kind == "setup":
-            self.settings = value
-            self.setup_progress.setVisible(False)
-            self.setup_button.setEnabled(True)  # for when the downloads are deleted and setup is needed again
-            self._refresh()
-            self.job_done.emit(value)
-            return
+        {"book": self._show_book, "unreadable": self._on_unreadable, "scan needed": self.read_scan,
+         "scan": self._on_scan_read, "setup": self._on_setup, "setup failed": self._on_setup_failed,
+         "translate": self._on_translated}[kind](value)
+
+    def _on_unreadable(self, message: str):
+        self.busy = False
+        self.book_info.setText("")
+        self._refresh()
+        QMessageBox.warning(self, "Ratica", message)
+        self.book_opened.emit(None)
+
+    def _on_scan_read(self, pdf: Path):
+        self.busy = False
+        self.open_pdf(pdf, read_scan=False)
+
+    def _on_setup(self, settings):
+        self.settings = settings
+        self._end_setup()
+        self.job_done.emit(settings)
+
+    def _on_setup_failed(self, message: str):
+        self.setup_status.setText(message)
+        self._end_setup()
+        self._warn(message)
+
+    def _end_setup(self):
+        self.setup_progress.setVisible(False)
+        self.setup_button.setEnabled(True)  # to try again, or once the downloads are deleted
+        self._refresh()
+
+    def _on_translated(self, result: dict):
         self.busy = False
         self.pause_button.setVisible(False)
-        self.result = value
-        if value["finished"]:
-            pairs = " (with the translation pairs, .csv, for the PGN Tradutor Pro)" if value.get("pairs") else ""
-            self.status.setText(f"Done in {_fmt_minutes(value['seconds'])}. Saved next to the original PDF{pairs}.")
+        self.result = result
+        if result["finished"]:
+            pairs = " (with the translation pairs, .csv, for the PGN Tradutor Pro)" if result.get("pairs") else ""
+            self.status.setText(f"Done in {_fmt_minutes(result['seconds'])}. Saved next to the original PDF{pairs}.")
             for b in (self.open_pdf_button, self.open_epub_button, self.open_folder_button):
                 b.setEnabled(True)
-            self.open_review_button.setEnabled(bool(value.get("report")))
+            self.open_review_button.setEnabled(bool(result.get("report")))
+            self.settings = load_settings() or self.settings  # with the speed this book taught
         else:
             self.status.setText("Paused. Your progress is saved; press Resume to continue.")
         self._refresh()
-        self.job_done.emit(value)
+        self.job_done.emit(result)
 
     def _on_failed(self, message):
+        """The translation, or the reading of a scan, stopped."""
         self.busy = False
         self.pause_button.setVisible(False)
-        self.setup_button.setEnabled(True)
         self.status.setText(message)
-        self.setup_status.setText(message)
+        if self.book is None:
+            self.book_info.setText("")
         self._refresh()
+        self._warn(message)
+
+    def _warn(self, message: str):
         QMessageBox.warning(self, "Ratica", f"{message}\n\nDetails are in {paths.logs_dir()}")
         self.job_done.emit(None)
 
@@ -725,6 +725,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self.busy:
             self.pause_requested = True  # progress is already saved paragraph by paragraph
+        self.bridge.blockSignals(True)  # a translation stopped by this is no failure to tell of
         lifeline.stop_all()  # never leave the engine holding GPU memory
         super().closeEvent(e)
 

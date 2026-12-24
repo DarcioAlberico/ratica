@@ -71,3 +71,17 @@ def test_the_font_table_tells_figurines_diagrams_and_symbols_from_text(tmp_path)
     kinds = {r["font"]: r["kind"] for r in font_table(doc)}
     assert kinds == {"Helvetica": "texto", "Courier": "figurinhas", "Times-Roman": "diagrama",
                      "Symbol": "símbolos / fórmula"}
+
+
+def test_on_a_turned_page_the_boxes_lie_over_the_words(tmp_path):
+    import re
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.set_rotation(90)
+    doc.save(tmp_path / "b.pdf")
+    book = Book(source=str(tmp_path / "b.pdf"), title="t", blocks=[  # as extracted: where it is before the turn
+        Block("b0", "formula", "Black resigned because of the pin on the long diagonal.", 1,
+              parts=[Part(page=1, rect=(100, 72, 112, 400))])])
+    html = write_report(book, {}, {}, {}, tmp_path / "r.html", "pt").read_text(encoding="utf-8")
+    x, y, w, h = map(float, re.search(r"<rect x='(.+?)' y='(.+?)' width='(.+?)' height='(.+?)'", html).groups())
+    assert (x, y, w, h) == (442, 100, 328, 12)  # a line across the page, 842 wide as it is shown

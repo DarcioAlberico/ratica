@@ -20,11 +20,12 @@ FIGURINES = "♔♕♖♗♘♚♛♜♝♞"
 PAWN_FIGURINES = "♙♟"
 # Piece letters of every notation language (English KQRBN; pt/es/it/fr/de/nl add C D T L S A F P).
 PIECES = "KQRBN" + "CDTLSAFP" + FIGURINES
+CYRILLIC = "ФЛСКЦДТО"  # Russian, Ukrainian and Bulgarian; the Russian king is two letters, "Кр"
 COLOUR_PREFIXES = "WBNPSZ"  # "W♔d1", "B♖h2": a colour letter glued to a figurine, in piece placements
 # Letters that open a move. Old German books print the knight (Springer) in a form OCR reads as a lowercase "s"
 # ("3. sc3 sf6"); no word is "s" and a square, so it is a piece only there, never a promotion. Polish (H W G),
-# Czech (V J) and Turkish (Ş V) letters open a move too.
-_LEADS = PIECES + "s" + "HWGVJŞ"
+# Czech (V J), Turkish (Ş V), Indonesian (M) and Cyrillic letters open a move too.
+_LEAD = r"(?:Кр|[" + PIECES + "s" + "HWGVJŞM" + CYRILLIC + r"])"
 
 # Move number: white "12.", black "12...", "12…", "12. ...", "12 ...", "12. . .", "12..". Never followed
 # by a digit ("2.5-1.5" is a score) nor glued to another number ("1985." is a year).
@@ -42,9 +43,10 @@ _CAPTURE = "[x:×]"
 _SPACED_CAPTURE = r"(?: [x:×] ?|[x:×] )(?=[a-h][1-8])"
 _END = r"(?![0-9a-z])"  # "g16" is not the move g1
 _EN_PASSANT = r"(?:\s?e\.\s?p\.)"
-_PROMOTION = r"(?:=?[" + PIECES + r"]|\([" + PIECES + r"]\)|/[" + PIECES + r"])"
-_MOVE = (r"(?:[" + _LEADS + r"]?[a-h][1-8] ?[-–—x:×] ?[a-h](?:[18]" + _PROMOTION + r"|[1-8])"
-         r"|[" + _LEADS + r"][a-h]?[1-8]?(?:" + _CAPTURE + "|" + _SPACED_CAPTURE + r")?[a-h][1-8]"
+_PROMOTED_TO = "[" + PIECES + CYRILLIC + "]"
+_PROMOTION = r"(?:=?" + _PROMOTED_TO + r"|\(" + _PROMOTED_TO + r"\)|/" + _PROMOTED_TO + r")"
+_MOVE = (r"(?:" + _LEAD + r"?[a-h][1-8] ?[-–—x:×] ?[a-h](?:[18]" + _PROMOTION + r"|[1-8])"
+         r"|" + _LEAD + r"[a-h]?[1-8]?(?:" + _CAPTURE + "|" + _SPACED_CAPTURE + r")?[a-h][1-8]"
          r"|[a-h](?:" + _CAPTURE + "|" + _SPACED_CAPTURE + r")?[a-h]?(?:[18]" + _PROMOTION + r"|[1-8]"
          + _EN_PASSANT + r"?)"
          r"|[Oo0][-–][Oo0](?:[-–][Oo0])?)" + _CHECK)
@@ -203,6 +205,7 @@ def leading(text: str) -> int:
 PIECE_LETTERS = {
     "en": "KQRBN", "pt": "RDTBC", "es": "RDTAC", "it": "RDTAC", "fr": "RDTFC", "ro": "RDTNC",
     "de": "KDTLS", "nl": "KDTLP", "pl": "KHWGS", "cs": "KDVSJ", "tr": "ŞVKFA",
+    "sv": "KDTLS", "id": "RMBGK", "ru": ("Кр", "Ф", "Л", "С", "К"), "uk": ("Кр", "Ф", "Т", "С", "К"), "bg": "ЦДТОК",
 }
 WHITE_FIGURINES, BLACK_FIGURINES = "♔♕♖♗♘", "♚♛♜♝♞"
 NOTATION_STYLES = ("original", "letters", "figurine")
@@ -232,13 +235,20 @@ def localise(text: str, style: str, source: str = "en", target: str = "en") -> s
     return "".join(out)
 
 
+def _first_letter(text: str, start: int, end: int) -> int | None:
+    """Where the move ``start:end`` has its first letter or figurine, after its number or its dots."""
+    return next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
+
+
 def _localise_move(text: str, start: int, end: int, table: dict[str, str], out: list[str]) -> None:
     """The piece that opens the move ``start:end`` of ``text``, or a pawn's promotion, written from ``table``
     into ``out`` (the characters of ``text``)."""
-    first = next((i for i in range(start, end) if text[i].isalpha() or text[i] in FIGURINES), None)
+    first = _first_letter(text, start, end)
     if first is None or _CASTLING.match(text, start, end):
         return  # castling: its letters are no piece, and a novelty after it ("0-0N") stays an "N"
-    if text[first] in table:
+    if "Кр" in table and text.startswith("Кр", first):
+        out[first:first + 2] = table["Кр"], ""
+    elif text[first] in table:
         out[first] = table[text[first]]
     elif "a" <= text[first] <= "h":  # a pawn: its promotion piece
         promoted = _PROMOTED.search(text, first, end)
