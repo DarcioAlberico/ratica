@@ -841,3 +841,87 @@ def test_a_word_the_pdf_splits_in_two_is_made_whole():
     assert rejoin_split_words("Lon Don", words) == "Lon Don"  # a capital after a small letter starts a word
     assert rejoin_split_words("a web site", words) == "a web site"  # written together only once
     assert rejoin_split_words("Nf3 Nc6 and a b c d", words) == "Nf3 Nc6 and a b c d"
+
+
+def _mixed_line(page, x, y, *spans):
+    """Write (text, size, raised by) spans one after the other."""
+    for text, size, up in spans:
+        page.insert_text((x, y - up), text, fontname="tiro", fontsize=size)
+        x += pymupdf.get_text_length(text, "tiro", size)
+
+
+def test_note_numbers_and_ordinals_do_not_make_a_formula(tmp_path):
+    """Any small raised figure counted as mathematics: footnotes, and short texts with a note, stayed untranslated."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox((72, 300, 500, 400), BODY, fontname="tiro", fontsize=11)
+    _mixed_line(page, 72, 80, ("The 13", 14, 0), ("th", 8, 5), (" World Championship Match", 14, 0))
+    _mixed_line(page, 72, 140, ("Alekhine won the match in Buenos Aires", 11, 0), ("1", 6, 4),
+                (" and Capablanca never got a return", 11, 0), ("2", 6, 4), (".", 11, 0))
+    _mixed_line(page, 72, 700, ("1", 5.5, 3), (" See My Great Predecessors, volume two.", 9, 0))
+    _mixed_line(page, 72, 200, ("E = mc", 11, 0), ("2", 6, 4))
+    doc.save(tmp_path / "b.pdf")
+    kinds = {b.text: b.translatable for b in extract(tmp_path / "b.pdf").blocks}
+    kept = [t for t, translated in kinds.items() if not translated]
+    assert "The 13th" in kinds and "See My Great Predecessors, volume two." in kinds
+    assert kept == ["E = mc2", "1"]  # the exponent; the note's own number, before it
+
+
+def test_words_broken_at_any_kind_of_hyphen_are_joined(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    writer, font = pymupdf.TextWriter(page.rect), pymupdf.Font("notos")
+    for i, line in enumerate(("White has a better po\u00adsition here and the oppo\u00ad", "nent must defend the weak pawns "
+                              "of the queen\u2010", "side with a well\u2010known plan for the rest of the game.")):
+        writer.append((72, 100 + 14 * i), line, font=font, fontsize=11)
+    writer.write_text(page)
+    doc.save(tmp_path / "b.pdf")
+    assert extract(tmp_path / "b.pdf").blocks[0].text == (
+        "White has a better position here and the opponent must defend the weak pawns of the queenside with a "
+        "well-known plan for the rest of the game.")
+
+
+def test_the_cells_of_a_glossary_are_not_joined_into_a_sentence(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox((72, 300, 500, 400), BODY, fontname="tiro", fontsize=11)
+    pairs = (("pin", "clavada"), ("fork", "ataque doble"), ("skewer", "enfilada"), ("castling", "enroque"))
+    for i, (a, b) in enumerate(pairs):
+        page.insert_text((72, 100 + 14 * i), a, fontname="tiro", fontsize=11)
+        page.insert_text((250, 100 + 14 * i), b, fontname="tiro", fontsize=11)
+    doc.save(tmp_path / "b.pdf")
+    assert [b.text for b in extract(tmp_path / "b.pdf").blocks][:-1] == [t for pair in pairs for t in pair]
+
+
+def test_text_fonts_named_like_code_or_mathematics_are_text():
+    from ratica.extract import MATH_FONT, _is_mono
+    span = lambda name: {"flags": 0, "font": name}
+    assert not any(_is_mono(span(n)) for n in ("MonotypeCorsiva", "Monotype Garamond"))
+    assert all(_is_mono(span(n)) for n in ("DejaVuSansMono", "JetBrainsMono-Regular", "Courier New"))
+    assert not any(MATH_FONT.search(n) for n in ("STIXTwoText-Regular", "STIXGeneral-Regular", "Euclid", "Euclid-Bold"))
+    assert all(MATH_FONT.search(n) for n in ("STIXTwoMath", "STIXSizeOneSym", "EuclidSymbol", "EuclidExtra"))
+
+
+def test_text_printed_twice_for_effect_is_read_once(tmp_path):
+    """A title drawn again a third of a point away, to look bold, came out twice."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for shift in (0, .3):
+        page.insert_text((72 + shift, 100), "The Sicilian Defence", fontname="tibo", fontsize=18)
+    page.insert_text((72, 130), "Good. Good.", fontname="tiro", fontsize=11)
+    page.insert_textbox((72, 200, 500, 300), BODY, fontname="tiro", fontsize=11)
+    doc.save(tmp_path / "b.pdf")
+    assert [b.text for b in extract(tmp_path / "b.pdf").blocks][:2] == ["The Sicilian Defence", "Good. Good."]
+
+
+def test_a_line_broken_in_two_goes_on_in_the_next_one(tmp_path):
+    """OCR layers break a line where a word stands apart: the rest of the sentence is no cell of a table."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_textbox((72, 300, 500, 400), BODY, fontname="tiro", fontsize=11)
+    for x, y, text in ((200, 100, "The position was better than I believed"),
+                       (72, 122, "them to be.")):
+        page.insert_text((x, y), text, fontname="tiro", fontsize=11)
+    doc.save(tmp_path / "b.pdf")
+    texts = [b.text for b in extract(tmp_path / "b.pdf").blocks]
+    assert "The position was better than I believed them to be." in texts

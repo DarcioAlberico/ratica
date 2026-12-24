@@ -78,6 +78,7 @@ class Block:
     image: bytes | None = None  # encoded image for kind == "image", a picture of the board for "diagram"
     image_ext: str = ""  # "png", "jpeg", …
     width: float = 0  # image width on the source page, in points
+    place: tuple | None = None  # kind == "image": its box on the page
     fen: str = ""  # kind == "diagram": the board as the first field of a FEN, when it could be read for sure
     board_label: str = ""  # kind == "diagram": text printed above its squares, part of the diagram ("1327")
     marker: str = ""  # list marker for kind == "item": "•", "a.", "3." …

@@ -27,8 +27,9 @@ MIN_IMAGE = 24  # points; smaller images are icons or decoration
 FORMULA_SHARE = 0.3  # a block with this share of math-font characters is a formula
 # PyMuPDF span flags
 ITALIC, SERIF, MONO, BOLD = 2, 4, 8, 16
-MATH_FONT = re.compile(r"symbol|math|cmsy|cmmi|cmex|msam|msbm|mt ?extra|euclid|stix|mathpi|mtsy|mtmi|wasy",
-                       re.I)
+# Not the text fonts of the same families (Euclid, STIX Two Text).
+MATH_FONT = re.compile(r"symbol|math|cmsy|cmmi|cmex|msam|msbm|mt ?extra|euclid ?(?:extra|fraktur)|"
+                       r"stix ?(?:size|nonuni|variant|integral)|mathpi|mtsy|mtmi|wasy", re.I)
 # Control codes, private-use code points and replacement characters: glyphs a font maps to no real character.
 UNMAPPED = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f-�]")
 # Latin-1 characters that math fonts commonly (mis)map their "=" and parentheses to.
@@ -246,7 +247,7 @@ def has_unmapped_chars(text: str) -> bool:
 
 def _is_mono(span) -> bool:
     name = span["font"].lower()
-    return bool(span["flags"] & MONO) or "cour" in name or "mono" in name
+    return bool(span["flags"] & MONO) or "cour" in name or bool(re.search("mono(?!type)", name))  # Monotype Corsiva
 
 
 WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
@@ -863,9 +864,22 @@ def _ink_rect(span) -> pymupdf.Rect:
     return pymupdf.Rect(x0 + blank * lead, y0, x1 - blank * trail, y1)
 
 
+NOTE_MARK = re.compile(r"(?:\d{1,3}|[*†‡§]+)[.,;:)]?")
+ORDINAL = re.compile(r"st|nd|rd|th|[ºª]")
+NOTE_WORDS = 2
+
+
+def _is_reference(span, main, worded: bool) -> bool:
+    """A raised span that is no exponent: a note's number in a text with words (``worded``), or the "th" of 13th."""
+    text = span["text"].strip()
+    return span["origin"][1] < main["origin"][1] and bool(
+        ORDINAL.fullmatch(text) or worded and NOTE_MARK.fullmatch(text))
+
+
 def _script_spans(lines) -> int:
     """Count sub- and superscripts: spans clearly smaller than their line and off its baseline."""
     count = 0
+    worded = sum(len(PROSE_WORD.findall(s["text"])) for l in lines for s in l["spans"]) >= NOTE_WORDS
     for line in lines:
         spans = line["spans"]
         if len(spans) < 2:
@@ -873,7 +887,7 @@ def _script_spans(lines) -> int:
         main = max(spans, key=lambda s: (s["size"], len(s["text"].strip())))
         for s in spans:
             if s["size"] <= SCRIPT_RATIO * main["size"] and abs(s["origin"][1] - main["origin"][1]) > 1:
-                count += 1
+                count += not _is_reference(s, main, worded)
     return count
 
 
@@ -1347,6 +1361,7 @@ def _raw_blocks(doc, page_dicts, symbolic: set[str], shapes=None, figurines=(), 
 
 
 PICTURE_DPI = 200
+STRIP = 0.9  # of the page's width or height: some scanners store a page in strips
 
 
 def _picture(b, at: _Page) -> tuple[bytes, str]:
@@ -1359,14 +1374,20 @@ def _picture(b, at: _Page) -> tuple[bytes, str]:
     return pictures.png(at.page, pymupdf.Rect(b["bbox"]) * at.page.rotation_matrix, PICTURE_DPI), "png"
 
 
+def _across(page, width: float, height: float) -> bool:
+    """A picture of this size is the scanned page, or a strip from side to side of it."""
+    return (width * height >= scanned.SCAN_COVER * abs(page)
+            or width >= STRIP * page.width or height >= STRIP * page.height)
+
+
 def _image_entry(b, at: _Page):
     x0, y0, x1, y1 = b["bbox"]
-    if at.scanned and (x1 - x0) * (y1 - y0) >= scanned.SCAN_COVER * abs(at.page.rect):
-        return  # the scanned page itself: its diagrams are cut out of it later
+    if at.scanned and _across(at.page.rect, x1 - x0, y1 - y0):
+        return  # the scanned page itself, or a strip of it: its diagrams are cut out of it later
     if x1 - x0 >= MIN_IMAGE and y1 - y0 >= MIN_IMAGE:
         image, ext = _picture(b, at)
-        yield {"image": image, "ext": ext, "width": x1 - x0, "page": at.number, "in_margin": False,
-               "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
+        yield {"image": image, "place": (x0, y0, x1, y1), "ext": ext, "width": x1 - x0, "page": at.number,
+               "in_margin": False, "mono": False, "formula": False, "diagram": False, "figure": False, "mark": False,
                "text": "", "size": 0,
                "keep": [], "marker": "", "part": None}
 
@@ -1657,6 +1678,31 @@ def _continues(prev: Block, cur: Block, scans=frozenset()) -> bool:
                 and (a.serif, a.bold, a.italic) == (b.serif, b.bold, b.italic))
 
 
+CELL_GAP = 2.0  # font sizes between the cells of a row
+
+
+def _next_cell(before: list[Block], cur: Block) -> bool:
+    """``cur`` is the next cell of a table, not the rest of the text ``before`` it: it stands apart in the row of the
+    last block, or opens a row under the block that opened that one."""
+    if not cur.parts:
+        return False
+    if _in_row(before[-1], cur):
+        return True
+    if len(before) < 2 or not _in_row(before[-2], before[-1]):
+        return False
+    opened, new = before[-2].parts[0], cur.parts[0]
+    return abs(opened.rect[0] - new.rect[0]) <= 1 and new.page == opened.page and new.rect[1] >= opened.rect[1]
+
+
+def _in_row(left: Block, right: Block) -> bool:
+    """Both are one line, side by side with a cell's gap between them."""
+    if [p.lines for p in left.parts] != [1] or not right.parts or left.page != right.page:
+        return False
+    a, b = pymupdf.Rect(left.parts[0].rect), pymupdf.Rect(right.parts[0].rect)
+    beside = min(a.y1, b.y1) - max(a.y0, b.y0) > 0.5 * min(a.height, b.height)
+    return beside and b.x0 - a.x1 >= CELL_GAP * left.parts[0].size
+
+
 def _same_size(a: Part, b: Part, scans) -> bool:
     """Both parts have one size; on scanned pages, sizes that come near."""
     return a.size == b.size or (a.page in scans and b.page in scans
@@ -1669,30 +1715,28 @@ def _absorb_fragments(blocks: list[Block], listed=frozenset()):
     for _ in range(2):  # a second pass catches stacked fractions
         formulas = _formula_rects(blocks, listed)
         for b in blocks:
-            if _may_be_fragment(b) and _beside_formula(b, formulas):
+            if _may_be_fragment(b) and _beside_formula(b, formulas.get(b.page, ())):
                 b.kind, b.level = "formula", 0
 
 
-def _formula_rects(blocks: list[Block], listed) -> list[tuple[int, pymupdf.Rect]]:
-    """(page, box) of the formulas that can have fragments."""
-    # A lone glyph (a dingbat beside a game's heading) is no fraction to have numerators.
-    return [(b.page, pymupdf.Rect(b.parts[0].rect)) for b in blocks
-            if b.kind == "formula" and b.parts and len(b.text.strip()) > 1 and b.page not in listed]
+def _formula_rects(blocks: list[Block], listed) -> dict[int, list[pymupdf.Rect]]:
+    """The boxes of the formulas that can have fragments, by page."""
+    by_page: dict[int, list[pymupdf.Rect]] = {}
+    for b in blocks:  # a lone glyph (a dingbat beside a game's heading) is no fraction to have numerators
+        if b.kind == "formula" and b.parts and len(b.text.strip()) > 1 and b.page not in listed:
+            by_page.setdefault(b.page, []).append(pymupdf.Rect(b.parts[0].rect))
+    return by_page
 
 
 def _may_be_fragment(b: Block) -> bool:
     return b.kind in ("paragraph", "heading") and bool(b.parts) and len(b.text) <= FRAGMENT_MAX_CHARS
 
 
-def _beside_formula(b: Block, formulas: list[tuple[int, pymupdf.Rect]]) -> bool:
-    """The middle of ``b`` is within a line's height above or below one of ``formulas``."""
+def _beside_formula(b: Block, formulas) -> bool:
+    """The middle of ``b`` is within a line's height above or below one of ``formulas`` (boxes on its page)."""
     r = pymupdf.Rect(b.parts[0].rect)
     mid = (r.y0 + r.y1) / 2
-    for page, f in formulas:
-        reach = max(f.height, 8)
-        if page == b.page and f.y0 - reach <= mid <= f.y1 + reach:
-            return True
-    return False
+    return any(f.y0 - max(f.height, 8) <= mid <= f.y1 + max(f.height, 8) for f in formulas)
 
 
 DROP_CAP_SIZE = 2.0  # a drop capital is at least this many times the size of the text it opens
@@ -1748,7 +1792,7 @@ def _merge(blocks: list[Block], words: Counter | None = None, scans=frozenset())
         last = len(out)
         while last and out[last - 1].kind == "header":
             last -= 1
-        if last and _continues(out[last - 1], b, scans):
+        if last and _continues(out[last - 1], b, scans) and not _next_cell(out[max(last - 2, 0):last], b):
             _join_to(out[last - 1], b, words)
         else:
             out.append(b)
@@ -1798,6 +1842,7 @@ def _read_columns(blocks: list[Block], width: float) -> list[Block]:
     gutter = _gutter(list(rect.values()), width)
     if gutter is None:
         return blocks
+    rect |= {id(b): pymupdf.Rect(b.place) for b in blocks if b.place}  # pictures: they do not tell the columns
     return _in_bands(blocks, rect, gutter)
 
 
@@ -1853,18 +1898,18 @@ def _two_columns(rects: list[pymupdf.Rect], gutter: float, width: float) -> bool
 
 def _in_bands(blocks: list[Block], rect: dict, gutter: float) -> list[Block]:
     """The blocks read band by band, each band column by column."""
-    first, follows = _unplaced(blocks)
-    placed = sorted((b for b in blocks if b.parts), key=lambda b: rect[id(b)].y0)
+    first, follows = _unplaced(blocks, rect)
+    placed = sorted((b for b in blocks if id(b) in rect), key=lambda b: rect[id(b)].y0)
     out = _by_band(placed, rect, gutter)
     return first + [x for b in out for x in [b, *follows.get(id(b), [])]]
 
 
-def _unplaced(blocks: list[Block]) -> tuple[list[Block], dict]:
-    """A block with no place on the page (a picture) stays right after the block it followed: the ones before
+def _unplaced(blocks: list[Block], rect: dict) -> tuple[list[Block], dict]:
+    """A block with no place on the page (in ``rect``) stays right after the block it followed: the ones before
     any block with a place, and the ones that follow each block (by its id)."""
     first, follows, lead = [], {}, None
     for b in blocks:
-        if b.parts:
+        if id(b) in rect:
             lead = b
         elif lead is None:
             first.append(b)
@@ -1936,14 +1981,24 @@ def _scan_diagrams(doc, blocks: list[Block], scans: set[int]) -> list[Block]:
     annotated = scanned.annotated_diagrams(doc)
     by_page: dict[int, list[int]] = {}
     for i, b in enumerate(blocks):
-        by_page.setdefault(b.page, []).append(i)
+        for pno in _pages_of(b):
+            by_page.setdefault(pno, []).append(i)
     inserts: list[tuple[int, Block]] = []
     for pno in sorted(scans):
         inserts += _page_scan_diagrams(doc, blocks, by_page, pno, annotated)
     out = list(blocks)
-    for at, block in sorted(inserts, key=lambda t: t[0], reverse=True):
+    for at, block in reversed(sorted(inserts, key=lambda t: t[0])):  # of two at one place, the last goes in first
         out.insert(at, block)
-    return out
+    cut = [block for _, block in inserts]
+    return [b for b in out if b in cut or not any(_shows(d, b) for d in cut)]
+
+
+def _shows(diagram: Block, picture: Block) -> bool:
+    """The middle of ``picture`` is in ``diagram``, cut out of the same page: the board would be there twice."""
+    if picture.kind != "image" or picture.page != diagram.page:
+        return False
+    x0, y0, x1, y1 = picture.place
+    return pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2) in pymupdf.Rect(diagram.place)
 
 
 def _page_scan_diagrams(doc, blocks: list[Block], by_page: dict[int, list[int]], pno: int,
@@ -1954,14 +2009,14 @@ def _page_scan_diagrams(doc, blocks: list[Block], by_page: dict[int, list[int]],
     regions = annotated[pno] if pno in annotated else scanned.diagram_regions(page, lines)
     return [(_diagram_place(blocks, by_page, pno, rect),
              Block(id=f"s{pno:05d}d{k}", kind="image", text="", page=pno, image=scanned.crop(page, rect),
-                   image_ext="png", width=round(rect.width)))
+                   image_ext="png", width=round(rect.width), place=tuple(rect)))
             for k, rect in enumerate(regions)]
 
 
 def _diagram_place(blocks: list[Block], by_page: dict[int, list[int]], pno: int, rect) -> int:
     """Where a diagram of page ``pno`` goes in ``blocks``: right after the last block above it in its column, or
     before the first one below it; with no block in its column, after the page's blocks."""
-    column = _column_over(blocks, by_page.get(pno, []), rect)
+    column = _column_over([(i, p) for i in by_page.get(pno, []) for p in blocks[i].parts if p.page == pno], rect)
     above = [i for i, r in column if r.y0 < rect.y0]
     below = [i for i, r in column if r.y0 >= rect.y0]
     if above:
@@ -1971,9 +2026,9 @@ def _diagram_place(blocks: list[Block], by_page: dict[int, list[int]], pno: int,
     return _after_page(blocks, by_page, pno)
 
 
-def _column_over(blocks: list[Block], indices: list[int], rect) -> list[tuple[int, pymupdf.Rect]]:
-    """(index, box) of the placed blocks among ``indices`` that stand over or under ``rect``, side to side."""
-    column = [(i, pymupdf.Rect(blocks[i].parts[0].rect)) for i in indices if blocks[i].parts]
+def _column_over(parts: list[tuple[int, Part]], rect) -> list[tuple[int, pymupdf.Rect]]:
+    """(index, box) of the ``parts`` of blocks (by their index) that stand over or under ``rect``, side to side."""
+    column = [(i, pymupdf.Rect(p.rect)) for i, p in parts]
     return [(i, r) for i, r in column if r.x0 < rect.x1 and r.x1 > rect.x0]
 
 
@@ -2085,10 +2140,49 @@ def extract(path, picture_text: bool = True) -> Book:
     return book
 
 
+SOFT_HYPHEN = re.compile(r"(?<=[^\W\d_])\u00ad(?=[^\W\d_])")  # after a letter: chess fonts have a piece for its code
+LAST_HYPHEN = re.compile(r"(?<=[^\W\d_])\u00ad(?=\s*$)")
+NOT_DRAWN = re.compile("[\u200b\u2060\ufeff]")  # zero-width spaces
+
+
+def _plain_hyphens(content):
+    """Hyphens as "-", whatever character the font has for them, and no characters that draw nothing. The soft hyphen
+    that ends a line is the one that is drawn: the word goes on in the next line."""
+    for b in content["blocks"]:
+        for line in b.get("lines", ()):
+            for s in line["spans"]:
+                s["text"] = re.sub(r"(?<=\w)\u2010", "-", NOT_DRAWN.sub("", SOFT_HYPHEN.sub("", s["text"])))
+            for s in line["spans"][-1:]:
+                s["text"] = LAST_HYPHEN.sub("-", s["text"])
+
+
+DOUBLED = 0.15  # font sizes: a line drawn again this near makes it look bold, or casts a shadow
+
+
+def _drop_doubled(content):
+    """Leave out each line drawn a second time in (nearly) the same place."""
+    seen: dict[str, list] = {}
+
+    def again(line) -> bool:
+        text = "".join(s["text"] for s in line["spans"]).strip()
+        near = DOUBLED * max(s["size"] for s in line["spans"])
+        boxes = seen.setdefault(text, [])
+        doubled = len(text) > 1 and any(all(abs(p - q) <= near for p, q in zip(line["bbox"], box)) for box in boxes)
+        boxes.append(line["bbox"])
+        return doubled
+
+    for b in content["blocks"]:
+        if "lines" in b:
+            b["lines"] = [l for l in b["lines"] if l["spans"] and not again(l)]
+    content["blocks"] = [b for b in content["blocks"] if b.get("lines", True)]
+
+
 def _page_dicts(doc) -> list[dict]:
     page_dicts = [page.get_text("dict", sort=True) for page in doc]
     for page, content in zip(doc, page_dicts, strict=True):
         drop_annotation_text(page, content)
+        _plain_hyphens(content)
+        _drop_doubled(content)
     known = {}  # figurines and signs drawn as pictures inside the text become characters again
     for content in page_dicts:
         glyph_images.put_in_lines(content, glyph_images.glyphs_in(content, known))
@@ -2166,7 +2260,7 @@ def _blocks(raw: list[dict]) -> list[Block]:
     for n, r in enumerate(raw):
         if "image" in r:
             blocks.append(Block(id=f"b{n:05d}", kind="image", text="", page=r["page"], image=r["image"],
-                                image_ext=r["ext"], width=round(r["width"])))
+                                image_ext=r["ext"], width=round(r["width"]), place=r["place"]))
             continue
         kind, level = _kind(r, heading_sizes)
         blocks.append(Block(id=f"b{n:05d}", kind=kind, text=r["text"], page=r["page"], level=level,
@@ -2174,9 +2268,14 @@ def _blocks(raw: list[dict]) -> list[Block]:
     return blocks
 
 
+def _pages_of(b: Block) -> set[int]:
+    """The pages a block is on: a paragraph may go on over the next ones."""
+    return {b.page} | {p.page for p in b.parts}
+
+
 def _layered(blocks: list[Block], scans) -> set[int]:
     """The scanned pages with a text layer to translate."""
-    return {b.page for b in blocks if b.page in scans and b.translatable}
+    return {pno for b in blocks if b.translatable for pno in _pages_of(b) if pno in scans}
 
 
 def _arranged(doc, blocks, page_dicts, scans, listed, words, picture_text: bool) -> list[Block]:
