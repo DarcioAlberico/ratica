@@ -140,3 +140,15 @@ def test_a_folder_chosen_for_a_list_says_it_cannot_be_opened(tmp_path):
     folder.mkdir()
     with pytest.raises(KeepListError, match="nomes.txt cannot be opened"):
         read_file(folder)
+
+
+def test_xlsx_cells_without_a_column_in_their_reference_follow_one_another(tmp_path):
+    """The reference is optional in the format; one without letters ("7") says no column either."""
+    f = tmp_path / "nomes.xlsx"
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    cell = lambda name, ref="": f'<c{ref} t="inlineStr"><is><t>{name}</t></is></c>'  # noqa: E731
+    rows = (f'<row>{cell("Termo")}{cell("Obs")}</row><row>{cell("Zugzwang")}{cell("nota")}</row>'
+            f"""<row>{cell("Zwischenzug", ' r="3"')}{cell("nota", ' r="3"')}</row>""")
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData>{rows}</sheetData></worksheet>')
+    assert read_file(f) == ["Zugzwang", "Zwischenzug"]
