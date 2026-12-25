@@ -4,7 +4,8 @@ Each page is planned before anything changes:
 
 1. For every translated block, find the room it may use: its own box, grown right to its
    column edge and down into free space, never touching other text, images, lines or
-   filled shapes, and never leaving a coloured box it sits in.
+   filled shapes, and never leaving a coloured box it sits in. A paragraph with a photo set
+   into it flows around the photo (see ``around``).
 2. Measure how much the translation must shrink to fit (as little as possible).
 3. Give paragraphs of the same style on a page one common size, so the page looks even.
 4. A translation that would need to shrink below MIN_SCALE is not written: that block keeps
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import figurines, glyph_images
+from . import around, figurines, glyph_images
 from .htmltext import CSS as MOVE_CSS, text_html
 from .docmodel import Block, Book, Part
 from .pdfsave import save_compact
@@ -359,6 +360,7 @@ class Placement:
     align: str = ""
     given: Part | None = None  # the part as the caller gave it; ``part`` may be a moved copy (``_inline_labels``)
     joined: tuple = ()  # the parts written with it as one text (``_join_flowing``), as the caller gave them
+    rooms: tuple = ()  # the places the text flows through, one after the other, instead of ``rect`` (``around``)
 
 
 def _to_line_end(box: pymupdf.Rect, size: float, stays: list[pymupdf.Rect]) -> pymupdf.Rect:
@@ -773,7 +775,29 @@ def _plan_text(page, obs, part: Part, block: Block, body: str, others, entries: 
     left = _grown_left(page, obs, part, block, body, own, need)
     if left:
         return Placement(part, block, body, left[1], left[0], "right")
+    if part.lines > 1:
+        wide = _ends_in_time(room_for(area, obs, page.rect, part.lines, centred=part.centred) | own, own, limit)
+        flowing = _flowing(page, part, block, body, rect, [own, wide], need)
+        if flowing:
+            return flowing
     return Placement(part, block, body, rect, need, "")
+
+
+def _flowing(page, part: Part, block: Block, body: str, rect, boxes: list, need: float) -> Placement | None:
+    """The text run around the pictures set into the paragraph; or, when its box is too small for it because other
+    text stands between its lines, through those lines. None: it is written in its box as usual."""
+    pictures = around.pictures_on(page)
+
+    def css_for(scale):
+        return _css(part, block, scale)
+
+    scale, rooms = 0.0, []
+    if around.beside(part, rect, pictures):
+        cleared = around.beside(part, boxes[0] | boxes[1], pictures)
+        scale, rooms = around.fit(body, css_for, part, boxes, cleared, _fonts, page.rect)
+    if not rooms and need < _min_scale(block):
+        scale, rooms = around.fit_lines(body, css_for, part, _fonts, page.rect, _min_scale(block))
+    return Placement(part, block, body, rect, scale, rooms=tuple(rooms)) if rooms else None
 
 
 def _ends_in_time(box: pymupdf.Rect, own: pymupdf.Rect, limit: float | None) -> pymupdf.Rect:
@@ -1361,6 +1385,9 @@ def _places(plans) -> dict:
     places = {}
     for p in plans:
         css = _css(p.part, p.block, p.scale, p.align)
+        if p.rooms:
+            places[id(p)] = around.css_beside(css, p.part, p.rooms, p.scale), p.rect
+            continue
         # Put the first line on the original baseline (fonts differ in how high they sit in their box).
         dy = p.part.ascent - _baseline_offset(css) if p.part.ascent else 0.0
         places[id(p)] = css, _fit(p.body, css, p.rect + (0, dy, 0, dy))[1]
@@ -1459,6 +1486,11 @@ def _draw_underlines(page, s: _Settled):
 def _write_texts(page, s: _Settled):
     for p in s.plans:
         css, box = s.places[id(p)]
+        flowed = around.flow(p.body, css, p.rooms, _fonts, page.rect) if p.rooms else None
+        if flowed:
+            with pymupdf.open("pdf", flowed) as text:
+                page.show_pdf_page(page.rect, text, 0)
+            continue
         if p.part.fill is not None:
             fill = tuple(((p.part.fill >> sh) & 255) / 255 for sh in (16, 8, 0))
             for patch in _patch(p, box):
