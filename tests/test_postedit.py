@@ -1,3 +1,5 @@
+import pytest
+
 from ratica.postedit import postedit, rules
 
 
@@ -7,6 +9,23 @@ def test_the_review_forms_are_put_back():
     assert postedit("Os peões de c e d.", "pt") == "Os peões c e d."
     assert postedit("O bispo de casas brancas é ruim.", "pt") == "O bispo de casas claras é ruim."
     assert postedit("As pretas renunciaram.", "pt") == "As pretas abandonaram."
+
+
+@pytest.mark.parametrize("text, right", [
+    ("Moscú 1925", "Moscou 1925"),
+    ("Jogada em Budapest e Wien.", "Jogada em Budapeste e Viena."),
+    ("7...Cxf2 (Kobenhavn 1991)", "7...Cxf2 (Copenhague 1991)"),
+    ("Tampoco 14.Cd5 serve.", "Tampouco 14.Cd5 serve."),
+    ("um lance malo", "um lance ruim"),
+    ("a torre clavada", "a torre cravada"),
+])
+def test_foreign_city_names_and_spanish_left_in_the_text_are_translated(text, right):
+    assert postedit(text, "pt") == right
+
+
+@pytest.mark.parametrize("text", ["o London Chess Classic", "Bernstein e Berliner", "Torneio de Karlsbad 1907"])
+def test_names_that_only_look_like_a_city_to_translate_stay(text):
+    assert postedit(text, "pt") == text
 
 
 def test_a_square_rule_covers_every_square():

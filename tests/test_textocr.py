@@ -387,6 +387,21 @@ def test_reading_the_pages_stops_when_asked(tmp_path, home, monkeypatch):
     assert not (home / "ocr").exists()
 
 
+@pytest.mark.parametrize("why", ["stopped", "nothing to read"])
+def test_the_pdf_is_closed_when_no_copy_of_it_is_written(tmp_path, home, monkeypatch, why):
+    """Left open, Windows would not let the user move or delete the book."""
+    monkeypatch.setattr(textocr, "installed_languages", lambda exe: {"eng"})
+    monkeypatch.setattr(glyph_ocr, "load", lambda: None)
+    if why == "nothing to read":
+        monkeypatch.setattr(textocr, "unread_pages", lambda doc: [])
+    opened, real = [], pymupdf.open
+    monkeypatch.setattr(textocr.pymupdf, "open", lambda *a: opened.append(real(*a)) or opened[-1])
+    pdf = _scanned_book(tmp_path, 2)
+    opened.clear()
+    assert textocr.searchable(pdf, "en", should_stop=lambda: True, exe="tesseract") is None
+    assert [doc.is_closed for doc in opened] == [True]
+
+
 def test_a_scan_that_carries_an_old_reading_gets_the_new_one(tmp_path, home, monkeypatch):
     _tesseract_with("eng")
     monkeypatch.setattr(glyph_ocr, "load", lambda: None)
