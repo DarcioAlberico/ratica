@@ -304,19 +304,19 @@ def searchable(pdf, source: str | None = None, on_progress=None, should_stop=Non
     installed = installed_languages(exe)
     if not installed:
         return None
-    doc = pymupdf.open(pdf)
-    pages = unread_pages(doc)
-    if not pages:
-        return None
-    lang = choose_language(exe, doc, pages, installed, source)
-    read = _read_pages(exe, doc, pages, lang, on_progress, should_stop)
-    if read is None:
-        return None
-    layers, boards, glyphs, figurines = read
-    _lay_over(doc, pages, layers)
-    info = {"unidade": "pt", "ocr": "tesseract", "lingua": lang, "lidas": pages, "figurinhas": figurines,
-            "glifos": glyphs, "paginas": _boxes(pages, boards)}
-    return _saved_copy(doc, pdf, info)
+    with pymupdf.open(pdf) as doc:
+        pages = unread_pages(doc)
+        if not pages:
+            return None
+        lang = choose_language(exe, doc, pages, installed, source)
+        read = _read_pages(exe, doc, pages, lang, on_progress, should_stop)
+        if read is None:
+            return None
+        layers, boards, glyphs, figurines = read
+        _lay_over(doc, pages, layers)
+        info = {"unidade": "pt", "ocr": "tesseract", "lingua": lang, "lidas": pages, "figurinhas": figurines,
+                "glifos": glyphs, "paginas": _boxes(pages, boards)}
+        return _saved_copy(doc, pdf, info)
 
 
 def _lay_over(doc, pages: list[int], layers: dict[int, bytes]) -> None:
@@ -375,7 +375,6 @@ def _saved_copy(doc, pdf: Path, info: dict) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(".part")
     doc.save(part, garbage=3, deflate=True)
-    doc.close()
     part.replace(out)
     return out
 
