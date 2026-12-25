@@ -1244,15 +1244,77 @@ def _put_back_links(page, links: list[dict]):
             page.insert_link({k: v for k, v in link.items() if k not in ("xref", "id")})
 
 
+# A numbered title: "Chapter 1: The passed pawn", "Part II – Dynamics", "Flash Cards 64-74", "2.1 Rook endings".
+_NUMBERED = re.compile(r"(?P<label>(?:[^\W\d_]+ ){0,3})(?P<number>\d+(?:[.-]\d+)*|[IVXLC]+\b)"
+                       r"(?:(?P<mark>\s*[:.–—-]?\s+)(?P<name>\S.*))?")
+
+
+def _title_key(text: str) -> str:
+    """The words of a title: the outline punctuates and capitalises it its own way."""
+    return " ".join(re.findall(r"[^\W_]+|[♔-♟]", text.casefold()))
+
+
+class _Titles:
+    """The translations of the book's titles, for its outline. Where the outline has "Chapter 1: The passed pawn", the
+    page may have "Chapter 1" over "The passed pawn", or "Chapter 1 The passed pawn" in the contents."""
+
+    def __init__(self, pairs: list[tuple[str, str]]):
+        self.exact, self.names, self.labels = {}, {}, {}
+        for text, translation in pairs:
+            text, translation = " ".join(text.split()), " ".join(translation.split())
+            if text == translation:
+                continue
+            self.exact[text] = translation
+            self.names.setdefault(_title_key(text), translation)
+            of, to = _NUMBERED.fullmatch(text), _NUMBERED.fullmatch(translation)
+            if not (of and to and of["number"] == to["number"]):
+                continue
+            if of["label"] and to["label"] and of["label"] != to["label"]:
+                label = to["label"].strip()
+                # the capitals of a heading ("CHAPTER 1") give way to a label written as the outline writes it
+                self.labels.setdefault((_title_key(of["label"]), label.isupper()), label)
+            if of["name"] and to["name"] and of["name"] != to["name"]:
+                self.names.setdefault(_title_key(of["name"]), to["name"])
+
+    def _label(self, label: str) -> str | None:
+        key = _title_key(label)
+        found = self.labels.get((key, False)) or self.labels.get((key, True)) or self.names.get(key)
+        return found.capitalize() if found and found.isupper() and not label.isupper() else found
+
+    def _name(self, name: str) -> str | None:
+        """A name's translation; that of one set on two lines of the page is in two blocks."""
+        words = _title_key(name).split()
+        if found := self.names.get(" ".join(words)):
+            return found
+        for cut in range(len(words) - 1, 0, -1):
+            first, second = self.names.get(" ".join(words[:cut])), self.names.get(" ".join(words[cut:]))
+            if first and second:
+                return f"{first} {second}"
+        return None
+
+    def translate(self, title: str) -> str | None:
+        """``None`` for a title the pages do not have whole: half of it translated would be worse."""
+        title = " ".join(title.split())
+        if title in self.exact:
+            return self.exact[title]
+        if m := _NUMBERED.fullmatch(title):
+            label = self._label(m["label"]) if m["label"] else ""
+            name = self._name(m["name"]) if m["name"] else ""
+            if label is not None and name is not None and (label or name):
+                return f"{label} {m['number']}{m['mark'] or ''}{name}".strip()
+        return self.names.get(_title_key(title))
+
+
 def _translate_outline(doc, book: Book, translations: dict[str, str]):
     """The book's outline (the bookmarks beside its pages) with the titles its translated blocks have, translated.
     A title that is no block's text (one the outline words its own way) stays as it is, and so does where each
     entry goes: ``set_toc`` cannot write back every destination ``get_toc`` reads."""
-    titles = {" ".join(b.text.split()): translations[b.id] for b in book.blocks
-              if b.translatable and translations.get(b.id) not in (None, b.text)}
-    for _, title, _, place in doc.get_toc(simple=False):
-        translated = titles.get(" ".join(title.split()))
-        if translated:
+    toc = doc.get_toc(simple=False)
+    titles = _Titles([(b.text, translations[b.id]) for b in book.blocks
+                      if toc and b.translatable and translations.get(b.id) is not None])
+    for _, title, _, place in toc:
+        translated = titles.translate(title)
+        if translated and translated != title:
             doc.xref_set_key(place["xref"], "Title", pymupdf.get_pdf_str(translated))
 
 
