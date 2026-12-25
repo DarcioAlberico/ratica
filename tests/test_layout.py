@@ -1054,3 +1054,80 @@ def test_a_label_in_another_script_is_as_large_as_a_latin_one(tmp_path):
                            tmp_path / "out.pdf")
     sizes = _sizes(pymupdf.open(out)[0], "Понедельник")
     assert sizes and min(sizes) > 0.9 * label.parts[0].size
+
+
+ANAND = ("This giant of the pieces has played 75 games at the highest level, winning 20 of them, losing only 6 and "
+         "drawing the other 49. These are very good numbers when we say that he is a World Champion and that the "
+         "tournaments he plays in are always the strongest ones of the year.")
+ANAND_PT = ("Este gigante das peças jogou 75 partidas no mais alto nível, ganhando 20 delas, perdendo apenas 6 e "
+            "empatando as outras 49. São números muito bons, se dissermos que ele é Campeão Mundial e que os torneios "
+            "de que participa são sempre os mais fortes do ano.")
+
+
+def around_photo(path, photo, watermark=False):
+    """A paragraph with a photo at its top left: four short lines beside it, the others under it."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(photo, stream=png_bytes())
+    words, y = ANAND.split(), 110.0
+    while words:
+        x = 72 if y > photo.y1 or watermark else photo.x1 + 6
+        line = ""
+        while words and pymupdf.get_text_length(f"{line} {words[0]}", "tiro", 11) < 300 - x:
+            line = f"{line} {words.pop(0)}".strip()
+        page.insert_text((x, y), line, fontname="tiro", fontsize=11)
+        y += 13
+    doc.save(path)
+    return path
+
+
+def test_a_translation_runs_around_the_photo_set_into_its_paragraph(tmp_path):
+    """The paragraph's box covers the photo beside its first lines, and the translation was written across it."""
+    photo = pymupdf.Rect(72, 100, 140, 152)
+    book = extract(around_photo(tmp_path / "src.pdf", photo))
+    assert [b.text for b in book.blocks if b.translatable] == [ANAND]
+    page = pymupdf.open(write_layout_pdf(book, translate_all(book, {ANAND: ANAND_PT}), tmp_path / "out.pdf"))[0]
+    words = page.get_text("words")
+    assert " ".join(w[4] for w in words) == ANAND_PT
+    # (a font's box is taller than its letters)
+    assert not [w[4] for w in words if w[0] < photo.x1 - 1 and w[1] < photo.y1 - 4]
+    assert min(w[0] for w in words if w[1] > photo.y1) < 75  # under the photo the lines are whole again
+
+
+def test_a_picture_under_the_text_does_not_push_it_aside(tmp_path):
+    """A watermark: the book's own lines run over it."""
+    photo = pymupdf.Rect(72, 100, 140, 152)
+    book = extract(around_photo(tmp_path / "src.pdf", photo, watermark=True))
+    page = pymupdf.open(write_layout_pdf(book, translate_all(book, {ANAND: ANAND_PT}), tmp_path / "out.pdf"))[0]
+    assert page.search_for("Este gigante")[0].x0 < 75
+
+
+def test_a_paragraph_with_other_text_between_its_lines_flows_through_its_own(tmp_path):
+    """Moves that stay stood on the paragraph's third line: its box was cut to the lines above, too small for the
+    translation, and the whole paragraph stayed in the book's language."""
+    from ratica.docmodel import Block, Book, Part
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = ["White recaptures on the square and Black", "then has the two central pawns, which is",
+             "a good example of this interesting way", "of playing for the black pieces in general"]
+    ys = [100, 126, 139, 152]
+    for y, line in zip(ys, lines):
+        page.insert_text((72, y + 10), line, fontname="tiro", fontsize=11)
+    page.insert_text((72, 123), "12.Qe2 Nf6 13.Nf3 Be7 14.O-O O-O 15.Rd1", fontname="tiro", fontsize=11)
+    page.draw_line((60, 168), (290, 168))
+    page.draw_line((290, 90), (290, 168))
+    doc.save(tmp_path / "src.pdf")
+    boxes = [(72, y, 262, y + 13) for y in ys]
+    part = Part(page=1, rect=(72, 100, 262, 165), size=11, serif=True, lines=4, chars=160, boxes=boxes)
+    block = Block(id="b1", kind="paragraph", text=" ".join(lines), page=1, parts=[part])
+    stays = Block(id="b2", kind="formula", text="12.Qe2 Nf6 13.Nf3 Be7 14.O-O O-O 15.Rd1", page=1, parts=[
+        Part(page=1, rect=(72, 113, 280, 126), size=11, serif=True, lines=1, boxes=[(72, 113, 280, 126)])])
+    book = Book(source=str(tmp_path / "src.pdf"), title="", blocks=[block, stays])
+    pt = ("As brancas recapturam na casa e as pretas ficam então com os dois peões centrais, o que é um bom exemplo "
+          "desta maneira interessante de jogar com as peças pretas em geral")
+    unplaced = {}
+    text = " ".join(pymupdf.open(write_layout_pdf(book, {"b1": pt}, tmp_path / "out.pdf", unplaced))[0]
+                    .get_text().split())
+    assert not unplaced
+    assert "12.Qe2 Nf6 13.Nf3 Be7" in text and "As brancas recapturam" in text and "em geral" in text
+    assert "White recaptures" not in text
