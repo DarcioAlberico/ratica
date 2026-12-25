@@ -1,9 +1,10 @@
 """The translated PDF keeps the original pages: only translated text boxes change."""
 import pymupdf
+import pytest
 from conftest import font_copies, png_bytes, tall_font
 
 from ratica.extract import extract
-from ratica.layout import OVERLAPS, TOO_SMALL, write_layout_pdf
+from ratica.layout import OVERLAPS, TOO_SMALL, _Titles, write_layout_pdf
 
 LONG_EN = ("Hash tables store key and value pairs. A hash function maps each key to a bucket, so lookups "
            "take constant time on average.")
@@ -60,6 +61,31 @@ def test_the_bookmarks_take_the_translated_titles(tmp_path):
     out = write_layout_pdf(book, translate_all(book, {"Chapter 1: Hash Tables": "Bölüm 1: Hash Tabloları"}),
                            tmp_path / "out.pdf")
     assert pymupdf.open(out).get_toc() == [[1, "Bölüm 1: Hash Tabloları", 1], [2, "Further reading", 2]]
+
+
+@pytest.mark.parametrize("pairs, title, translated", [
+    # the number over the name, in capitals, as chapters open
+    ([("CHAPTER 1", "CAPÍTULO 1"), ("The passed pawn", "O peão passado")],
+     "Chapter 1: The passed pawn", "Capítulo 1: O peão passado"),
+    # the contents without the outline's colon, whose name goes on in a second line
+    ([("Chapter 17 The problem of exchanges.", "Capítulo 17 O problema das trocas."),
+      ("Simplifying positions", "Simplificando posições")],
+     "Chapter 17: The problem of exchanges. Simplifying positions",
+     "Capítulo 17: O problema das trocas. Simplificando posições"),
+    # the contents' label beside its number, in a cell of its own
+    ([("Chapter", "Capítulo"), ("Defence", "Defesa")], "Chapter 3 Defence", "Capítulo 3 Defesa"),
+    # a label the other titles of its kind give
+    ([("Flash Cards 1-7", "Cartões de memória 1-7")], "Flash Cards 64-74", "Cartões de memória 64-74"),
+    ([("Part II – Dynamics", "Parte II – Dinâmica")], "Part II: Dynamics", "Parte II: Dinâmica"),
+    ([("Rook endings", "Finais de torre")], "2.1 Rook endings", "2.1 Finais de torre"),
+    # half a title is not translated
+    ([("Chapter 1", "Capítulo 1")], "Chapter 2: Defence", None),
+    ([("Defence", "Defesa")], "Chapter 2: Defence", None),
+    ([("Contents", "Sumário")], "Copyright Page", None),
+])
+def test_a_bookmark_worded_apart_from_the_page_takes_its_parts_translated(pairs, title, translated):
+    """237 of the 331 bookmarks of six books stayed in English: "Chapter 1: The passed pawn" is no block's whole text."""
+    assert _Titles(pairs).translate(title) == translated
 
 
 def test_translated_text_replaces_the_original_in_its_box(tmp_path):
