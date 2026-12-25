@@ -97,7 +97,7 @@ def _xlsx_rows(path: Path) -> list[list[str]]:
         for row in ElementTree.fromstring(z.read(sheet)).iter(f"{_XLSX}row"):
             cells = {}
             for c in row.iter(f"{_XLSX}c"):
-                index = _xlsx_column(c)
+                index = _xlsx_column(c) or max(cells, default=-1) + 2
                 cells[index - 1] = _xlsx_cell_text(c, shared)
             rows.append([cells.get(i, "") for i in range(max(cells, default=-1) + 1)])
         return rows
@@ -128,8 +128,9 @@ def _xlsx_first_sheet(z: zipfile.ZipFile, names: set[str]) -> str:
 
 
 def _xlsx_column(c) -> int:
-    """The column of cell ``c``, counted from 1 (A), from its reference ("C7")."""
-    column = re.match(r"[A-Z]+", c.get("r", "A")).group()
+    """The column of cell ``c``, counted from 1 (A), from its reference ("C7"); 0 when it gives none: the cell
+    follows the one before it."""
+    column = re.match(r"[A-Z]*", c.get("r", "")).group()
     index = 0
     for ch in column:
         index = index * 26 + ord(ch) - 64
