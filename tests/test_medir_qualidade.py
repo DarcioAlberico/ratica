@@ -56,6 +56,32 @@ def test_a_new_translation_is_measured_against_the_review(books, capsys, fake_ll
     assert _row(capsys.readouterr().out, "todos")[3:5] == ["0.0%", "0.0%"]  # none equal, no old error back
 
 
+def test_a_change_of_prompt_is_tried_without_changing_ratica(books, tmp_path, capsys, fake_llama):
+    url, seen = fake_llama
+    extra = tmp_path / "extra.txt"
+    extra.write_text("White is plural:\nas brancas.\n", encoding="utf-8")
+    before = medir.engine._ask_model
+    assert medir.main([str(books), "--pairs", "61", "--server-url", url, "--slots", "4", "--prompt", str(extra),
+                       "--previous"]) == 0
+    assert medir.engine._ask_model is before
+    asked = {body["messages"][1]["content"]: body["messages"][0]["content"] for _, body in seen}
+    assert all("White is plural: as brancas." in system for system in asked.values())
+    assert 'pawn number 6 here"' in asked["White wins pawn number 7 here"]  # the block before it in its book
+    assert "comes right after" not in asked["White wins pawn number 0 here"]  # the first of its book
+
+
+def test_the_translations_are_written_to_be_read(books, tmp_path, capsys):
+    out = tmp_path / "out.csv"
+    assert medir.main([str(books), "--pairs", "61", "--out", str(out)]) == 0
+    rows = out.read_text(encoding="utf-8-sig").splitlines()
+    assert rows[0] == "idioma,original,feito,revisado,medido" and len(rows) == 62
+
+
+def test_the_speed_of_a_new_translation_is_told(books, capsys, fake_llama):
+    assert medir.main([str(books), "--pairs", "4", "--server-url", fake_llama[0]]) == 0
+    assert "palavras/s" in capsys.readouterr().out
+
+
 def test_folders_without_reviewed_pairs_say_so(tmp_path, capsys):
     assert medir.main([str(tmp_path)]) == 1
     assert "Nenhum par revisado" in capsys.readouterr().err
