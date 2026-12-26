@@ -174,7 +174,7 @@ def test_pictures_are_rendered_one_at_a_time_while_tesseract_reads_in_parallel(t
     doc = pymupdf.open(tmp_path / "many.pdf")
     busy = {"pdf": 0, "ocr": 0}
     most = {"pdf": 0, "ocr": 0}
-    guard = threading.Lock()
+    guard, together = threading.Lock(), threading.Barrier(2)  # a reading waits for another one to run beside it
 
     def counted(kind, f):
         def g(*a, **k):
@@ -182,8 +182,11 @@ def test_pictures_are_rendered_one_at_a_time_while_tesseract_reads_in_parallel(t
                 busy[kind] += 1
                 most[kind] = max(most[kind], busy[kind])
             try:
-                time.sleep(0.2 if kind == "ocr" else 0.02)  # Tesseract takes longer than a render
-                return [] if kind == "ocr" else f(*a, **k)
+                if kind == "ocr":
+                    together.wait(timeout=20)
+                    return []
+                time.sleep(0.02)
+                return f(*a, **k)
             finally:
                 with guard:
                     busy[kind] -= 1

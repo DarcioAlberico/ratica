@@ -1,5 +1,7 @@
+import subprocess
 import sys
 
+import psutil
 import pytest
 import requests
 from ratica import engine
@@ -50,12 +52,22 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
 
 @pytest.fixture
 def fake_server(tmp_path, monkeypatch):
-    """llama-server stand-in, a real process given the real arguments: the model's name says how it behaves."""
+    """llama-server stand-in, a real process given the real arguments: the model's name says how it behaves. It keeps
+    the normal priority: with the low one, a busy computer took longer to start it than the tests wait."""
     script = tmp_path / "llama_server.py"
     script.write_text(FAKE_SERVER, encoding="utf-8")
     real = engine.server_args
     monkeypatch.setattr(engine, "server_args", lambda cfg, port: [sys.executable, str(script), *real(cfg, port)[1:]])
+    monkeypatch.setattr(engine, "_lower_priority", lambda pid: None)
     return lambda name: EngineConfig(server=tmp_path / "llama-server", model=tmp_path / name)
+
+
+def test_the_engine_gives_way_to_the_rest_of_the_computer():
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as proc:
+        before = psutil.Process(proc.pid).nice()
+        engine._lower_priority(proc.pid)
+        assert psutil.Process(proc.pid).nice() != before
+        proc.kill()
 
 
 def test_the_engine_is_used_once_it_is_ready_and_stops_when_the_book_is_done(fake_server, tmp_path):
