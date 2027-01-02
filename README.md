@@ -193,6 +193,8 @@ This fork translates chess books without touching a single move.
   what you write is saved as you go and stays when the book is translated again. *Write the book again* makes the
   PDF and the EPUB with your corrections in a moment, without the AI model. *Replace…* changes a word or a phrase in
   the whole translation at once, with the capitals each place had, and can be undone; no move is changed.
+- **Comparing the pages**: *Compare pages…* in the app shows each page of the book beside its translation, and both
+  scroll together. In a PDF typeset anew, whose pages are others, it finds where the text of the page went.
 - **Suspect moves**: in a scanned book, *Correct text…* also lists the moves that cannot be played where they stand
   while one spelled almost like them can, and the moves after it too: "♗h5 cannot be played here; ♗b5 can". One click
   puts the suggestion in; nothing changes by itself. In 192 pages of 12 books, printed badly on purpose and read with
@@ -270,8 +272,9 @@ Everything runs locally. Ratica only goes online to download the engine and the 
 | Text PDFs → PDF + EPUB, scans read with Tesseract | Better OCR of chess notation |
 | Code, URL, formula and name protection | Translated diagram labels |
 | Resumable, parallel translation | Splitting large tables |
-| Automatic hardware setup, glossary of chess terms | Side-by-side preview |
-| Simple desktop app (English, Portuguese), titles drawn as pictures translated | App window in more languages |
+| Automatic hardware setup, glossary of chess terms | App window in more languages |
+| Simple desktop app (English, Portuguese), titles drawn as pictures translated | |
+| Side-by-side view of the book and its translation | |
 
 Right-to-left scripts and comics (text inside speech bubbles) are ideas for later, not promises.
 

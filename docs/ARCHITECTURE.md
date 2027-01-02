@@ -45,6 +45,7 @@ All modules live in `src/ratica/`.
 | `service.py` | The operations shared by the window and the command line: setup, translate, time estimate, freeing disk space. | – |
 | `report.py`, `pairs.py` | The review report (where the book needs a human look) and the translation pairs (CSV) for the PGN Tradutor Pro. | – |
 | `terms.py`, `glossary_editor.py` | The reader's own glossary, one CSV for each pair of languages in the data folder, and its window. A term goes into the prompt of the texts that have it, and into the key their translation is saved under: a changed term redoes those texts only. | PySide6 |
+| `sidebyside.py` | The window with each page of the book beside its translation. In a PDF typeset anew, the place of a page is found by the words of its saved translations: runs of four words that come once in the book, kept in rising order. | PySide6, PyMuPDF |
 | `styles.py` | Phrases in bold, italic or another colour inside a text. The model translates plain text; afterwards each phrase is looked for in the translation: moves and names as they were, any other by asking the model which words it became. The answer counts only if the translation has those words, and is saved in the job (`phrases`). |
 | `sideways.py` | Pages whose text lies on its side: turned upright in the open document, read and written over like any other, and turned back before saving. |
 | `i18n.py` | The window's texts in the reader's language (`assets/locale/<language>.json`; the source is in English). | – |
@@ -132,5 +133,5 @@ ratica/
 | Text PDFs, PDF + EPUB output; scanned pages read with Tesseract | Better OCR of chess notation | Right-to-left scripts |
 | Code, URL, formula and name protection; a do-not-translate list | Translated diagram labels (numbered legend) | Vertical text |
 | Resumable queue, parallel paragraphs | Splitting large tables across pages | Comics and manga: text in speech bubbles |
-| Automatic engine and slot selection; a glossary (CSV) of chess terms | Side-by-side preview | |
-| Minimal GUI | | |
+| Automatic engine and slot selection; a glossary (CSV) of chess terms | | |
+| Minimal GUI, with the book and its translation side by side | | |
