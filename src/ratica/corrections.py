@@ -198,6 +198,13 @@ class TextsModel(QAbstractTableModel):
         return (str(row.block.page), one_line(row.block.text), one_line(row.out), row.label)[index.column()]
 
 
+def page_picture(page) -> QPixmap:
+    """A page of a PDF, sharp enough for half of a large window."""
+    pix = page.get_pixmap(dpi=PAGE_DPI, alpha=False)
+    image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888)
+    return QPixmap.fromImage(image)
+
+
 class PageView(QScrollArea):
     """The page of the book a text is on, with a box round the text."""
 
@@ -223,9 +230,7 @@ class PageView(QScrollArea):
             return
         page = self.doc[block.page - 1]
         if self.page_shown is None or self.page_shown[0] != block.page:
-            pix = page.get_pixmap(dpi=PAGE_DPI, alpha=False)
-            image = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888)
-            self.page_shown = (block.page, QPixmap.fromImage(image))
+            self.page_shown = (block.page, page_picture(page))
         self.marked = QPixmap(self.page_shown[1])
         scale = PAGE_DPI / 72
         rects = [pymupdf.Rect(p.rect) * page.rotation_matrix for p in block.parts if p.page == block.page]

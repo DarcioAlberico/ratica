@@ -25,6 +25,7 @@ from .queue import JobStore
 from .service import (book_estimate, copies_size, copy_used, downloads_size, job_dir, load_settings, outputs_made,
                       prepare, read_anew, remove_copies, remove_downloads, saved_ids, translate_pdf, unreadable,
                       write_book)
+from .sidebyside import SideBySideDialog
 
 ISSUES_URL = "https://github.com/kaanncavdar/ratica/issues"
 TESSERACT_URL = "https://tesseract-ocr.github.io/tessdoc/Installation.html"
@@ -351,6 +352,11 @@ class MainWindow(QMainWindow):
         self.correct_button.setEnabled(False)
         self.correct_button.clicked.connect(self.open_corrections)
         row.addWidget(self.correct_button)
+        self.compare_button = QPushButton(tr("Compare pages…"))
+        self.compare_button.setToolTip(tr("See each page of the book beside its translation"))
+        self.compare_button.setEnabled(False)
+        self.compare_button.clicked.connect(self.open_comparison)
+        row.addWidget(self.compare_button)
         row.addStretch(1)
         lay.addLayout(row)
         row = QHBoxLayout()  # what was made, on a line of its own: all the buttons in one do not fit the window
@@ -458,11 +464,15 @@ class MainWindow(QMainWindow):
         if used != copies.key_of(self.book.source) and textocr.ready(self.pdf, used) not in (None, Path(self.book.source)):
             self.open_pdf(self.pdf)
 
-    def _done_ids(self) -> set[str]:
+    def _translations(self) -> dict[str, str]:
+        """The translations saved of the book, by block."""
         if not self.pdf:
-            return set()
+            return {}
         db = self._job_file()
-        return set(JobStore(db).translations()) if db.exists() else set()
+        return JobStore(db).translations() if db.exists() else {}
+
+    def _done_ids(self) -> set[str]:
+        return set(self._translations())
 
     def remove_downloads(self):
         size = downloads_size() / 1e9
@@ -513,6 +523,7 @@ class MainWindow(QMainWindow):
         for b, kind in ((self.open_pdf_button, "pdf"), (self.open_epub_button, "epub"),
                         (self.open_review_button, "report")):
             b.setEnabled(bool(self.result and self.result[kind]))
+        self.compare_button.setEnabled(bool(self.result and self.result["pdf"]))
         self.open_folder_button.setEnabled(self.pdf is not None)
 
     def _refresh_glossary(self, same: bool):
@@ -848,6 +859,17 @@ class MainWindow(QMainWindow):
                 self.status.setText(tr("Your glossary is saved. Translate the book again to use it: only the texts "
                                        "with the terms you changed are translated anew."))
         self.glossary.deleteLater()
+
+    def open_comparison(self):
+        """Show the book's pages beside those of the PDF made of it."""
+        try:
+            self.comparison = SideBySideDialog(self.book, self.result["pdf"], self._translations(), self)
+        except Exception as e:  # the file is damaged, or gone since the window looked
+            QMessageBox.warning(self, "Ratica", tr("The translated PDF cannot be opened:\n{error}", error=e))
+            self._refresh()
+            return
+        self.comparison.finished.connect(self.comparison.deleteLater)
+        self.comparison.open()
 
     def open_corrections(self):
         """Show the translation beside the original, to correct it."""

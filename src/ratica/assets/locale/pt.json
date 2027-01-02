@@ -219,7 +219,18 @@
   "Other earlier corrections ({n})…": "Outras correções anteriores ({n})…",
   "Corrections made before the book was read again, of texts not found in it now": "Correções feitas antes de o livro ser relido, de textos que não aparecem mais nele",
   "Other earlier corrections": "Outras correções anteriores",
-  "Page {n}": "Página {n}"
+  "Page {n}": "Página {n}",
+  "Compare pages…": "Comparar páginas…",
+  "See each page of the book beside its translation": "Ver cada página do livro ao lado da tradução",
+  "The translated PDF cannot be opened:\n{error}": "Não foi possível abrir o PDF traduzido:\n{error}",
+  "Original and translation": "Original e tradução",
+  "Page Up": "Page Up",
+  "Page Down": "Page Down",
+  "of {total}": "de {total}",
+  "Looking for the page in the translation…": "Procurando a página na tradução…",
+  "The page was not found in the translation.": "A página não foi encontrada na tradução.",
+  "In the translation: page {n}": "Na tradução: página {n}",
+  "In the translation: pages {first} to {last}": "Na tradução: páginas {first} a {last}"
  },
  "messages": {
   "This PDF cannot be read: it is protected by a password. Open it in a PDF reader, save a copy without the password, and choose that copy.": "Não foi possível ler este PDF: ele é protegido por senha. Abra-o num leitor de PDF, salve uma cópia sem a senha e escolha essa cópia.",
